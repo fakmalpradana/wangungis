@@ -2335,3 +2335,24 @@ fn the_hint_line_reads_english_when_english_is_set() {
         Some("Concrete")
     );
 }
+
+#[test]
+fn opening_a_cached_cloud_marks_its_cache_as_recently_used() {
+    let dir = std::env::temp_dir().join(format!("wangungis-lru-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("atap.las");
+    write_roof_las(&source, None);
+    let progress = wangungis_pointcloud::Progress::default();
+    let cache = wangungis_pointcloud::cache_path(&source, &dir).unwrap();
+    super::open_or_import_cloud(&source, &dir, &progress).unwrap();
+
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+    let f = std::fs::File::options().write(true).open(&cache).unwrap();
+    f.set_modified(old).unwrap();
+    drop(f);
+    super::open_or_import_cloud(&source, &dir, &progress).unwrap();
+
+    let modified = std::fs::metadata(&cache).unwrap().modified().unwrap();
+    assert!(modified > old + std::time::Duration::from_secs(24 * 3600));
+    std::fs::remove_dir_all(dir).unwrap();
+}

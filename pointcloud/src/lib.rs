@@ -13,6 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use bytemuck::{Pod, Zeroable};
 use las::{PointDataBuilder, Reader};
@@ -136,6 +137,62 @@ pub fn cache_path(source: &Path, cache_dir: &Path) -> std::io::Result<PathBuf> {
         .and_then(|s| s.to_str())
         .unwrap_or("cloud");
     Ok(cache_dir.join(format!("{stem}-{:016x}.wpc", hasher.finish())))
+}
+
+/// How long an import's temp file may sit untouched before it counts as left
+/// behind by a killed process.
+pub const STALE_TEMP: Duration = Duration::from_secs(24 * 3600);
+
+/// Deletes the least recently used caches in `cache_dir` until the rest fit in
+/// `max_bytes`, and temp files of imports dead for over [`STALE_TEMP`].
+/// Never touches `keep`, other files, or subfolders. Returns the bytes freed.
+pub fn prune_cache(cache_dir: &Path, max_bytes: u64, keep: &[PathBuf]) -> std::io::Result<u64> {
+    let entries = match fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let now = SystemTime::now();
+    let mut freed = 0;
+    let mut total = 0;
+    let mut deletable = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = cache_dir.join(&name);
+        if !meta.is_file() {
+            continue;
+        }
+        if name.ends_with(".wpc") {
+            total += meta.len();
+            if !keep.contains(&path) {
+                deletable.push((modified, meta.len(), path));
+            }
+        } else if name.ends_with(".tmp")
+            && name.contains(".wpc.")
+            && now
+                .duration_since(modified)
+                .is_ok_and(|age| age > STALE_TEMP)
+            && fs::remove_file(&path).is_ok()
+        {
+            freed += meta.len();
+        }
+    }
+    deletable.sort();
+    for (_, len, path) in deletable {
+        if total <= max_bytes {
+            break;
+        }
+        // Skipped when it cannot go, e.g. open in another instance on Windows.
+        if fs::remove_file(path).is_ok() {
+            total -= len;
+            freed += len;
+        }
+    }
+    Ok(freed)
 }
 
 #[derive(Clone, Copy)]
