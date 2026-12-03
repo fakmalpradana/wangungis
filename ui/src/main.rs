@@ -64,6 +64,8 @@ const PAINTS: [(&str, [u8; 3]); 12] = [
 const GUIDE_COLOR: [f32; 3] = [0.85, 0.0, 0.55];
 /// Seconds between autosaves of a project with unsaved changes.
 const AUTOSAVE_S: f64 = 60.0;
+/// Point cloud caches are trimmed to this size at startup, oldest first.
+const CACHE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1);
@@ -252,6 +254,10 @@ impl App {
         app.autosave = default_autosave();
         app.recovery = app.autosave.as_ref().is_some_and(|p| p.exists());
         app.cache_dir = user_file("cache");
+        if let Some(dir) = &app.cache_dir {
+            // Best effort: nothing is open yet, and a failed cleanup must not stop startup.
+            let _ = wangungis_pointcloud::prune_cache(dir, CACHE_LIMIT, &[]);
+        }
         app.unit_file = user_file("unit");
         if let Some(p) = &app.unit_file {
             app.unit = read_unit(p);
@@ -1746,6 +1752,10 @@ fn open_or_import_cloud(
 ) -> Result<CloudFile, ImportError> {
     let cache = wangungis_pointcloud::cache_path(source, dir).map_err(ImportError::Io)?;
     if let Ok(file) = CloudFile::open(&cache) {
+        // Mark it as used now, so pruning drops the caches nobody opens. Best effort.
+        if let Ok(f) = std::fs::File::options().write(true).open(&cache) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
         return Ok(file);
     }
     wangungis_pointcloud::import_las(source, &cache, progress)?;

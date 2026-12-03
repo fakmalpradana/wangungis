@@ -21,6 +21,7 @@ First pre-release for beta testing.
 - OS file dialogs, unsaved-changes prompts, and autosave with crash recovery.
 - 16 UI languages (14 are machine-translated drafts), with embedded Noto fonts.
 - Toolbar icons, standard view buttons (Top, Front, Right, Iso) and Zoom extents.
+- The point cloud cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, oldest first; caches you open again count as recently used.
 - CI workflow building release binaries for Linux, macOS (Apple Silicon) and Windows.
 
 ### Known limitations
