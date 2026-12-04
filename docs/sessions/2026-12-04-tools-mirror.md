@@ -10,3 +10,5 @@
 - Keputusan: CHANGELOG ditunda ke PR UI (tool belum terjangkau pengguna).
 - Belum: review silang (§8.6), PR, CI 3 OS, wiring toolbar/menu `ui`.
 - Berikut: tunggu jawaban pemilik di #51; jalur (a) = PR Hew mirror undoable + naik pin (izin §14).
+- PR #56 dibuka. Review silang: subagen Claude (agy-delegate tidak terpasang di Windows; pengganti sementara §12). Temuan: render tidak membalik winding pose cermin (inside-out), test tidak cek sumbu. Keduanya diperbaiki + test render terbukti gagal tanpa fix.
+- Komentar jalur (a)/(b) di #51 belum terkirim per 2026-12-04.

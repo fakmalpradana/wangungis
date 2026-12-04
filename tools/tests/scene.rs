@@ -1506,6 +1506,25 @@ fn same_pose(a: &Transform, b: &Transform) -> bool {
     .all(|p| (a.apply_point(p) - b.apply_point(p)).length() <= MM)
 }
 
+/// `after` is `before` followed by a reflection that negates only `axis`.
+fn reflects_only(before: &Transform, after: &Transform, axis: Axis) -> bool {
+    [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ]
+    .into_iter()
+    .all(|u| {
+        let (a, b) = (before.apply_vector(u), after.apply_vector(u));
+        let want = match axis {
+            Axis::X => Vec3::new(-a.x, a.y, a.z),
+            Axis::Y => Vec3::new(a.x, -a.y, a.z),
+            Axis::Z => Vec3::new(a.x, a.y, -a.z),
+        };
+        (b - want).length() <= MM
+    })
+}
+
 #[test]
 fn mirror_refuses_objects_groups_and_sketches() {
     let mut s = scene();
@@ -1567,6 +1586,10 @@ fn mirror_an_instance_on_each_axis_undoes_and_redoes() {
         assert!(same_bounds(extent(&s, &m), shape), "{axis:?}: bounds");
         let mirrored = pose_of(&s, &m);
         assert!(mirrored.determinant() < 0.0, "{axis:?}: determinant");
+        assert!(
+            reflects_only(&pose, &mirrored, axis),
+            "{axis:?}: reflected axis"
+        );
         s.mirror(&m, axis).unwrap();
         assert!(
             same_pose(&pose_of(&s, &m), &pose),
@@ -1616,8 +1639,10 @@ proptest! {
         let mut s = scene();
         let m = instance_box(&mut s, x, y, w, d, h);
         let shape = extent(&s, &m);
+        let before = pose_of(&s, &m);
         let axis = [Axis::X, Axis::Y, Axis::Z][axis];
         prop_assert!(s.mirror(&m, axis).is_ok());
+        prop_assert!(reflects_only(&before, &pose_of(&s, &m), axis));
         prop_assert!(same_bounds(extent(&s, &m), shape));
         prop_assert!(pose_of(&s, &m).determinant() < 0.0);
         s.undo().unwrap();
