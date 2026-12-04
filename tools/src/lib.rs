@@ -15,8 +15,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use inference::{
-    InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock, SnapQuery, SnapSource,
-    rank_distance_bucket,
+    Axis, InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock, SnapQuery,
+    SnapSource, rank_distance_bucket,
 };
 use kernel::{
     Document, KernelOp, Material, NodeId, ObjectId, Plane, Point3, Rgba8, SketchId, SketchIslandId,
@@ -387,6 +387,19 @@ fn dividing_plane(object: &kernel::Object, edge: kernel::EdgeId) -> Option<Plane
         && p.normal().dot(q.normal()) > 1.0 - IN_PLANE
         && p.signed_distance(q.point()).abs() <= IN_PLANE;
     same.then_some(p)
+}
+
+/// The reflection about the plane through `center` perpendicular to `axis`.
+pub(crate) fn mirroring_about(center: Point3, axis: Axis) -> Transform {
+    let to = center - Point3::ORIGIN;
+    let factors = match axis {
+        Axis::X => Vec3::new(-1.0, 1.0, 1.0),
+        Axis::Y => Vec3::new(1.0, -1.0, 1.0),
+        Axis::Z => Vec3::new(1.0, 1.0, -1.0),
+    };
+    Transform::translation(-to)
+        .then(&Transform::scale(factors))
+        .then(&Transform::translation(to))
 }
 
 /// `t`, given in project-local coordinates, as seen from a tile centered at `c`.
@@ -1771,6 +1784,23 @@ impl Scene {
         };
         self.record(m.tile());
         Ok(())
+    }
+
+    /// Reflects a component instance across the plane through its center,
+    /// perpendicular to `axis`. One undo step. Objects, groups and sketches are
+    /// refused for now: Hew cannot undo a reflection baked into them.
+    pub fn mirror(&mut self, m: &Movable, axis: Axis) -> Result<(), EditError> {
+        let Movable::Node {
+            node: NodeId::Instance(_),
+            ..
+        } = m
+        else {
+            return Err(EditError::Unsupported("error.mirror_instances_only"));
+        };
+        let center = self
+            .movable_center(m)
+            .ok_or(EditError::Unsupported("error.mirror_instances_only"))?;
+        self.transform(m, &mirroring_about(center, axis))
     }
 
     /// Makes `count` copies of `m`, each `step` (project-local) past the last.

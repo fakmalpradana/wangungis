@@ -797,7 +797,7 @@ proptest! {
     /// Moving the mouse never edits, whatever the tool and the ray.
     #[test]
     fn hovering_never_edits(
-        tool in 0..4,
+        tool in 0..5,
         x in -3_000.0f64..3_000.0,
         y in -3_000.0f64..3_000.0,
         z in -5.0f64..200.0,
@@ -811,9 +811,15 @@ proptest! {
             0 => Tool::select(APERTURE),
             1 => Tool::line(APERTURE),
             2 => Tool::rectangle(APERTURE),
+            3 => Tool::mirror(APERTURE),
             _ => Tool::push_pull(APERTURE),
         };
-        click(&mut t, &mut s, [12.5, 12.0, 0.0]);
+        if tool == 3 {
+            // Mirror refuses a plain object by design.
+            let _ = t.handle(&mut s, Input::Click(ray([12.5, 12.0, 0.0])));
+        } else {
+            click(&mut t, &mut s, [12.5, 12.0, 0.0]);
+        }
         let before = edges(&s);
         s.take_dirty();
         let r = PickRay {
@@ -3285,4 +3291,75 @@ fn outline_rows_cost() {
     let at = std::time::Instant::now();
     let tags = s.tags();
     println!("tags, {} tags: {:?}", tags.len(), at.elapsed());
+}
+
+/// A 5 x 4 x 3 box at (10, 10) as one component instance.
+fn component_box(s: &mut Scene) {
+    box_at_10(s);
+    let (key, doc) = s.project().tiles.iter().next().unwrap();
+    let (key, nodes) = (*key, doc.top_level_nodes());
+    s.make_component(key, &nodes).unwrap();
+}
+
+fn instance_pose_det(s: &Scene) -> f64 {
+    let doc = s.project().tiles.values().next().unwrap();
+    doc.instance_pose(doc.instance_ids()[0])
+        .unwrap()
+        .determinant()
+}
+
+#[test]
+fn mirror_tool_flips_a_component_about_an_axis() {
+    let mut s = scene();
+    component_box(&mut s);
+    let saved = s.project().save();
+    let mut t = Tool::mirror(APERTURE);
+    assert!(!t.busy());
+    click(&mut t, &mut s, [12.5, 12.0, 3.0]);
+    assert!(t.busy());
+    assert!(
+        t.handle(&mut s, Input::Click(ray([12.5, 12.0, 3.0])))
+            .is_err(),
+        "no axis yet"
+    );
+    assert!(t.busy(), "the gesture stays open");
+    assert_eq!(s.project().save(), saved);
+    t.handle(&mut s, Input::LockAxis(Axis::X)).unwrap();
+    assert!(!t.preview().lines.is_empty());
+    click(&mut t, &mut s, [12.5, 12.0, 3.0]);
+    assert!(!t.busy());
+    assert!(instance_pose_det(&s) < 0.0);
+    s.undo().unwrap();
+    assert!(instance_pose_det(&s) > 0.0);
+    assert_eq!(s.project().save(), saved, "one undo step");
+}
+
+#[test]
+fn mirror_tool_cancel_edits_nothing() {
+    let mut s = scene();
+    component_box(&mut s);
+    let saved = s.project().save();
+    let mut t = Tool::mirror(APERTURE);
+    click(&mut t, &mut s, [12.5, 12.0, 3.0]);
+    t.handle(&mut s, Input::LockAxis(Axis::Z)).unwrap();
+    t.handle(&mut s, Input::Cancel).unwrap();
+    assert!(!t.busy());
+    assert!(t.preview().lines.is_empty());
+    assert_eq!(s.project().save(), saved);
+    assert!(typed(&mut t, &mut s, "1").is_err());
+    assert_eq!(s.project().save(), saved);
+}
+
+#[test]
+fn mirror_tool_refuses_a_plain_box() {
+    let mut s = scene();
+    box_at_10(&mut s);
+    let saved = s.project().save();
+    let mut t = Tool::mirror(APERTURE);
+    assert!(
+        t.handle(&mut s, Input::Click(ray([12.5, 12.0, 3.0])))
+            .is_err()
+    );
+    assert!(!t.busy());
+    assert_eq!(s.project().save(), saved);
 }

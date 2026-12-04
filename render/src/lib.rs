@@ -257,7 +257,13 @@ impl TileMesh {
                 ],
             });
         }
-        self.indices.extend(t.indices.iter().map(|i| i + base));
+        // A mirroring pose reverses winding, so swap two corners to keep faces outward.
+        let mirrored = pose.as_ref().is_some_and(|x| x.determinant() < 0.0);
+        let (b, c) = if mirrored { (2, 1) } else { (1, 2) };
+        for tri in t.indices.chunks(3) {
+            self.indices
+                .extend([tri[0] + base, tri[b] + base, tri[c] + base]);
+        }
         self.edges.extend(t.edge_positions.chunks(3).map(at));
     }
 
@@ -885,6 +891,55 @@ mod tests {
 
     fn clip(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 4] {
         std::array::from_fn(|r| (0..3).map(|c| m[c][r] * p[c]).sum::<f32>() + m[3][r])
+    }
+
+    /// Every triangle's winding normal agrees with its vertex normals.
+    fn all_outward(m: &TileMesh) -> bool {
+        let sub = |a: [f32; 3], b: [f32; 3]| std::array::from_fn::<f32, 3, _>(|i| a[i] - b[i]);
+        m.indices.chunks(3).all(|t| {
+            let v = |k: usize| &m.verts[t[k] as usize];
+            let (e1, e2) = (sub(v(1).pos, v(0).pos), sub(v(2).pos, v(0).pos));
+            let g = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            (0..3).map(|i| g[i] * v(0).nrm[i]).sum::<f32>() > 0.0
+        })
+    }
+
+    #[test]
+    fn mirrored_instance_keeps_faces_outward() {
+        use kernel::{Document, Plane, Point3, Transform, Vec3};
+        let mut doc = Document::new();
+        let ring = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(5.0, 0.0, 0.0),
+            Point3::new(5.0, 4.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
+        let s = doc.sketch_mut(sk).unwrap();
+        for k in 0..4 {
+            s.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+        }
+        let r = doc.extrudable_regions(sk).unwrap();
+        doc.extrude_region(sk, r[0], 3.0).unwrap();
+        let node = doc.top_level_nodes()[0];
+        let (_, inst, _) = doc.make_component(&[node]).unwrap();
+        let plain = TileMesh::from_document(&doc).unwrap();
+        assert_eq!(plain.triangle_count(), 12);
+        assert!(all_outward(&plain), "un-mirrored instance");
+        doc.transform_selection(
+            &[kernel::NodeId::Instance(inst)],
+            &[],
+            &Transform::scale(Vec3::new(-1.0, 1.0, 1.0)),
+        )
+        .unwrap();
+        assert!(doc.instance_pose(inst).unwrap().determinant() < 0.0);
+        let mirrored = TileMesh::from_document(&doc).unwrap();
+        assert_eq!(mirrored.triangle_count(), 12);
+        assert!(all_outward(&mirrored), "mirrored instance");
     }
 
     #[test]
