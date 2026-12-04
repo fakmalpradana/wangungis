@@ -2,7 +2,7 @@
 //! extrude, push/pull, undo/redo, save), snaps and occlusion across tile
 //! boundaries, and refusals that must leave the project untouched.
 
-use inference::{ApertureMode, ElementRef, PickRay, SnapKind, SnapQuery, SnapWeights};
+use inference::{ApertureMode, Axis, ElementRef, PickRay, SnapKind, SnapQuery, SnapWeights};
 use kernel::{Plane, Point3, SketchId, Transform, Vec3};
 use proptest::prelude::*;
 use std::num::NonZeroU32;
@@ -1445,4 +1445,183 @@ fn dissolving_several_is_one_step() {
     );
     s.undo().unwrap();
     assert_eq!(nodes(&s, key), mixed, "one undo restores them all");
+}
+
+// ------------------------------------------------------------------ mirror
+
+/// A box at (`x`, `y`) made into one component instance.
+fn instance_box(s: &mut Scene, x: f64, y: f64, w: f64, d: f64, h: f64) -> Movable {
+    let key = add_box(s, x, y, w, d, h);
+    let nodes = s.project().tiles[&key].top_level_nodes();
+    s.make_component(key, &nodes).unwrap();
+    let node = s.project().tiles[&key]
+        .top_level_nodes()
+        .into_iter()
+        .find(|n| matches!(n, kernel::NodeId::Instance(_)))
+        .expect("an instance");
+    Movable::Node { tile: key, node }
+}
+
+/// Project-local bounds of what `m` shows.
+fn extent(s: &Scene, m: &Movable) -> Bounds {
+    let pts: Vec<Point3> = s
+        .movable_lines(m)
+        .into_iter()
+        .flat_map(|(a, b)| [a, b])
+        .collect();
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in pts {
+        for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(v);
+            hi[k] = hi[k].max(v);
+        }
+    }
+    (lo, hi)
+}
+
+fn same_bounds(a: Bounds, b: Bounds) -> bool {
+    (0..3).all(|k| (a.0[k] - b.0[k]).abs() <= MM && (a.1[k] - b.1[k]).abs() <= MM)
+}
+
+fn pose_of(s: &Scene, m: &Movable) -> Transform {
+    let Movable::Node {
+        tile,
+        node: kernel::NodeId::Instance(id),
+    } = m
+    else {
+        panic!("not an instance")
+    };
+    s.project().tiles[tile].instance_pose(*id).unwrap()
+}
+
+fn same_pose(a: &Transform, b: &Transform) -> bool {
+    [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+        Point3::new(0.0, 0.0, 1.0),
+    ]
+    .into_iter()
+    .all(|p| (a.apply_point(p) - b.apply_point(p)).length() <= MM)
+}
+
+#[test]
+fn mirror_refuses_objects_groups_and_sketches() {
+    let mut s = scene();
+    let key = add_box(&mut s, 10.0, 10.0, 4.0, 3.0, 2.0);
+    let plain = s.project().tiles[&key].top_level_nodes()[0];
+    let object = Movable::Node {
+        tile: key,
+        node: plain,
+    };
+    // A second box, grouped below; the first stays a live plain object.
+    assert_eq!(add_box(&mut s, 30.0, 10.0, 4.0, 3.0, 2.0), key);
+    let nodes: Vec<_> = s.project().tiles[&key]
+        .top_level_nodes()
+        .into_iter()
+        .filter(|n| *n != plain)
+        .collect();
+    assert_eq!(nodes.len(), 1);
+    let (_, sk) = draw_rect(&mut s, 50.0, 0.0, 2.0, 2.0);
+    let hit = s
+        .snap(&query([51.0, 1.0, 50.0], [51.0, 1.0, 0.0]))
+        .expect("region");
+    let island = s.movable_at(&hit).expect("island");
+    assert!(matches!(island, Movable::Island { sketch, .. } if sketch == sk));
+    s.group(key, &nodes).unwrap();
+    let group = Movable::Node {
+        tile: key,
+        node: s.project().tiles[&key]
+            .top_level_nodes()
+            .into_iter()
+            .find(|n| matches!(n, kernel::NodeId::Group(_)))
+            .unwrap(),
+    };
+    let saved = s.project().save();
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        for m in [&object, &island, &group] {
+            assert!(matches!(
+                s.mirror(m, axis),
+                Err(EditError::Unsupported("error.mirror_instances_only"))
+            ));
+        }
+    }
+    assert_eq!(s.project().save(), saved, "project unchanged");
+    s.undo().unwrap();
+    assert_eq!(
+        s.project().tiles[&key].top_level_nodes(),
+        vec![plain, nodes[0]],
+        "the last undo step is the group, not a mirror"
+    );
+}
+
+#[test]
+fn mirror_an_instance_on_each_axis_undoes_and_redoes() {
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        let mut s = scene();
+        let m = instance_box(&mut s, 10.0, 20.0, 4.0, 3.0, 2.0);
+        let (shape, pose) = (extent(&s, &m), pose_of(&s, &m));
+        assert!(pose.determinant() > 0.0);
+        s.mirror(&m, axis).unwrap();
+        assert!(same_bounds(extent(&s, &m), shape), "{axis:?}: bounds");
+        let mirrored = pose_of(&s, &m);
+        assert!(mirrored.determinant() < 0.0, "{axis:?}: determinant");
+        s.mirror(&m, axis).unwrap();
+        assert!(
+            same_pose(&pose_of(&s, &m), &pose),
+            "{axis:?}: twice is a no-op"
+        );
+        s.undo().unwrap();
+        assert!(same_pose(&pose_of(&s, &m), &mirrored), "{axis:?}: one step");
+        s.undo().unwrap();
+        assert!(same_pose(&pose_of(&s, &m), &pose), "{axis:?}: undone");
+        assert!(same_bounds(extent(&s, &m), shape));
+        s.redo().unwrap();
+        assert!(same_pose(&pose_of(&s, &m), &mirrored), "{axis:?}: redone");
+    }
+}
+
+#[test]
+fn mirrored_pose_survives_save_and_open() {
+    let mut s = scene();
+    let m = instance_box(&mut s, 10.0, 20.0, 4.0, 3.0, 2.0);
+    s.mirror(&m, Axis::Y).unwrap();
+    let Movable::Node { tile, .. } = &m else {
+        unreachable!()
+    };
+    let back = Project::open(&s.project().save()).unwrap();
+    let doc = &back.tiles[tile];
+    let ids = doc.instance_ids();
+    assert_eq!(ids.len(), 1);
+    let pose = doc.instance_pose(ids[0]).unwrap();
+    assert!(pose.determinant() < 0.0);
+    assert!(same_pose(&pose, &pose_of(&s, &m)));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// A component anywhere in ±5 km mirrors on any axis without moving or
+    /// resizing, and undo puts it back.
+    #[test]
+    fn mirroring_an_instance_keeps_its_bounds(
+        x in -5_000.0f64..5_000.0,
+        y in -5_000.0f64..5_000.0,
+        w in 0.5f64..80.0,
+        d in 0.5f64..80.0,
+        h in 0.5f64..40.0,
+        axis in 0usize..3,
+    ) {
+        let mut s = scene();
+        let m = instance_box(&mut s, x, y, w, d, h);
+        let shape = extent(&s, &m);
+        let axis = [Axis::X, Axis::Y, Axis::Z][axis];
+        prop_assert!(s.mirror(&m, axis).is_ok());
+        prop_assert!(same_bounds(extent(&s, &m), shape));
+        prop_assert!(pose_of(&s, &m).determinant() < 0.0);
+        s.undo().unwrap();
+        prop_assert!(same_bounds(extent(&s, &m), shape));
+        prop_assert!(pose_of(&s, &m).determinant() > 0.0);
+    }
 }

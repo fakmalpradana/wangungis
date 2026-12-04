@@ -13,7 +13,7 @@ use wangungis_pointcloud::Slice;
 use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
-use crate::{EditError, GUIDE_REACH_M, Hit, Movable, Paint, Scene};
+use crate::{EditError, GUIDE_REACH_M, Hit, Movable, Paint, Scene, mirroring_about};
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
 const MIN_LEN: f64 = 1e-4;
@@ -242,6 +242,10 @@ enum State {
         scaling: Option<Scaling>,
         hover: Vec<(Point3, Point3)>,
     },
+    Mirror {
+        picked: Option<Mirroring>,
+        hover: Vec<(Point3, Point3)>,
+    },
     Erase {
         /// What a click would remove.
         hover: Vec<(Point3, Point3)>,
@@ -294,6 +298,14 @@ struct Scaling {
     grip: f64,
     factor: f64,
     lines: Vec<(Point3, Point3)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Mirroring {
+    what: Movable,
+    center: Point3,
+    lines: Vec<(Point3, Point3)>,
+    axis: Option<Axis>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1155,6 +1167,16 @@ impl Tool {
         )
     }
 
+    pub fn mirror(aperture: f64) -> Self {
+        Self::with(
+            State::Mirror {
+                picked: None,
+                hover: Vec::new(),
+            },
+            aperture,
+        )
+    }
+
     pub fn circle(aperture: f64) -> Self {
         Self::with(
             State::Round {
@@ -1285,6 +1307,8 @@ impl Tool {
             State::Rotate { .. } => t("tool.hint.rotate_angle"),
             State::Scale { scaling: None, .. } => t("tool.hint.scale_pick"),
             State::Scale { .. } => t("tool.hint.scale_factor"),
+            State::Mirror { picked: None, .. } => t("tool.hint.mirror_pick"),
+            State::Mirror { .. } => t("tool.hint.mirror_axis"),
             State::Paint { .. } => t("tool.hint.paint"),
             State::Erase { .. } => t("tool.hint.erase"),
             State::Round { center: None, .. } => t("tool.hint.round_center"),
@@ -1370,6 +1394,7 @@ impl Tool {
             State::Move { moving, .. } => moving.is_some(),
             State::Rotate { turning, .. } => turning.is_some(),
             State::Scale { scaling, .. } => scaling.is_some(),
+            State::Mirror { picked, .. } => picked.is_some(),
             State::Erase { .. } | State::Paint { .. } => false,
             State::Round { center, .. } => center.is_some(),
             State::Arc { start, .. } => start.is_some(),
@@ -1402,6 +1427,7 @@ impl Tool {
             State::Move { .. } => Self::move_tool(aperture),
             State::Rotate { .. } => Self::rotate(aperture),
             State::Scale { .. } => Self::scale(aperture),
+            State::Mirror { .. } => Self::mirror(aperture),
             State::Erase { .. } => Self::eraser(aperture),
             State::Round {
                 kind: SketchCurveKind::Polygon,
@@ -1501,6 +1527,7 @@ impl Tool {
             State::Move { .. } => self.handle_move(scene, input),
             State::Rotate { .. } => self.handle_rotate(scene, input),
             State::Scale { .. } => self.handle_scale(scene, input),
+            State::Mirror { .. } => self.handle_mirror(scene, input),
             State::Erase { .. } => self.handle_erase(scene, input),
             State::Paint { .. } => self.handle_paint(scene, input),
             State::Round { .. } => self.handle_round(scene, input),
@@ -1964,6 +1991,74 @@ impl Tool {
             | Input::LockNormal
             | Input::ToggleCopy
             | Input::Cancel => {}
+        }
+        Ok(())
+    }
+
+    fn handle_mirror(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let State::Mirror { picked, hover } = &mut self.state else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => {
+                if picked.is_none() {
+                    let hit = scene.snap(&query(ray, aperture));
+                    self.preview.snap = hit;
+                    *hover = hit
+                        .and_then(|h| scene.movable_at(&h))
+                        .map_or_else(Vec::new, |m| scene.movable_lines(&m));
+                }
+            }
+            Input::Click(ray) => match picked {
+                None => {
+                    if let Some(hit) = scene.snap(&query(ray, aperture))
+                        && let Some(what) = scene.movable_at(&hit)
+                        && let Some(center) = scene.movable_center(&what)
+                    {
+                        if !matches!(
+                            what,
+                            Movable::Node {
+                                node: NodeId::Instance(_),
+                                ..
+                            }
+                        ) {
+                            return Err(needs("error.mirror_instances_only"));
+                        }
+                        *picked = Some(Mirroring {
+                            center,
+                            lines: scene.movable_lines(&what),
+                            what,
+                            axis: None,
+                        });
+                        hover.clear();
+                    }
+                }
+                Some(m) => {
+                    let Some(axis) = m.axis else {
+                        return Err(needs("error.mirror_needs_axis"));
+                    };
+                    scene.mirror(&m.what, axis)?;
+                    *picked = None;
+                }
+            },
+            Input::LockAxis(axis) => {
+                if let Some(m) = picked {
+                    m.axis = if m.axis == Some(axis) {
+                        None
+                    } else {
+                        Some(axis)
+                    };
+                }
+            }
+            Input::Typed(_) => {
+                return Err(needs(if picked.is_some() {
+                    "error.mirror_needs_axis"
+                } else {
+                    "error.click_object_first"
+                }));
+            }
+            Input::ClickAdd(_) | Input::LockNormal | Input::ToggleCopy | Input::Cancel => {}
         }
         Ok(())
     }
@@ -2964,6 +3059,19 @@ impl Tool {
                         .map(|(a, b)| (t.apply_point(*a), t.apply_point(*b)))
                         .collect()
                 }
+            },
+            State::Mirror { picked, hover } => match picked {
+                None => hover.clone(),
+                Some(m) => match m.axis {
+                    None => m.lines.clone(),
+                    Some(axis) => {
+                        let t = mirroring_about(m.center, axis);
+                        m.lines
+                            .iter()
+                            .map(|(a, b)| (t.apply_point(*a), t.apply_point(*b)))
+                            .collect()
+                    }
+                },
             },
             State::Move { moving, hover, .. } => match moving {
                 None => hover.clone(),
