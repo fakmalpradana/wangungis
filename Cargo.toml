@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["i18n", "scene", "render", "tools", "io", "pointcloud", "ui"]
+members = ["i18n", "scene", "render", "tools", "io", "pointcloud", "geo", "ui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ wangungis-render = { path = "render" }
 wangungis-tools = { path = "tools" }
 wangungis-io = { path = "io" }
 wangungis-pointcloud = { path = "pointcloud" }
+wangungis-geo = { path = "geo" }
 kernel = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
 tessellate = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
 inference = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
@@ -34,3 +35,7 @@ proptest = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 zip = { version = "9", default-features = false }
+# Pure-Rust CRS engine (ADR-012). Only the `geo` crate calls these.
+proj4rs = "0.3.1"
+crs-definitions = "0.6.0"
+proj4wkt = "0.2.0"

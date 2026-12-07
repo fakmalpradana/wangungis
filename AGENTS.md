@@ -27,6 +27,7 @@ Bagian bertanda `TODO` diisi setelah riset (Tahap 0) dan ADR selesai. Jangan men
 - Format native: `.hew` + atribut `wangungis.*` (ADR-006)
 - Scripting/plugin: Python sebagai proses terpisah, mulai v0.5. WASM dipertimbangkan setelah v0.5 (ADR-007)
 - Teks UI: crate `wangungis-i18n`, 16 bahasa. Font Noto disematkan di binary (ADR-010).
+- CRS: crate `geo` di atas `proj4rs` (ADR-012). Geometri di app tetap meter lokal proyek; transformasi hanya di batas impor/ekspor.
 - Build/CI: GitHub Actions (macOS, Windows, Linux), semua wajib hijau. Workflow `ci` untuk test, `binaries` untuk binary rilis dan draft release.
 
 ## 4. Struktur repo
@@ -38,6 +39,7 @@ render/      renderer wgpu, batching per tile + RTC, golden-image test
 tools/       lapisan edit tanpa GPU/UI: tool, snap, pick, grup, tag, cat, undo/redo
 io/          ekspor mesh (.obj, .stl, .glb, .3mf)
 pointcloud/  impor LAS, cache, potong kotak
+geo/         CRS: Crs (EPSG/WKT), Transformer, zona UTM, pencarian EPSG (ADR-012)
 ui/          aplikasi eframe: toolbar, ikon, VCB, menu, font, smoke test; binary `wangungis`
 docs/        adr/, plan/, research/, sessions/, user/
 scripts/     validate_lod.py
@@ -57,7 +59,7 @@ Teks yang dilihat pengguna:
 ## 5. Reuse vs tulis sendiri
 Wajib pakai library matang (jangan tulis ulang):
 - Kernel/booleans/mesh ops: crate `kernel` Hew (ADR-004). Manifold opsional untuk boolean berat/LOD3; i_overlay/Clipper2 untuk poligon 2D.
-- CRS: PROJ. Raster/vektor: GDAL. Point cloud: PDAL. IFC: IfcOpenShell.
+- CRS: `proj4rs` + `crs-definitions` + `proj4wkt`, hanya lewat crate `geo` (ADR-012, Rust murni; bukan PROJ C). Raster/vektor: `geojson`, `shapefile`, `dxf`, `tiff` (ADR-012), bukan GDAL. Point cloud: PDAL. IFC: IfcOpenShell.
 - I/O mesh: assimp / glTF / OpenUSD. Validasi LOD: val3dity. CityJSON: cjio / citygml-tools sebagai referensi dan validator.
 
 Memang harus ditulis sendiri (inti diferensiasi):
