@@ -15,3 +15,4 @@ wangungis-pointcloud.workspace = true
 proptest.workspace = true
 las.workspace = true
 wangungis-render.workspace = true
+wangungis-io.workspace = true

@@ -9,6 +9,7 @@ use wangungis_pointcloud::LasHeader;
 use wangungis_scene::ProjectOrigin;
 
 use super::QueuedCloud;
+use super::footprint::Job;
 
 /// How many matches the list shows.
 const LIST_LIMIT: usize = 50;
@@ -74,9 +75,31 @@ pub struct CrsDialog {
     pub mode: Mode,
     pub a: String,
     pub b: String,
-    /// The first LAS of a project, with what its header says, kept until the user has
-    /// answered. Nothing of it is imported yet.
-    pub pending: Option<(LasHeader, QueuedCloud)>,
+    /// What the project's first import is, kept until the user has answered. Nothing
+    /// of it is in the project yet.
+    pub pending: Option<Pending>,
+}
+
+/// The import that waits for the project's CRS.
+pub enum Pending {
+    /// A LAS, with what its header says.
+    Cloud(Box<(LasHeader, QueuedCloud)>),
+    /// Building footprints, already read and set up.
+    Footprints(Box<Job>),
+}
+
+impl Pending {
+    /// The file the import comes from, as the dialog names it.
+    fn file_name(&self) -> String {
+        match self {
+            Pending::Cloud(b) => {
+                b.1.source
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            }
+            Pending::Footprints(job) => job.name.clone(),
+        }
+    }
 }
 
 /// What the dialog starts with.
@@ -100,13 +123,19 @@ impl Prefill {
 }
 
 /// The dialog's start for a LAS, from its header, with the origin at the middle of its
-/// box. A projected CRS in metres with a code is the choice, and the origin is E, N.
-/// Any other CRS (degrees, feet, no code) gives the place in latitude and longitude, and
-/// its UTM zone as the choice. A LAS without a CRS chooses nothing: its E, N are offered
-/// for the CRS the user names.
+/// box. See [`prefill_box`].
 pub fn prefill(h: &LasHeader) -> Prefill {
-    let centre = [(h.min[0] + h.max[0]) / 2.0, (h.min[1] + h.max[1]) / 2.0];
-    let Some(las) = &h.crs else {
+    prefill_box(h.crs.as_ref(), [h.min[0], h.min[1]], [h.max[0], h.max[1]])
+}
+
+/// The dialog's start for data in `crs` inside the box `min`..`max` (that CRS's x, y),
+/// with the origin at the middle of the box. A projected CRS in metres with a code is
+/// the choice, and the origin is E, N. Any other CRS (degrees, feet, no code) gives the
+/// place in latitude and longitude, and its UTM zone as the choice. Data without a CRS
+/// chooses nothing: its E, N are offered for the CRS the user names.
+pub fn prefill_box(crs: Option<&Crs>, min: [f64; 2], max: [f64; 2]) -> Prefill {
+    let centre = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
+    let Some(las) = crs else {
         return Prefill {
             a: format!("{}", centre[0].round()),
             b: format!("{}", centre[1].round()),
@@ -144,6 +173,22 @@ pub fn prefill(h: &LasHeader) -> Prefill {
 /// is new and empty, has no origin, and the cloud is not one the project names itself.
 pub fn must_ask(blank: bool, has_origin: bool, restoring: bool) -> bool {
     blank && !has_origin && !restoring
+}
+
+/// The CRS list for `query` (a name, or a code with or without `EPSG:`), and the code
+/// when the query is a full code that exists.
+pub fn find(query: &str) -> (Vec<(u32, String)>, Option<u32>) {
+    let q = query.trim();
+    let q = match q.get(..5) {
+        Some(p) if p.eq_ignore_ascii_case("epsg:") => q[5..].trim(),
+        _ => q,
+    };
+    let hits = search(q, LIST_LIMIT);
+    let code = q
+        .parse::<u32>()
+        .ok()
+        .filter(|code| hits.iter().any(|(c, _)| c == code));
+    (hits, code)
 }
 
 /// Whether a project can take the CRS the code names: projected, in metres.
@@ -225,7 +270,7 @@ fn convert(crs: &Crs, from: Mode, to: Mode, a: &str, b: &str) -> Option<(String,
 
 impl CrsDialog {
     /// A dialog for choosing.
-    pub fn edit(start: Prefill, pending: Option<(LasHeader, QueuedCloud)>) -> Self {
+    pub fn edit(start: Prefill, pending: Option<Pending>) -> Self {
         let mut d = CrsDialog {
             kind: Kind::Edit,
             query: start.selected.map_or_else(String::new, |c| c.to_string()),
@@ -249,21 +294,10 @@ impl CrsDialog {
     /// New search text. A full code that exists is chosen.
     pub fn set_query(&mut self, query: &str) {
         self.query = query.to_owned();
-        let q = query.trim();
-        let q = match q.get(..5) {
-            Some(p) if p.eq_ignore_ascii_case("epsg:") => &q[5..],
-            _ => q,
-        };
-        self.hits = search(q, LIST_LIMIT);
-        let q = query.trim();
-        let digits = match q.get(..5) {
-            Some(p) if p.eq_ignore_ascii_case("epsg:") => q[5..].trim(),
-            _ => q,
-        };
-        if let Ok(code) = digits.parse::<u32>()
-            && self.hits.iter().any(|(c, _)| *c == code)
-        {
-            self.selected = Some(code);
+        let (hits, code) = find(query);
+        self.hits = hits;
+        if code.is_some() {
+            self.selected = code;
         }
     }
 
@@ -375,12 +409,8 @@ impl CrsDialog {
     }
 
     fn edit_ui(&mut self, ui: &mut egui::Ui) -> Answer {
-        if let Some((_, queued)) = &self.pending {
-            let name = queued
-                .source
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            ui.label(tf("crs.import_hint", &[&name]));
+        if let Some(pending) = &self.pending {
+            ui.label(tf("crs.import_hint", &[&pending.file_name()]));
             ui.separator();
         }
         ui.label(t("crs.search"));

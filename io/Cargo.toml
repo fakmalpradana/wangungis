@@ -9,6 +9,11 @@ kernel.workspace = true
 tessellate.workspace = true
 mesh-export.workspace = true
 wangungis-scene.workspace = true
+wangungis-geo.workspace = true
+geojson.workspace = true
+shapefile.workspace = true
+i_overlay.workspace = true
 
 [dev-dependencies]
 wangungis-tools.workspace = true
+proptest.workspace = true
