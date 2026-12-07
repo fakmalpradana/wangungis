@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Project coordinate system dialog (File > Project coordinate system): search EPSG codes, check that the CRS is projected and in metres, and set the project origin as E, N or as longitude, latitude. The first LAS of a new project opens the same dialog, prefilled from the LAS, instead of silently taking the origin. The status bar shows `EPSG:n` (name on hover) and the coordinates of the snapped point: E, N, Z in the project CRS plus latitude and longitude on WGS84.
+- LAS reprojection: a LAS in a different CRS than the project (projected, geographic or in feet) is reprojected to the project CRS on import, X and Y only (heights are unchanged). A LAS in degrees begins a project in its UTM zone, suggested in the dialog. Caches are now kept per project CRS, and caches from earlier versions are rebuilt.
 
 ## [0.1.0] - unreleased
 

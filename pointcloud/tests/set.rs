@@ -47,7 +47,7 @@ fn cloud(name: &str, side: u32) -> (PathBuf, CloudFile) {
     }
     w.close().unwrap();
     let cache = dir.join("a.wpc");
-    import_las(&source, &cache, &Progress::default()).unwrap();
+    import_las(&source, &cache, None, &Progress::default()).unwrap();
     (source, CloudFile::open(&cache).unwrap())
 }
 
