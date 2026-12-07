@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - unreleased
+
+### Added
+- Project coordinate system dialog (File > Project coordinate system): search EPSG codes, check that the CRS is projected and in metres, and set the project origin as E, N or as longitude, latitude. The first LAS of a new project opens the same dialog, prefilled from the LAS, instead of silently taking the origin. The status bar shows `EPSG:n` (name on hover) and the coordinates of the snapped point: E, N, Z in the project CRS plus latitude and longitude on WGS84.
+
 ## [0.1.0] - unreleased
 
 First pre-release for beta testing.
