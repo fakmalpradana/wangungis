@@ -154,11 +154,155 @@ pub struct Hit {
     pub cloud: Option<u32>,
 }
 
+/// Rings of a footprint, outer first, as `[x, y]` points.
+type Rings = Vec<Vec<[f64; 2]>>;
+
+/// A prism's tile and its rings in that tile's frame, or why it is refused.
+/// Nothing in the document is touched.
+fn prism_local(prism: &Prism) -> Result<(TileKey, Rings), EditError> {
+    let rings = std::iter::once(&prism.outer).chain(&prism.holes);
+    if prism.outer.len() < 3 || prism.holes.iter().any(|h| h.len() < 3) {
+        return Err(EditError::Kernel("a footprint ring needs 3 points".into()));
+    }
+    if !prism.height.is_finite() || prism.height <= 0.0 {
+        return Err(EditError::Kernel("footprint height must be > 0".into()));
+    }
+    if prism.height > PROJECT_BOUND_M {
+        return Err(EditError::OutOfProject);
+    }
+    if prism
+        .attrs
+        .iter()
+        .any(|(k, v)| k.is_empty() || v.validate().is_err())
+    {
+        return Err(EditError::Kernel("bad footprint attribute".into()));
+    }
+    for p in rings.clone().flatten() {
+        check_local([p[0], p[1], 0.0]).map_err(|_| EditError::OutOfProject)?;
+    }
+    let (lo, hi) = prism
+        .outer
+        .iter()
+        .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        });
+    let key = TileKey::of([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]);
+    let c = key.center();
+    let mut local = Vec::with_capacity(1 + prism.holes.len());
+    for ring in rings {
+        let mut out = Vec::with_capacity(ring.len());
+        for p in ring {
+            // The top of the solid counts too: reach in 3D.
+            let reach_m = (p[0] - c[0]).hypot(p[1] - c[1]).hypot(prism.height);
+            if reach_m > KERNEL_FRAME_BOUND_M {
+                return Err(EditError::OutOfTile { tile: key, reach_m });
+            }
+            out.push([p[0] - c[0], p[1] - c[1]]);
+        }
+        local.push(out);
+    }
+    Ok((key, local))
+}
+
+/// Area of a ring, shifted to its first point so that big coordinates do not
+/// cancel.
+fn ring_area(ring: &[[f64; 2]]) -> f64 {
+    let o = ring[0];
+    let n = ring.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (ring[k], ring[(k + 1) % n]);
+            (a[0] - o[0]) * (b[1] - o[1]) - (b[0] - o[0]) * (a[1] - o[1])
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Builds the prism in a scratch document (so that nothing already drawn in
+/// the tile can join its outline and no outline stays behind), then grafts it
+/// into `doc` as ONE undo step. `rings` are tile-local, outer first. Returns
+/// the Hew steps taken. On any refusal `doc` is as it was.
+fn extrude_prism(
+    doc: &mut Document,
+    rings: &Rings,
+    prism: &Prism,
+    rolled_back: &mut bool,
+) -> Result<u32, EditError> {
+    let mut item = Document::new();
+    let plane =
+        Plane::from_point_normal(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)).map_err(kernel_err)?;
+    let sketch = item.add_sketch(plane);
+    let sk = item.sketch_mut(sketch).ok_or(EditError::OutOfScope)?;
+    for ring in rings {
+        for (k, a) in ring.iter().enumerate() {
+            let b = ring[(k + 1) % ring.len()];
+            sk.add_segment(Point3::new(a[0], a[1], 0.0), Point3::new(b[0], b[1], 0.0))
+                .map_err(kernel_err)?;
+        }
+    }
+    let regions = item.extrudable_regions(sketch).map_err(kernel_err)?;
+    // One face, with exactly the courtyards asked for: anything else is a
+    // ring crossing itself or another.
+    let mut holed = regions.iter().filter(|r| {
+        item.sketch(sketch)
+            .and_then(|sk| sk.regions().get(**r))
+            .is_some_and(|r| r.holes.len() == prism.holes.len())
+    });
+    let region = match (holed.next(), holed.next()) {
+        (Some(r), None) if regions.len() == 1 + prism.holes.len() => *r,
+        _ => return Err(EditError::Kernel("footprint rings cross or touch".into())),
+    };
+    // Ring 0 must be the face's outer loop: a "hole" that encloses the outer
+    // ring would otherwise be extruded the wrong way round.
+    let profile = item
+        .sketch(sketch)
+        .and_then(|sk| sk.profile(region).ok())
+        .ok_or_else(|| EditError::Kernel("footprint region has no profile".into()))?;
+    let flat: Vec<[f64; 2]> = profile.outer().iter().map(|p| [p.x, p.y]).collect();
+    let (want, got) = (ring_area(&rings[0]).abs(), ring_area(&flat).abs());
+    if (want - got).abs() > want * 1e-6 {
+        return Err(EditError::Kernel(
+            "a footprint hole encloses the outer ring".into(),
+        ));
+    }
+    let (object, _) = item
+        .extrude_region(sketch, region, prism.height)
+        .map_err(kernel_err)?;
+    for (key, value) in &prism.attrs {
+        item.attr_set(
+            kernel::AttrTarget::Entity(kernel::EntityRef::Object(object)),
+            wangungis_scene::NS,
+            key,
+            value.clone(),
+        )
+        .map_err(kernel_err)?;
+    }
+    let before = doc.undo_depth();
+    let options = kernel::InsertOptions {
+        pose: Transform::IDENTITY,
+        provenance: None,
+    };
+    if let Err(e) = doc.insert_document(&item, &options) {
+        *rolled_back |= doc.undo_depth() > before;
+        for _ in before..doc.undo_depth() {
+            doc.undo().map_err(kernel_err)?;
+        }
+        return Err(kernel_err(e));
+    }
+    Ok((doc.undo_depth() - before) as u32)
+}
+
 /// One entry of the project's undo history.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Step {
     /// An edit: its tile, and how many Hew steps it took.
     Edit(TileKey, u32),
+    /// One edit that reached several tiles ([`Scene::add_footprints`]): each
+    /// tile with the Hew steps it took, in the order they were made.
+    Batch(Vec<(TileKey, u32)>),
     /// A point cloud moved. It lives outside every document.
     Cloud {
         id: u32,
@@ -197,6 +341,27 @@ pub struct FaceHit {
     pub tile: TileKey,
     pub source: SnapSource,
     pub depth: f64,
+}
+
+/// One building footprint to extrude: a base polygon on z = 0 with `holes`
+/// (courtyards, through the whole height) and a `height` up. Project-local
+/// meters. Winding does not matter; it is normalized.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prism {
+    pub outer: Vec<[f64; 2]>,
+    pub holes: Vec<Vec<[f64; 2]>>,
+    pub height: f64,
+    /// Written on the new object under namespace `wangungis`. Keys are the
+    /// caller's choice.
+    pub attrs: Vec<(String, kernel::AttrValue)>,
+}
+
+/// What [`Scene::add_footprints`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FootprintReport {
+    pub added: usize,
+    /// Index into the input and why that prism was refused.
+    pub failed: Vec<(usize, EditError)>,
 }
 
 /// What [`Scene::draw`] did.
@@ -1317,6 +1482,14 @@ impl Scene {
 
     /// Records `steps` Hew steps on `key` as one project undo step.
     fn record_steps(&mut self, key: TileKey, steps: u32) {
+        self.sync_hidden_tags(key);
+        self.undo.push(Step::Edit(key, steps));
+        self.redo.clear();
+        self.touch(key);
+    }
+
+    /// New geometry in `key` follows the tags hidden elsewhere.
+    fn sync_hidden_tags(&mut self, key: TileKey) {
         let hidden: Vec<Vec<String>> = self
             .project
             .tiles
@@ -1337,9 +1510,6 @@ impl Scene {
                 }
             }
         }
-        self.undo.push(Step::Edit(key, steps));
-        self.redo.clear();
-        self.touch(key);
     }
 
     fn touch(&mut self, key: TileKey) {
@@ -2161,6 +2331,75 @@ impl Scene {
         Ok(object)
     }
 
+    /// Extrudes every prism from z = 0 up to its height as its own top-level
+    /// solid, in the tile that holds its bounding-box center, and writes its
+    /// `attrs` under namespace `wangungis`. The whole call is ONE undo step,
+    /// across any number of tiles. A prism that is refused is rolled back
+    /// completely and listed in `failed`; the others go on. Nothing added
+    /// means no undo step. Refused whole while a group or component is open.
+    pub fn add_footprints(&mut self, prisms: &[Prism]) -> Result<FootprintReport, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        let mut report = FootprintReport {
+            added: 0,
+            failed: Vec::new(),
+        };
+        let mut steps: BTreeMap<TileKey, u32> = BTreeMap::new();
+        let mut created: BTreeSet<TileKey> = BTreeSet::new();
+        let mut rolled_back = false;
+        for (index, prism) in prisms.iter().enumerate() {
+            let (key, local) = match prism_local(prism) {
+                Ok(p) => p,
+                Err(e) => {
+                    report.failed.push((index, e));
+                    continue;
+                }
+            };
+            let existed = self.project.tiles.contains_key(&key);
+            // No `?`: an early return would strand earlier prisms without an undo step.
+            let doc = match self.project.tile_mut(key) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    report.failed.push((index, e.into()));
+                    continue;
+                }
+            };
+            if !existed {
+                created.insert(key);
+            }
+            match extrude_prism(doc, &local, prism, &mut rolled_back) {
+                Ok(n) => {
+                    *steps.entry(key).or_default() += n;
+                    report.added += 1;
+                }
+                Err(e) => report.failed.push((index, e)),
+            }
+        }
+        // A tile made for a prism that then failed stays out of the project.
+        for key in created {
+            if !steps.contains_key(&key) {
+                self.project.tiles.remove(&key);
+            }
+        }
+        if rolled_back {
+            // A rollback leaves its undone entries on the tile document's redo
+            // stack, above any entry the user undid before. Keep the project's
+            // redo in step with it: gone.
+            self.redo.clear();
+        }
+        if steps.is_empty() {
+            return Ok(report);
+        }
+        for &key in steps.keys() {
+            self.sync_hidden_tags(key);
+            self.touch(key);
+        }
+        self.undo.push(Step::Batch(steps.into_iter().collect()));
+        self.redo.clear();
+        Ok(report)
+    }
+
     /// Pushes or pulls a solid's face. A push past the far wall cuts through.
     pub fn push_pull(
         &mut self,
@@ -2263,7 +2502,7 @@ impl Scene {
             .iter()
             .map(|e| match e {
                 Step::Edit(_, steps) => *steps,
-                Step::Cloud { .. } => 0,
+                Step::Batch(_) | Step::Cloud { .. } => 0,
             })
             .sum();
         self.undo.push(Step::Edit(tile, steps));
@@ -2364,19 +2603,29 @@ impl Scene {
     /// moved a point cloud, which belongs to no tile.
     pub fn undo(&mut self) -> Result<Option<TileKey>, EditError> {
         Self::drop_gone_clouds(&mut self.undo, &self.clouds);
-        let Some(step) = self.undo.last().copied() else {
+        let Some(step) = self.undo.last().cloned() else {
             return Ok(None);
         };
-        let key = match step {
+        let key = match &step {
             Step::Edit(key, steps) => {
-                let doc = self.project.tile_mut(key)?;
-                for _ in 0..steps {
+                let doc = self.project.tile_mut(*key)?;
+                for _ in 0..*steps {
                     doc.undo().map_err(kernel_err)?;
                 }
-                Some(key)
+                Some(*key)
+            }
+            Step::Batch(tiles) => {
+                for (key, steps) in tiles.iter().rev() {
+                    let doc = self.project.tile_mut(*key)?;
+                    for _ in 0..*steps {
+                        doc.undo().map_err(kernel_err)?;
+                    }
+                    self.touch(*key);
+                }
+                tiles.first().map(|(key, _)| *key)
             }
             Step::Cloud { id, from, .. } => {
-                self.clouds.set_offset(id, from);
+                self.clouds.set_offset(*id, *from);
                 self.clouds_moved = true;
                 None
             }
@@ -2392,19 +2641,29 @@ impl Scene {
     /// Redoes the latest undone edit.
     pub fn redo(&mut self) -> Result<Option<TileKey>, EditError> {
         Self::drop_gone_clouds(&mut self.redo, &self.clouds);
-        let Some(step) = self.redo.last().copied() else {
+        let Some(step) = self.redo.last().cloned() else {
             return Ok(None);
         };
-        let key = match step {
+        let key = match &step {
             Step::Edit(key, steps) => {
-                let doc = self.project.tile_mut(key)?;
-                for _ in 0..steps {
+                let doc = self.project.tile_mut(*key)?;
+                for _ in 0..*steps {
                     doc.redo().map_err(kernel_err)?;
                 }
-                Some(key)
+                Some(*key)
+            }
+            Step::Batch(tiles) => {
+                for (key, steps) in tiles {
+                    let doc = self.project.tile_mut(*key)?;
+                    for _ in 0..*steps {
+                        doc.redo().map_err(kernel_err)?;
+                    }
+                    self.touch(*key);
+                }
+                tiles.first().map(|(key, _)| *key)
             }
             Step::Cloud { id, to, .. } => {
-                self.clouds.set_offset(id, to);
+                self.clouds.set_offset(*id, *to);
                 self.clouds_moved = true;
                 None
             }

@@ -1,7 +1,15 @@
-//! Writing a project to mesh formats other tools read. Hew's writers cover one
+//! Footprint import ([`footprint`]) and writing a project to mesh formats other
+//! tools read. Hew's writers cover one
 //! kernel `Document`; OBJ is ours, as Hew has none and it is the one format here
 //! that crosses tiles. Everything is in project-local meters: the project's
 //! origin is not added, so that f32 consumers keep their precision.
+
+pub mod footprint;
+
+pub use footprint::{
+    Field, Footprint, FootprintError, HeightRule, MIN_RING_AREA_M2, MIN_VERTEX_SPACING_M,
+    SkipReason, Source, read_geojson, read_shapefile, to_local,
+};
 
 use std::fmt::Write;
 
