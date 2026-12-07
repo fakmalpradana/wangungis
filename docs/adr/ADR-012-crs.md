@@ -43,6 +43,7 @@ Rincian di `docs/research/crs-proj4rs.md`. Fixture referensi: `tests/fixtures/cr
 Semua Rust murni dan kompatibel dengan AGPL-3.0-only. Fakta versi/lisensi diambil dari riset Gemini dan crates.io pada 2026-12-07; versi `proj4rs` dan `crs-definitions` diverifikasi dari `Cargo.toml` di registry lokal.
 
 ## Konsekuensi
-- Biner lebih besar karena tabel `crs-definitions` (sumber 5 MB, sekitar 6.000 kode). Ukuran biner diukur di M1; bila > 5 MB, tabel dipangkas ke kode terproyeksi + 4326.
+- Biner lebih besar karena tabel `crs-definitions` (sekitar 6.000 kode). Diukur di M1 (2026-12-07): +5,24 MB pada biner uji release. Biner `wangungis` sudah 39,9 MB, jadi tambahannya ±13%. Diterima: memangkas tabel berarti memelihara tabel sendiri (alternatif yang ditolak di atas). Ditinjau ulang bila ukuran unduhan dikeluhkan.
+- `crs-definitions` tidak punya daftar yang bisa diiterasi, jadi `geo::search` memindai kode 1..=65535 sekali (7–16 ms pada panggilan pertama, release).
 - `from_code` menerima `u16`. EPSG > 65535 (jarang, mis. kode ESRI) tidak didukung lewat tabel; jalurnya `proj4wkt`.
 - Datum non-WGS84 tanpa `+towgs84` menghasilkan geser puluhan sampai ratusan meter. `geo` menolak CRS dengan datum yang tidak punya parameter shift, kecuali datumnya setara WGS84.

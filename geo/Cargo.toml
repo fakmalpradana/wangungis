@@ -1,0 +1,13 @@
+[package]
+name = "wangungis-geo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proj4rs.workspace = true
+crs-definitions.workspace = true
+proj4wkt.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
