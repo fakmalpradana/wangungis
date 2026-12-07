@@ -1,6 +1,6 @@
 # ADR-012: Mesin CRS dan dependensi geospasial v0.2
 
-- Status: **Diusulkan** 2026-12-07. Menunggu persetujuan pemilik untuk dependensi baru (AGENTS.md §14).
+- Status: **Diterima** 2026-12-07. Pemilik menyetujui dependensi baru (AGENTS.md §14).
 - Menggantikan rencana "lewat PROJ" di `docs/plan/arsitektur.md` dan AGENTS.md §5 untuk transformasi CRS.
 
 ## Konteks
