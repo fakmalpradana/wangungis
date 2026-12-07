@@ -4,14 +4,34 @@
 Menulis proyek ke format mesh yang dibaca aplikasi lain, dan membaca footprint bangunan dari GeoJSON dan Shapefile (modul `footprint`).
 
 ## API publik
-- `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `gltf`, `3mf` (`FORMATS`).
-- `ExportError { UnknownFormat, MultiTile, NothingToExport, Mesh, Hew }`.
+- `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `gltf`, `3mf`, `cityjson` (`FORMATS`; berkas CityJSON berakhiran `.city.json`).
+- `export_cityjson(&Project, Option<&Crs>)` dan `export_cityjson_report(..) -> (bytes, CityJsonReport { objects, skipped })`.
+- `ExportError { UnknownFormat, MultiTile, NothingToExport, Degenerate, BadCoordinate, NoProjectCrs, Crs(String), Mesh, Hew }`. `NothingToExport`: tidak ada solid sama sekali. `Degenerate`: ada solid, tetapi semuanya dilewati (terbuka, banyak shell, atau ditolak di grid 1 mm). `BadCoordinate`: ada koordinat yang tidak finite atau di luar ±1e9 m (dicek sebelum `translate` dan pembulatan, setelah reproyeksi; tidak ada pemotongan `i64`).
 
 ## Perilaku
 - **Koordinat:** meter lokal proyek, Z ke atas. Origin proyek tidak ditambahkan, supaya perangkat yang memakai `f32` tetap presisi. OBJ mencatat EPSG dan origin di komentar.
 - **OBJ** ditulis di sini, karena Hew tidak punya. Satu objek per solid, segitiga, melewati semua tile.
 - **STL, GLB, 3MF** memakai `mesh-export` Hew, yang bekerja per `Document`. Proyek dengan lebih dari satu tile ditolak (`MultiTile`).
 - Hanya yang terlihat yang diekspor. Di OBJ, sketch tidak ikut. Di format Hew, perlakuannya mengikuti Hew (`solids_only = false`).
+
+## Ekspor CityJSON (`cityjson`)
+CityJSON 2.0, LOD1. Satu `CityObject` per solid Hew yang terlihat, melewati semua tile. Sketsa dan gambar bebas tidak ikut.
+
+Penelusuran: sama dengan penulis OBJ. Tiap node tingkat atas yang terlihat, lalu objek dunia di bawahnya (grup diratakan), lalu anggota tiap instans komponen dengan pose instans (`local.then(pose)`). Anggota yang disembunyikan dilewati. Pose yang membalik (determinan negatif) membalik urutan titik tiap ring, supaya arah luar tetap.
+
+Solid yang ditulis: tertutup (`Watertight`) dan satu shell. Selain itu dilewati dan dihitung (`skipped`).
+
+- **Geometri:** `{"type":"Solid","lod":"1","boundaries":[[permukaan...]]}`. Tiap permukaan = ring luar lalu ring dalam (lubang), dari loop face Hew apa adanya, tanpa triangulasi. Ring luar berlawanan jarum jam dilihat dari luar.
+- **Koordinat:** dunia = origin proyek + pusat tile + lokal. Titik bulat = round((dunia - `translate`) / 0,001). `transform.scale` = 0,001. `translate` = origin proyek bila ada. Tanpa origin proyek: minimum bounding box semua titik, dibulatkan ke 1 m (angka lokal proyek, tanpa CRS). Dengan CRS tujuan: origin ditransformasi dan dibulatkan ke 1 m (Z tetap). Z tidak ditransformasi.
+- **Titik:** diindeks global, tanpa duplikat (cjval memperingatkan duplikat dan titik tak terpakai). Setelah pembulatan, titik kembar berurutan dalam satu ring digabung. Sebuah solid ditolak seluruhnya (tidak ditulis, dihitung di `skipped`) bila: ring punya kurang dari 3 titik; ring tanpa luas (segaris); ring menyentuh dirinya (titik kembar tidak berurutan setelah pembulatan); dua ring dalam satu face berbagi titik; normal sebuah lubang tidak berlawanan dengan normal ring luar (hasil kali titik >= 0); sebuah titik face berjarak lebih dari 1 mm dari bidang Newell ring luar (batas val3dity 1 cm, kita jauh di dalamnya); atau volume bertanda tidak positif (arah dalam). Pemeriksaan ini jalan setelah pembulatan dan setelah reproyeksi. Penolakan terjadi sebelum titik solid itu masuk ke daftar, jadi tidak ada titik tak terpakai.
+- **Tipe:** atribut `wangungis.class` = `Building` jadi `Building`; selain itu `GenericCityObject`. Atribut dibaca dari objek, bila kosong dari instans komponen yang memuatnya, bila kosong dari node tingkat atas (grup atau instans).
+- **Semantik (Building saja):** `surfaces` berisi `GroundSurface` (normal z < -0,99), `RoofSurface` (normal z > 0,1: atap datar maupun miring), dan `WallSurface` (lainnya, termasuk bidang tegak dan tritisan yang menghadap bawah tetapi tidak datar), hanya jenis yang dipakai. Dihitung dari normal terhitung (z satuan) ring luar pada grid 1 mm; tidak disimpan di model (ADR-006). `GenericCityObject` tanpa semantik.
+- **Atribut:** `attr.<nama>` menjadi `<nama>`; `height_m` menjadi `measuredHeight` (Building, hanya bila berupa bilangan; selain itu tidak ditulis) atau tetap `height_m` (lainnya). `lod`, `class`, `id` tidak ditulis sebagai atribut.
+- **Kunci CityObject:** atribut `id` (teks atau bilangan bulat) bila ada. Selain itu `wg-<i>-<j>-<n>`: indeks tile dan urutan solid dalam tile. Kunci kembar diberi akhiran `-2`, `-3`, dan seterusnya, menurut urutan penelusuran.
+- **CRS:** `metadata.referenceSystem` = `https://www.opengis.net/def/crs/EPSG/0/<n>` dari EPSG proyek, atau dari CRS tujuan. Tanpa origin proyek tidak ada `referenceSystem`, dan CRS tujuan ditolak (`NoProjectCrs`). CRS tujuan harus terproyeksi, bersatuan meter, dan punya kode EPSG, bila tidak `Crs`. XY ditransformasi per titik lewat `Transformer` (galat <= 0,071 mm, lihat `geo/SPEC.md`); Z tetap. Tanpa CRS tujuan, atau bila kodenya sama dengan proyek, tidak ada transformasi. Jendela Ekspor di UI memakai CRS proyek; pemilih CRS tujuan belum ada (hanya API).
+- `metadata.geographicalExtent`: kotak titik yang ditulis, dalam koordinat nyata, dibulatkan ke luar (batas bawah ke bawah, batas atas ke atas, pada 0,1 mm) sehingga selalu memuat semua titik.
+- Batas: hanya LOD1; satu shell per solid; tanpa tekstur, bahan, atau CityJSONSeq.
+- Validasi: tes `io/tests/cityjson.rs` memeriksa struktur. Bila `WANGUNGIS_LOD_OUT=<folder>` diset, tes itu menulis contoh ekspor (kubus, banyak tile, halaman dalam, 50 bangunan, instans, CRS tujuan); `scripts/validate_lod.py --generated <folder>` memintanya lolos cjval (tanpa peringatan) dan val3dity. CI menjalankannya di job `validate-lod`.
 
 ## Impor footprint (`footprint`)
 Dua tahap. Tahap baca memberi footprint apa adanya dalam CRS berkas. Tahap tempatkan memindahkannya ke meter lokal proyek dan membersihkannya. Tidak ada CRS yang ditebak: bila berkas tidak menyebutkannya, pemanggil yang memilih.
@@ -55,7 +75,7 @@ Dipusatkan di `footprint.rs`, `pub const`:
 Pengukuran terhadap PROJ (`tests/fixtures/crs`, 499 titik, kecuali 28992): galat terbesar 0,071 mm setelah origin dikurangkan.
 
 ## Non-goals (menyusul)
-- Impor glTF/GLB, CityJSON, CityGML, 3D Tiles (v0.2 dan seterusnya).
+- Impor glTF/GLB, CityJSON, CityGML, 3D Tiles (v0.2 dan seterusnya). Ekspor CityGML, LOD2 ke atas, dan pemilih CRS tujuan di UI.
 - Ekspor format Hew lintas tile.
 - Pengodean dbf lewat `.cpg`.
 - Z (tinggi) dari berkas sebagai tinggi bangunan atau elevasi dasar. Dasar selalu z = 0.

@@ -862,10 +862,19 @@ impl App {
     /// Writes the project to `target` as the format its extension names.
     fn export_to(&mut self, target: &Path) {
         self.notice = None;
-        let format = target
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .filter(|e| wangungis_io::FORMATS.contains(&e.as_str()));
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        // CityJSON is `.city.json`; any `.json` is taken as it.
+        let format = if name.ends_with(".json") {
+            Some("cityjson".to_owned())
+        } else {
+            target
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .filter(|e| wangungis_io::FORMATS.contains(&e.as_str()))
+        };
         let Some(format) = format else {
             self.error = Some(tf(
                 "error.bad_export_name",
@@ -873,17 +882,30 @@ impl App {
             ));
             return;
         };
-        let written = wangungis_io::export(self.scene.project(), &format)
-            .map_err(|e| match e {
-                wangungis_io::ExportError::MultiTile => t("error.export_multi_tile").to_string(),
-                wangungis_io::ExportError::NothingToExport => t("error.export_nothing").to_string(),
-                other => tf("error.export_failed", &[&format!("{other:?}")]),
+        let mut skipped = 0;
+        let written = if format == "cityjson" {
+            wangungis_io::export_cityjson_report(self.scene.project(), None).map(|(bytes, r)| {
+                skipped = r.skipped;
+                bytes
             })
-            .and_then(|bytes| write_atomic(target, &bytes).map_err(|e| e.to_string()));
+        } else {
+            wangungis_io::export(self.scene.project(), &format)
+        }
+        .map_err(|e| match e {
+            wangungis_io::ExportError::MultiTile => t("error.export_multi_tile").to_string(),
+            wangungis_io::ExportError::NothingToExport => t("error.export_nothing").to_string(),
+            wangungis_io::ExportError::Degenerate => t("error.export_degenerate").to_string(),
+            other => tf("error.export_failed", &[&format!("{other:?}")]),
+        })
+        .and_then(|bytes| write_atomic(target, &bytes).map_err(|e| e.to_string()));
         match written {
             Ok(()) => {
                 self.error = None;
-                self.notice = Some(tf("status.exported", &[&target.display()]));
+                self.notice = Some(if skipped > 0 {
+                    tf("status.exported_skipped", &[&target.display(), &skipped])
+                } else {
+                    tf("status.exported", &[&target.display()])
+                });
             }
             Err(e) => self.error = Some(e),
         }
@@ -1916,6 +1938,7 @@ impl Dialog {
                 .add_filter("glTF (.gltf)", &["gltf"])
                 .add_filter("STL (.stl)", &["stl"])
                 .add_filter("3MF (.3mf)", &["3mf"])
+                .add_filter("CityJSON (.city.json)", &["json"])
                 .save_file(),
             Dialog::ImportCloud => window
                 .set_title(t("dialog.import_title"))
@@ -1932,14 +1955,15 @@ impl Dialog {
             Dialog::Export => window
                 .set_title(t("dialog.export_title"))
                 .set_file_name(format!("{stem}.obj"))
-                .add_filter(t("format.filter_obj_multi"), &["obj"])
+                .add_filter("Wavefront OBJ (.obj)", &["obj"])
+                .add_filter("CityJSON (.city.json)", &["json"])
                 .save_file(),
         }
     }
 }
 
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 9] = [
+const FILE_FORMATS: [(&str, &str, &str); 10] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
@@ -1947,6 +1971,7 @@ const FILE_FORMATS: [(&str, &str, &str); 9] = [
     ("format.action_export", ".gltf", "format.gltf"),
     ("format.action_export", ".stl", "format.stl"),
     ("format.action_export", ".3mf", "format.3mf"),
+    ("format.action_export", ".city.json", "format.cityjson"),
     ("format.action_import", ".las", "format.las"),
     ("format.action_import", ".geojson, .shp", "format.footprint"),
 ];

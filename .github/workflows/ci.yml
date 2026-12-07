@@ -94,6 +94,17 @@ jobs:
       - name: Validate LOD fixtures
         run: python scripts/validate_lod.py
 
+      # The app's own exports, not only hand-made fixtures. rust-toolchain.toml
+      # pins the compiler; rustup installs it on first use.
+      - uses: Swatinem/rust-cache@v2
+      - name: Write sample CityJSON exports
+        run: cargo test -p wangungis-io --locked --test cityjson
+        env:
+          WANGUNGIS_LOD_OUT: ${{ runner.temp }}/lod
+
+      - name: Validate CityJSON exports
+        run: python scripts/validate_lod.py --generated "${{ runner.temp }}/lod"
+
   rust:
     name: rust (${{ matrix.os }})
     env:

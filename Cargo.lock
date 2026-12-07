@@ -3056,6 +3056,7 @@ dependencies = [
  "kernel",
  "mesh-export",
  "proptest",
+ "serde_json",
  "shapefile",
  "tessellate",
  "wangungis-geo",

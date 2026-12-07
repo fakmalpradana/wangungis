@@ -35,7 +35,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Entity Info panel lists the attributes of the selected building
 
 **Files**
-- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`
+- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf` and CityJSON (`.city.json`)
 - Autosave every 60 seconds with crash recovery, and prompts before discarding unsaved changes
 
 **Languages**
