@@ -892,13 +892,24 @@ impl App {
             wangungis_io::export(self.scene.project(), &format)
         }
         .map_err(|e| match e {
-            wangungis_io::ExportError::MultiTile => t("error.export_multi_tile").to_string(),
             wangungis_io::ExportError::NothingToExport => t("error.export_nothing").to_string(),
             wangungis_io::ExportError::Degenerate => t("error.export_degenerate").to_string(),
             other => tf("error.export_failed", &[&format!("{other:?}")]),
         })
         .and_then(|bytes| write_atomic(target, &bytes).map_err(|e| e.to_string()));
+        // Georeference files beside the mesh: the export stands even if one fails.
+        let mut sidecar_error = None;
+        if written.is_ok() {
+            for (suffix, bytes) in wangungis_io::sidecars(self.scene.project(), &format) {
+                let path = sidecar_path(target, suffix);
+                if let Err(e) = write_atomic(&path, &bytes) {
+                    let msg = format!("{}: {e}", path.display());
+                    sidecar_error.get_or_insert_with(|| tf("error.export_sidecar", &[&msg]));
+                }
+            }
+        }
         match written {
+            Ok(()) if sidecar_error.is_some() => self.error = sidecar_error,
             Ok(()) => {
                 self.error = None;
                 self.notice = Some(if skipped > 0 {
@@ -1935,7 +1946,6 @@ impl Dialog {
                 .set_file_name(format!("{stem}.obj"))
                 .add_filter("Wavefront OBJ (.obj)", &["obj"])
                 .add_filter(t("format.filter_glb"), &["glb"])
-                .add_filter("glTF (.gltf)", &["gltf"])
                 .add_filter("STL (.stl)", &["stl"])
                 .add_filter("3MF (.3mf)", &["3mf"])
                 .add_filter("CityJSON (.city.json)", &["json"])
@@ -1963,18 +1973,30 @@ impl Dialog {
 }
 
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 10] = [
+const FILE_FORMATS: [(&str, &str, &str); 9] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
     ("format.action_export", ".glb", "format.glb"),
-    ("format.action_export", ".gltf", "format.gltf"),
     ("format.action_export", ".stl", "format.stl"),
     ("format.action_export", ".3mf", "format.3mf"),
     ("format.action_export", ".city.json", "format.cityjson"),
     ("format.action_import", ".las", "format.las"),
     ("format.action_import", ".geojson, .shp", "format.footprint"),
 ];
+
+/// Where a sidecar goes: `.prj` replaces the export's last extension (`house.obj` -> `house.prj`);
+/// anything else is appended to the full name (`house.obj.origin.json`), so formats do not clash.
+fn sidecar_path(target: &Path, suffix: &str) -> PathBuf {
+    let base = if suffix == ".prj" {
+        target.with_extension("")
+    } else {
+        target.to_path_buf()
+    };
+    let mut name = base.into_os_string();
+    name.push(suffix);
+    name.into()
+}
 
 /// Writes through a temporary file, so a failed write cannot damage `target`.
 fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -3156,6 +3178,21 @@ mod tests {
         assert_eq!(t(&new, "/d/b.hew", true), PathBuf::from("/d/b.hew"));
         assert_eq!(t(&new, "/d/b", true), PathBuf::from("/d/b.hew"));
         assert_eq!(t(&new, "/d/b.hew", false), PathBuf::from("/d/b.wangun"));
+    }
+
+    #[test]
+    fn sidecar_path_swaps_the_last_extension() {
+        let p = |t: &str, s: &str| sidecar_path(Path::new(t), s);
+        assert_eq!(p("/a/house.obj", ".prj"), Path::new("/a/house.prj"));
+        assert_eq!(p("/a/my.house.glb", ".prj"), Path::new("/a/my.house.prj"));
+        assert_eq!(
+            p("/a/house.obj", ".origin.json"),
+            Path::new("/a/house.obj.origin.json")
+        );
+        assert_ne!(
+            p("/a/house.stl", ".origin.json"),
+            p("/a/house.obj", ".origin.json")
+        );
     }
 
     #[test]

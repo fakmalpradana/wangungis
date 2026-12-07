@@ -88,6 +88,14 @@ impl Crs {
         Self::build(None, name, proj4)
     }
 
+    /// WKT1 text of an EPSG code, as the table stores it (for a `.prj`). `None` if unknown.
+    pub fn epsg_wkt(code: u32) -> Option<&'static str> {
+        u16::try_from(code)
+            .ok()
+            .and_then(crs_definitions::from_code)
+            .map(|d| d.wkt)
+    }
+
     pub fn wgs84() -> Crs {
         // 4326 is in the table (unit test `wgs84_is_4326`); no user input reaches this.
         Self::from_epsg(4326).expect("EPSG:4326 is in the crs-definitions table")
@@ -563,6 +571,14 @@ mod tests {
     fn feet_crs_is_not_metric() {
         let c = Crs::from_epsg(2263).unwrap();
         assert!(!c.is_projected_metric() && !c.is_geographic());
+    }
+
+    #[test]
+    fn epsg_wkt_round_trips() {
+        let wkt = Crs::epsg_wkt(32749).unwrap();
+        assert_eq!(Crs::from_wkt(wkt).unwrap().epsg(), Some(32749));
+        assert_eq!(Crs::epsg_wkt(0), None);
+        assert_eq!(Crs::epsg_wkt(70_000), None);
     }
 
     #[test]

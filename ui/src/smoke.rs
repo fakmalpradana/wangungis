@@ -1229,7 +1229,7 @@ fn export_by_the_name_chosen() {
     assert!(!dir.join("kosong.obj").exists());
 
     draw_a_box(&mut d);
-    for name in ["m.obj", "m.glb", "m.gltf", "m.stl", "m.3mf", "m.city.json"] {
+    for name in ["m.obj", "m.glb", "m.stl", "m.3mf", "m.city.json"] {
         d.app.dialog = Some(Dialog::Export);
         d.answer_dialog(Some(&dir.join(name)));
         assert_eq!(d.app.error, None, "{name}");
@@ -1247,6 +1247,43 @@ fn export_by_the_name_chosen() {
     d.app.export_to(&dir.join("m.obj"));
     assert_eq!(d.app.error, None);
     assert_eq!(std::fs::read(dir.join("m.obj")).unwrap(), saved_obj);
+
+    // No origin, no georeference files.
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.ends_with(".prj") || n.ends_with(".origin.json"))
+    );
+
+    // With one, an OBJ gets both, named after it; CityJSON gets none.
+    let origin = ProjectOrigin {
+        epsg: 32749,
+        origin: [434_000.0, 9_312_000.0, 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(origin)).unwrap()));
+    draw_a_box(&mut d);
+    d.app.export_to(&dir.join("g.obj"));
+    assert_eq!(d.app.error, None);
+    assert!(dir.join("g.prj").exists() && dir.join("g.obj.origin.json").exists());
+    d.app.export_to(&dir.join("g.stl"));
+    assert!(dir.join("g.stl.origin.json").exists() && dir.join("g.obj.origin.json").exists());
+    d.app.export_to(&dir.join("g.city.json"));
+    assert!(!dir.join("g.city.prj").exists());
+    // A sidecar that cannot be written is reported, the mesh stays.
+    std::fs::create_dir(dir.join("h.prj")).unwrap();
+    d.app.export_to(&dir.join("h.obj"));
+    assert!(d.app.error.is_some() && d.app.notice.is_none());
+    assert!(dir.join("h.obj").exists());
+    assert!(d.app.error.as_ref().unwrap().contains("h.prj"));
+    assert!(
+        dir.join("h.obj.origin.json").exists(),
+        "the other sidecar is still tried"
+    );
 
     d.app.export_to(&dir.join("m.dxf"));
     assert!(d.app.error.is_some(), "not a format");
