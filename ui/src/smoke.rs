@@ -2788,3 +2788,528 @@ fn the_crs_window_holds_the_queue_and_is_not_replaced() {
     assert!(d.app.crs_dialog.as_ref().unwrap().pending.is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ------------------------------------------------------------ footprints
+
+/// UTM 49S (EPSG:32749), as QGIS writes it in a `.prj`.
+const PRJ_UTM49S: &str = r#"PROJCS["WGS 84 / UTM zone 49S",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",111],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",10000000],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AUTHORITY["EPSG","32749"]]"#;
+
+/// Three squares near Yogyakarta, in WGS 84 (no `crs` member), one of them without a
+/// height, and a point that is no building.
+fn write_geojson(path: &Path) {
+    let square = |lon: f64, lat: f64, props: &str| {
+        let d = 0.0002;
+        format!(
+            r#"{{"type":"Feature","properties":{props},"geometry":{{"type":"Polygon","coordinates":[[[{lon},{lat}],[{},{lat}],[{},{}],[{lon},{}],[{lon},{lat}]]]}}}}"#,
+            lon + d,
+            lon + d,
+            lat + d,
+            lat + d
+        )
+    };
+    let text = format!(
+        r#"{{"type":"FeatureCollection","features":[{},{},{},{{"type":"Feature","properties":{{}},"geometry":{{"type":"Point","coordinates":[110.37,-7.8]}}}}]}}"#,
+        square(
+            110.3700,
+            -7.8000,
+            r#"{"height":9.5,"id":"B1","name":"Balai"}"#
+        ),
+        square(110.3705, -7.8000, r#"{"height":6,"id":"B2","name":"Pos"}"#),
+        square(110.3710, -7.8000, r#"{"id":"B3","name":"Gudang"}"#),
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+/// Corners of the two shapefile buildings, in UTM 49S, clockwise as ESRI wants.
+fn shp_squares() -> [[[f64; 2]; 4]; 2] {
+    let sq = |x: f64, y: f64, s: f64| [[x, y], [x, y + s], [x + s, y + s], [x + s, y]];
+    [
+        sq(430_000.0, 9_137_000.0, 20.0),
+        sq(430_060.0, 9_137_010.0, 10.0),
+    ]
+}
+
+/// A shapefile of `shp_squares()` with a `.dbf` (HEIGHT 12 and 6.5, NAME) and, if
+/// asked, the `.prj` of UTM 49S. Written by hand: the `shapefile` crate is not a
+/// dependency of this one.
+fn write_shapefile(dir: &Path, prj: bool) -> PathBuf {
+    let squares = shp_squares();
+    let be = |v: i32| v.to_be_bytes();
+    let le = |v: i32| v.to_le_bytes();
+    let mut records = Vec::new();
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for (i, sq) in squares.iter().enumerate() {
+        let mut ring: Vec<[f64; 2]> = sq.to_vec();
+        ring.push(sq[0]);
+        let (mut a, mut b) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &ring {
+            for k in 0..2 {
+                a[k] = a[k].min(p[k]);
+                b[k] = b[k].max(p[k]);
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let mut content = Vec::new();
+        content.extend(le(5));
+        for v in [a[0], a[1], b[0], b[1]] {
+            content.extend(v.to_le_bytes());
+        }
+        content.extend(le(1));
+        content.extend(le(ring.len() as i32));
+        content.extend(le(0));
+        for p in &ring {
+            content.extend(p[0].to_le_bytes());
+            content.extend(p[1].to_le_bytes());
+        }
+        records.extend(be(i as i32 + 1));
+        records.extend(be((content.len() / 2) as i32));
+        records.extend(content);
+    }
+    let mut shp = Vec::new();
+    shp.extend(be(9994));
+    shp.extend([0u8; 20]);
+    shp.extend(be(((100 + records.len()) / 2) as i32));
+    shp.extend(le(1000));
+    shp.extend(le(5));
+    for v in [lo[0], lo[1], hi[0], hi[1], 0.0, 0.0, 0.0, 0.0] {
+        shp.extend(v.to_le_bytes());
+    }
+    shp.extend(records);
+    let path = dir.join("bangunan.shp");
+    std::fs::write(&path, shp).unwrap();
+
+    // HEIGHT numeric (8, 2), NAME character (12).
+    let fields = [("HEIGHT", b'N', 8u8, 2u8), ("NAME", b'C', 12, 0)];
+    let record_len = 1 + fields.iter().map(|f| usize::from(f.2)).sum::<usize>();
+    let mut dbf = vec![0x03, 26, 12, 7];
+    dbf.extend((squares.len() as u32).to_le_bytes());
+    dbf.extend((32 + 32 * fields.len() as u16 + 1).to_le_bytes());
+    dbf.extend((record_len as u16).to_le_bytes());
+    dbf.extend([0u8; 20]);
+    for (name, kind, len, dec) in fields {
+        let mut field = [0u8; 32];
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        field[11] = kind;
+        field[16] = len;
+        field[17] = dec;
+        dbf.extend(field);
+    }
+    dbf.push(0x0D);
+    for (height, name) in [("   12.00", "Balai"), ("    6.50", "Pos")] {
+        dbf.push(b' ');
+        dbf.extend(&height.as_bytes()[height.len() - 8..]);
+        dbf.extend(format!("{name:<12}").bytes());
+    }
+    dbf.push(0x1A);
+    std::fs::write(dir.join("bangunan.dbf"), dbf).unwrap();
+    if prj {
+        std::fs::write(dir.join("bangunan.prj"), PRJ_UTM49S).unwrap();
+    }
+    path
+}
+
+/// The menu's route: the file window answers `path`.
+fn pick_footprints(d: &mut Driver, path: &Path) {
+    d.app.dialog = Some(Dialog::ImportFootprints);
+    d.answer_dialog(Some(path));
+}
+
+fn solids(d: &Driver) -> usize {
+    d.counts().0
+}
+
+/// A blank project, a GeoJSON in WGS 84: the window shows what the file holds, the CRS
+/// window suggests the UTM zone, and one undo takes every building away.
+#[test]
+fn geojson_footprints_into_a_blank_project() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-geojson");
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    // A new window takes a frame to measure itself.
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("bangunan.geojson"), "{}", d.text);
+    assert!(d.text.contains("3 poligon bisa diimpor, 1 dilewati"));
+    assert!(d.text.contains("EPSG:4326"), "{}", d.text);
+    let dialog = d.app.footprint_dialog.as_ref().unwrap();
+    assert_eq!(dialog.height_field.as_deref(), Some("height"));
+    assert_eq!(dialog.id_field.as_deref(), Some("id"));
+    assert!(d.app.modal());
+    // Nothing is in the project yet.
+    assert_eq!(solids(&d), 0);
+
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_none());
+    // A blank project asks for its CRS first, with the UTM zone of the place.
+    let asking = d.app.crs_dialog.as_ref().expect("the CRS window");
+    assert!(matches!(asking.pending, Some(crs::Pending::Footprints(_))));
+    assert_eq!(asking.selected, Some(32749));
+    assert_eq!(asking.mode, crs::Mode::LatLon);
+    assert_eq!(solids(&d), 0);
+    assert!(d.app.scene.project().origin.is_none());
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("bangunan.geojson"), "{}", d.text);
+
+    d.app.crs_ok();
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.expect("the origin is set");
+    assert_eq!(origin.epsg, 32749);
+    assert_eq!(origin.origin[2], 0.0);
+    assert!(origin.origin[..2].iter().all(|v| v.fract() == 0.0));
+    // The middle of the three squares, to the metre.
+    let mut mid = [[110.3705 + 0.0001, -7.8 + 0.0001]];
+    wangungis_geo::Transformer::new(&Crs::wgs84(), &Crs::from_epsg(32749).unwrap())
+        .transform(&mut mid)
+        .unwrap();
+    // Within the metre the dialog rounds to (its latitude and longitude carry 1e-7 degree).
+    assert!(
+        (origin.origin[0] - mid[0][0]).abs() <= 1.0,
+        "{origin:?} {mid:?}"
+    );
+    assert!(
+        (origin.origin[1] - mid[0][1]).abs() <= 1.0,
+        "{origin:?} {mid:?}"
+    );
+    assert_eq!(solids(&d), 3);
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        said.contains("3 bangunan ditambahkan, 1 dilewati"),
+        "{said}"
+    );
+    assert!(said.contains("1 memakai tinggi bawaan"), "{said}");
+    assert!(said.contains("1 bukan poligon"), "{said}");
+    assert!(d.app.unsaved);
+    // Zoom extents on the next frame: every building shows.
+    d.frame(vec![]);
+    assert!(d.model_pixels() > 200);
+
+    // One step takes all of them away, one redo brings them back.
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 0);
+    d.app.redo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project with a CRS takes a shapefile in another CRS without asking, and the
+/// buildings land where an independent transform puts them. Entity Info lists what
+/// the file said about the one that is selected.
+#[test]
+fn shapefile_footprints_in_another_crs_and_entity_info() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-shp");
+    let file = write_shapefile(&dir, true);
+
+    // The project is in UTM 48S, the file in 49S.
+    let utm49 = Crs::from_epsg(32749).unwrap();
+    let utm48 = Crs::from_epsg(32748).unwrap();
+    let to48 = wangungis_geo::Transformer::new(&utm49, &utm48);
+    let squares = shp_squares();
+    let mut all: Vec<[f64; 2]> = squares.iter().flatten().copied().collect();
+    to48.transform(&mut all).unwrap();
+    let centre = [all[0][0].round(), all[0][1].round()];
+    let origin = ProjectOrigin {
+        epsg: 32748,
+        origin: [centre[0], centre[1], 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(origin)).unwrap()));
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("2 poligon bisa diimpor, 0 dilewati"));
+    assert!(d.text.contains("EPSG:32749"), "{}", d.text);
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    assert_eq!(dialog.height_field.as_deref(), Some("HEIGHT"));
+    dialog.id_field = Some("NAME".into());
+    d.app.footprint_ok();
+    // The project has its CRS: nothing to ask.
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.error, None);
+    assert_eq!(solids(&d), 2);
+    assert_eq!(d.app.scene.project().origin, Some(origin));
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        said.contains("2 bangunan ditambahkan, 0 dilewati"),
+        "{said}"
+    );
+    d.frame(vec![]);
+
+    // Where they are: the corners moved to 48S by a transform of our own, minus the origin.
+    let local: Vec<[f64; 2]> = all
+        .iter()
+        .map(|p| [p[0] - origin.origin[0], p[1] - origin.origin[1]])
+        .collect();
+    let (lo, hi) = d.app.bounds().expect("buildings are drawn");
+    for k in 0..2 {
+        let want_lo = local.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+        let want_hi = local.iter().map(|p| p[k]).fold(f64::MIN, f64::max);
+        assert!((lo[k] - want_lo).abs() <= 1e-3, "{k}: {} {want_lo}", lo[k]);
+        assert!((hi[k] - want_hi).abs() <= 1e-3, "{k}: {} {want_hi}", hi[k]);
+    }
+    assert!(
+        lo[2].abs() <= 1e-3 && (hi[2] - 12.0).abs() <= 1e-3,
+        "{lo:?} {hi:?}"
+    );
+
+    // Nothing selected: no panel.
+    d.frame(vec![]);
+    assert!(!d.text.contains("Info entitas"), "{}", d.text);
+    // Select the first building by its roof.
+    let roof = [
+        local[..4].iter().map(|p| p[0]).sum::<f64>() / 4.0,
+        local[..4].iter().map(|p| p[1]).sum::<f64>() / 4.0,
+        12.0,
+    ];
+    d.letter(K::Space, " ");
+    d.click(roof);
+    assert_eq!(d.app.tool.picked_nodes().map(|p| p.1.len()), Some(1));
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("Info entitas"), "{}", d.text);
+    let rows = d.app.entity_rows().unwrap();
+    let row = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.as_str());
+    assert_eq!(row("attr.NAME"), Some("Balai"));
+    assert_eq!(row("attr.HEIGHT"), Some("12"));
+    assert_eq!(row("id"), Some("Balai"));
+    assert_eq!(row("class"), Some("Building"));
+    assert_eq!(row("lod"), Some("1"));
+    assert_eq!(row("height_m"), Some("12"));
+    assert!(d.text.contains("attr.NAME") && d.text.contains("Balai"));
+    // Read-only: looking at it changes nothing.
+    assert!(!d.app.scene.can_redo());
+    // Two selected: no panel.
+    d.hold(egui::Modifiers::SHIFT);
+    let second = [
+        local[4..].iter().map(|p| p[0]).sum::<f64>() / 4.0,
+        local[4..].iter().map(|p| p[1]).sum::<f64>() / 4.0,
+        6.5,
+    ];
+    d.click(second);
+    d.hold(egui::Modifiers::NONE);
+    assert_eq!(d.app.tool.picked_nodes().map(|p| p.1.len()), Some(2));
+    d.frame(vec![]);
+    assert!(!d.text.contains("Info entitas"), "{}", d.text);
+    assert!(d.app.entity_rows().is_none());
+    // Looking and selecting added no step: one undo still takes every building away.
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 0);
+    assert!(!d.app.scene.can_undo());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A shapefile without `.prj`: the window does not let go until an EPSG is chosen, and
+/// the origin is the middle of the data in that CRS, to the metre.
+#[test]
+fn a_shapefile_without_a_crs_waits_for_an_epsg() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-noprj");
+    let file = write_shapefile(&dir, false);
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("Berkas tidak menyebut CRS"), "{}", d.text);
+    // OK does nothing yet: the window stays.
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_some());
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(
+        d.app.footprint_dialog.as_ref().unwrap().validate().err(),
+        Some(footprint::Problem::Crs)
+    );
+    // A bad height blocks it too.
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    dialog.set_query("EPSG:32749");
+    assert_eq!(dialog.selected, Some(32749));
+    dialog.height_field = None;
+    dialog.height_text = "0".into();
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_some());
+    // The comma of Indonesian is a decimal mark, and the height is fixed for both.
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    dialog.height_text = "2,5".into();
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_none());
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.epsg, 32749);
+    // Data from 430000 to 430070 east, 9137000 to 9137020 north.
+    assert_eq!(origin.origin, [430_035.0, 9_137_010.0, 0.0]);
+    assert_eq!(solids(&d), 2);
+    d.frame(vec![]);
+    let (_, hi) = d.app.bounds().unwrap();
+    assert!((hi[2] - 2.5).abs() <= 1e-3, "{hi:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Work but no CRS: refused with the reason, nothing added. The same file goes into an
+/// empty project. Cancel at the CRS window imports nothing.
+#[test]
+fn footprints_are_refused_without_a_crs_and_cancel_imports_nothing() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-refuse");
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+
+    // (d) Something drawn, no origin.
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    let before = solids(&d);
+    pick_footprints(&mut d, &file);
+    d.app.footprint_ok();
+    assert!(d.app.crs_dialog.is_none() && d.app.footprint_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("bangunan.geojson") && e.contains("belum punya CRS"),
+        "{e}"
+    );
+    assert_eq!(solids(&d), before);
+    assert!(d.app.scene.project().origin.is_none());
+
+    // (f) A blank project: cancel at the CRS window.
+    d.app.new_project();
+    pick_footprints(&mut d, &file);
+    d.app.footprint_ok();
+    let asking = d.app.crs_dialog.take().expect("the CRS window");
+    d.app.cancel_crs(&asking);
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert_eq!(solids(&d), 0);
+    assert!(d.app.scene.project().origin.is_none());
+    assert!(!d.app.scene.can_undo() && !d.app.unsaved);
+    // Cancel in the footprint window itself, by the path its button takes.
+    d.app.notice = None;
+    pick_footprints(&mut d, &file);
+    assert!(d.app.footprint_dialog.is_some());
+    d.app.footprint_cancel();
+    assert!(d.app.footprint_dialog.is_none() && d.app.crs_dialog.is_none());
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert_eq!(solids(&d), 0);
+    assert!(d.app.scene.project().origin.is_none());
+    // A window at a time: a second file does not replace the first.
+    pick_footprints(&mut d, &file);
+    let first = d.app.footprint_dialog.as_ref().unwrap().height_text.clone();
+    d.app.footprint_dialog.as_mut().unwrap().height_text = "7".into();
+    pick_footprints(&mut d, &file);
+    assert_ne!(d.app.footprint_dialog.as_ref().unwrap().height_text, first);
+
+    // A file that is not there, or not GeoJSON, is reported and opens nothing.
+    d.app.footprint_dialog = None;
+    pick_footprints(&mut d, &dir.join("tidak-ada.geojson"));
+    assert!(d.app.footprint_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("tidak-ada.geojson") && e.contains("tidak terbaca"),
+        "{e}"
+    );
+    let junk = dir.join("rusak.geojson");
+    std::fs::write(&junk, "bukan json").unwrap();
+    pick_footprints(&mut d, &junk);
+    assert!(d.app.footprint_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("rusak.geojson") && e.contains("bukan GeoJSON"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The words after an import, in the language of the moment.
+#[test]
+fn the_footprint_report_counts_by_reason() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = BackToIndonesian;
+    assert_eq!(
+        footprint::report(5, &[], 0),
+        "5 bangunan ditambahkan, 0 dilewati."
+    );
+    let some = footprint::report(
+        2,
+        &[
+            "footprint.skip_empty",
+            "footprint.skip_refused",
+            "footprint.skip_empty",
+        ],
+        1,
+    );
+    assert!(some.starts_with("2 bangunan ditambahkan, 3 dilewati. 1 memakai tinggi bawaan."));
+    assert!(some.contains("2 kosong; 1 ditolak saat dibangun"), "{some}");
+    wangungis_i18n::set(wangungis_i18n::Lang::En);
+    assert_eq!(
+        footprint::report(5, &[], 0),
+        "5 buildings added, 0 skipped."
+    );
+}
+
+/// A LAS queued while the footprint window is open waits for it, so it cannot give the
+/// blank project its CRS first; Cancel lets it go on, and OK on a project with a CRS too.
+#[test]
+fn a_las_waits_for_the_footprint_window() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-las");
+    d.app.cache_dir = Some(dir.join("cache"));
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+    let las = dir.join("atap.las");
+    write_roof_las(&las, Some(32748));
+
+    pick_footprints(&mut d, &file);
+    d.app.import_cloud(las.clone());
+    d.frame(vec![]);
+    assert!(d.app.cloud_import.is_none() && d.app.crs_dialog.is_none());
+    assert_eq!(d.app.cloud_queue.len(), 1, "held back");
+    assert!(d.app.scene.project().origin.is_none());
+    // Cancel: the LAS goes on and asks for its CRS in its turn.
+    d.app.footprint_cancel();
+    assert!(d.app.cloud_queue.is_empty());
+    assert!(matches!(
+        d.app.crs_dialog.as_ref().and_then(|c| c.pending.as_ref()),
+        Some(crs::Pending::Cloud(_))
+    ));
+    settle_clouds(&mut d);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+
+    // OK on a project that has its CRS: the footprints go in, the queue goes on.
+    d.app.new_project();
+    pick_footprints(&mut d, &file);
+    d.app.footprint_ok();
+    d.app.crs_ok();
+    assert_eq!(solids(&d), 3);
+    pick_footprints(&mut d, &file);
+    d.app.import_cloud(las);
+    assert_eq!(d.app.cloud_queue.len(), 1);
+    d.app.footprint_ok();
+    assert!(d.app.cloud_queue.is_empty(), "the LAS started");
+    settle_clouds(&mut d);
+    assert_eq!(solids(&d), 6);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

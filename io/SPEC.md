@@ -23,7 +23,7 @@ API (semua diekspor dari `wangungis_io`):
 - `Field { Text, Number, Bool }`. Atribut null atau tidak ada tidak disimpan.
 - `to_local(&Source, &Crs, &ProjectOrigin) -> (Vec<Footprint>, Vec<(usize, SkipReason)>)`. Hasil kedua hanya yang gagal di tahap ini; yang gagal di tahap baca ada di `Source::skipped`.
 - `HeightRule { Attr { name, default }, Fixed(h) }` dan `Footprint::height(&rule) -> (tinggi, dipakai_default)`. `Attr` mencari nama persis dulu, lalu tanpa membedakan huruf. Angka terhingga di atas 0, atau teks yang terbaca sebagai angka (`.` atau `,` sebagai desimal), jadi tinggi. Selain itu `default`.
-- `FootprintError { Unreadable, Parse }`: berkas tidak terbaca, atau bukan GeoJSON/Shapefile yang sah. Pesan masih teks Inggris biasa, belum lewat katalog i18n (menyusul bersama UI).
+- `FootprintError { Unreadable, Parse }`: berkas tidak terbaca, atau bukan GeoJSON/Shapefile yang sah. Pesan dalam teks Inggris biasa; UI membungkusnya dengan kalimat dari katalog i18n (`footprint.read_unreadable`, `footprint.read_parse`).
 - `SkipReason { NotPolygon, Empty, Degenerate, OutOfProject, Transform }`.
 
 GeoJSON:

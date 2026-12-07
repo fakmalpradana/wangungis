@@ -9,6 +9,7 @@
 mod camera;
 mod crs;
 mod fonts;
+mod footprint;
 mod icons;
 #[cfg(test)]
 mod smoke;
@@ -209,6 +210,8 @@ struct App {
     formats_open: bool,
     /// The coordinate system window, and the cloud it holds back.
     crs_dialog: Option<crs::CrsDialog>,
+    /// The window that asks how a footprint file comes in.
+    footprint_dialog: Option<footprint::ImportDialog>,
     /// The status bar's way from project-local points to coordinates.
     readout: Option<crs::Readout>,
     /// The import under way, and those waiting for it.
@@ -309,6 +312,7 @@ impl App {
             after_save: None,
             formats_open: false,
             crs_dialog: None,
+            footprint_dialog: None,
             readout: None,
             cloud_import: None,
             cloud_queue: Vec::new(),
@@ -339,6 +343,7 @@ impl App {
         self.cancel_cloud_imports();
         self.clouds_missing.clear();
         self.crs_dialog = None;
+        self.footprint_dialog = None;
         self.stats.clear();
         self.tool.reset();
         self.typed.clear();
@@ -647,7 +652,9 @@ impl App {
             .crs_dialog
             .as_ref()
             .is_some_and(|d| matches!(d.kind, crs::Kind::Edit));
-        if self.cloud_import.is_some() || asking {
+        // The footprint window may be about to make the project's CRS: a LAS must not
+        // beat it to it.
+        if self.cloud_import.is_some() || asking || self.footprint_dialog.is_some() {
             return;
         }
         while !self.cloud_queue.is_empty() {
@@ -671,7 +678,7 @@ impl App {
                 Fit::Ask => {
                     self.crs_dialog = Some(crs::CrsDialog::edit(
                         crs::prefill(&header),
-                        Some((header, queued)),
+                        Some(crs::Pending::Cloud(Box::new((header, queued)))),
                     ));
                     return;
                 }
@@ -898,6 +905,7 @@ impl App {
             }
             Dialog::Export => self.export_to(&path),
             Dialog::ImportCloud => self.import_cloud(path),
+            Dialog::ImportFootprints => self.open_footprints(&path),
         }
     }
 
@@ -1806,6 +1814,7 @@ enum Dialog {
     SaveAs,
     Export,
     ImportCloud,
+    ImportFootprints,
 }
 
 /// A LAS waiting to be imported.
@@ -1912,6 +1921,14 @@ impl Dialog {
                 .set_title(t("dialog.import_title"))
                 .add_filter(t("format.filter_las"), &["las", "LAS"])
                 .pick_file(),
+            Dialog::ImportFootprints => window
+                .set_title(t("dialog.footprint_title"))
+                .add_filter(
+                    "GeoJSON (.geojson, .json)",
+                    &["geojson", "json", "GEOJSON", "JSON"],
+                )
+                .add_filter("Shapefile (.shp)", &["shp", "SHP"])
+                .pick_file(),
             Dialog::Export => window
                 .set_title(t("dialog.export_title"))
                 .set_file_name(format!("{stem}.obj"))
@@ -1922,7 +1939,7 @@ impl Dialog {
 }
 
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 8] = [
+const FILE_FORMATS: [(&str, &str, &str); 9] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
@@ -1931,6 +1948,7 @@ const FILE_FORMATS: [(&str, &str, &str); 8] = [
     ("format.action_export", ".stl", "format.stl"),
     ("format.action_export", ".3mf", "format.3mf"),
     ("format.action_import", ".las", "format.las"),
+    ("format.action_import", ".geojson, .shp", "format.footprint"),
 ];
 
 /// Writes through a temporary file, so a failed write cannot damage `target`.
@@ -2516,6 +2534,13 @@ impl App {
             if item(ui, t("menu.import_cloud"), t("menu.import_cloud_tip")) {
                 self.dialog = Some(Dialog::ImportCloud);
             }
+            if item(
+                ui,
+                t("menu.import_footprint"),
+                t("menu.import_footprint_tip"),
+            ) {
+                self.dialog = Some(Dialog::ImportFootprints);
+            }
             if item(ui, t("menu.project_crs"), t("menu.project_crs_tip")) {
                 self.open_crs_dialog();
             }
@@ -2617,7 +2642,10 @@ impl App {
     }
 
     fn modal(&self) -> bool {
-        self.recovery || self.leaving.is_some() || self.crs_dialog.is_some()
+        self.recovery
+            || self.leaving.is_some()
+            || self.crs_dialog.is_some()
+            || self.footprint_dialog.is_some()
     }
 
     /// Nothing in the project yet: no file, no edit, no cloud read or coming.
@@ -2632,6 +2660,7 @@ impl App {
                 .crs_dialog
                 .as_ref()
                 .is_some_and(|d| d.pending.is_some())
+            && self.footprint_dialog.is_none()
     }
 
     /// The File menu's coordinate system window.
@@ -2639,7 +2668,7 @@ impl App {
     // exists needs an origin write outside Hew's undo history (see `place_cloud`).
     fn open_crs_dialog(&mut self) {
         // One window at a time: it may hold a cloud.
-        if self.crs_dialog.is_some() {
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() {
             return;
         }
         self.crs_dialog = Some(match self.scene.project().origin {
@@ -2647,6 +2676,168 @@ impl App {
             None if self.blank_project() => crs::CrsDialog::edit(crs::Prefill::blank(), None),
             None => crs::CrsDialog::show_only(None),
         });
+    }
+
+    /// Reads a footprint file and opens the window that asks how it comes in.
+    fn open_footprints(&mut self, path: &Path) {
+        // The windows that ask something come first, one at a time.
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() {
+            return;
+        }
+        self.error = None;
+        self.notice = None;
+        let is_shp = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("shp"));
+        let read = if is_shp {
+            wangungis_io::read_shapefile(path)
+        } else {
+            std::fs::read(path)
+                .map_err(|e| wangungis_io::FootprintError::Unreadable(e.to_string()))
+                .and_then(|bytes| wangungis_io::read_geojson(&bytes))
+        };
+        match read {
+            Ok(source) => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let epsg = self.scene.project().origin.map(|o| o.epsg);
+                self.footprint_dialog = Some(footprint::ImportDialog::new(name, source, epsg));
+            }
+            Err(e) => {
+                let (key, why) = match e {
+                    wangungis_io::FootprintError::Unreadable(why) => {
+                        ("footprint.read_unreadable", why)
+                    }
+                    wangungis_io::FootprintError::Parse(why) => ("footprint.read_parse", why),
+                };
+                self.error = Some(tf(key, &[&path.display(), &why]));
+            }
+        }
+    }
+
+    /// The footprint window, and what it decided.
+    fn footprint_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.footprint_dialog.take() else {
+            return;
+        };
+        match d.show(ctx) {
+            footprint::Answer::Open => self.footprint_dialog = Some(d),
+            footprint::Answer::Accept(job) => self.start_footprints(*job),
+            footprint::Answer::Cancel => self.cancel_footprints(),
+        }
+    }
+
+    /// Cancel in the footprint window: nothing is imported, and the imports it held
+    /// back go on.
+    fn cancel_footprints(&mut self) {
+        self.notice = Some(t("cloud.cancelled").into());
+        self.next_cloud_import();
+    }
+
+    /// Puts the footprints in the project, asking for its CRS first when it has none
+    /// and nothing in it. The imports held back by the footprint window go on unless the
+    /// CRS window now holds them.
+    fn start_footprints(&mut self, job: footprint::Job) {
+        if let Some(origin) = self.scene.project().origin {
+            self.place_footprints(&job, origin);
+        } else if !self.blank_project() {
+            // Work but no origin: Hew's history has no room for one under it.
+            self.error = Some(tf("footprint.crs_needs_origin", &[&job.name]));
+        } else if let Some((min, max)) = job.bbox() {
+            self.crs_dialog = Some(crs::CrsDialog::edit(
+                crs::prefill_box(Some(&job.from), min, max),
+                Some(crs::Pending::Footprints(Box::new(job))),
+            ));
+        } else {
+            // No vertex with finite coordinates: nothing to place.
+            self.error = Some(t("footprint.none").into());
+        }
+        self.next_cloud_import();
+    }
+
+    /// Extrudes the footprints of `job` in the project, whose origin is `origin`: one
+    /// undo step.
+    fn place_footprints(&mut self, job: &footprint::Job, origin: ProjectOrigin) {
+        let built = footprint::build(job, &origin);
+        match self.scene.add_footprints(&built.prisms) {
+            Ok(report) => {
+                let mut skipped = built.skipped;
+                skipped.extend(report.failed.iter().map(|(_, e)| footprint::refused_key(e)));
+                // A prism the scene refused did not get a height at all.
+                let defaulted = built
+                    .defaulted
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, d)| **d && !report.failed.iter().any(|(f, _)| f == i))
+                    .count();
+                if report.added > 0 {
+                    self.sync_edits();
+                    self.fit_pending = true;
+                }
+                self.notice = Some(footprint::report(report.added, &skipped, defaulted));
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// What the one selected object says about itself: its `wangungis` attributes.
+    fn entity_rows(&self) -> Option<Vec<(String, String)>> {
+        let (tile, nodes) = self.tool.picked_nodes()?;
+        let [node] = nodes[..] else {
+            return None;
+        };
+        let doc = self.scene.project().tiles.get(&tile)?;
+        Some(footprint::entity_rows(doc, node))
+    }
+
+    /// Entity Info: shown while exactly one object is selected. Read-only.
+    fn info_window(&mut self, ctx: &egui::Context) {
+        let Some(rows) = self.entity_rows() else {
+            return;
+        };
+        egui::Window::new(t("info.title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -40.0))
+            .show(ctx, |ui| {
+                if rows.is_empty() {
+                    ui.weak(t("info.none"));
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("entity-info")
+                            .max_col_width(260.0)
+                            .show(ui, |ui| {
+                                for (key, value) in &rows {
+                                    ui.label(key);
+                                    ui.add(egui::Label::new(value).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+    }
+
+    /// What the footprint window's OK button does, as far as the input allows.
+    #[cfg(test)]
+    fn footprint_ok(&mut self) {
+        let Some(mut d) = self.footprint_dialog.take() else {
+            return;
+        };
+        match d.take_job() {
+            Ok(job) => self.start_footprints(job),
+            Err(_) => self.footprint_dialog = Some(d),
+        }
+    }
+
+    /// What the footprint window's Cancel button does.
+    #[cfg(test)]
+    fn footprint_cancel(&mut self) {
+        if self.footprint_dialog.take().is_some() {
+            self.cancel_footprints();
+        }
     }
 
     /// What the dialog's OK button does, as far as the input allows.
@@ -2671,8 +2862,13 @@ impl App {
                 self.cloud_queue = queue;
                 self.unsaved = true;
                 self.autosave_stale = true;
-                if let Some((header, queued)) = d.pending.take() {
-                    self.start_import(queued, header);
+                match d.pending.take() {
+                    Some(crs::Pending::Cloud(b)) => {
+                        let (header, queued) = *b;
+                        self.start_import(queued, header);
+                    }
+                    Some(crs::Pending::Footprints(job)) => self.place_footprints(&job, origin),
+                    None => {}
                 }
                 self.next_cloud_import();
             }
@@ -2698,9 +2894,13 @@ impl App {
 
     /// Cancel on a dialog that holds a cloud cancels the import, and the ones behind it.
     fn cancel_crs(&mut self, d: &crs::CrsDialog) {
-        if d.pending.is_some() {
-            self.notice = Some(t("cloud.cancelled").into());
-            self.cloud_queue.clear();
+        match &d.pending {
+            Some(crs::Pending::Cloud(_)) => {
+                self.notice = Some(t("cloud.cancelled").into());
+                self.cloud_queue.clear();
+            }
+            Some(crs::Pending::Footprints(_)) => self.notice = Some(t("cloud.cancelled").into()),
+            None => {}
         }
         self.next_cloud_import();
     }
@@ -2709,6 +2909,8 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.formats_window(ctx);
         self.crs_window(ctx);
+        self.footprint_window(ctx);
+        self.info_window(ctx);
         self.poll_cloud_import();
         self.import_window(ctx);
         let window = |title: &str| {
