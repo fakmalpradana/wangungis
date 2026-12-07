@@ -78,7 +78,7 @@ cargo build --release -p wangungis --locked
 
 - Push/Pull preview is an outline, not a solid.
 - File dialogs on Windows and Linux have not been tested by a human yet.
-- Point clouds: `.las` only (no `.laz`), no reprojection (a different EPSG is rejected), no per-class filtering, and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
+- Point clouds: `.las` only (no `.laz`), X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), no per-class filtering, and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
 - 14 of the 16 UI languages are unreviewed machine drafts. Arabic is not laid out right-to-left.
 - While a component is open for editing, its other copies are hidden.
 - You cannot draw on a plane that has geometry on the other side of a group boundary.

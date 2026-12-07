@@ -24,10 +24,12 @@ use eframe::{egui, egui_wgpu};
 use icons::Icon;
 use inference::{Axis, PickRay, SnapKind};
 use kernel::{NodeId, Point3, Vec3};
+use wangungis_geo::Crs;
 use wangungis_i18n::{Lang, t, tf};
 use wangungis_pointcloud::{
-    CloudFile, ImportError, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET, MIN_POINT_SIZE,
-    Progress, SavedCloud, SavedClouds, View as CloudView, saved_clouds_path,
+    CloudFile, ImportError, LasHeader, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET,
+    MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, needs_reprojection,
+    saved_clouds_path,
 };
 use wangungis_render::{DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
@@ -609,33 +611,125 @@ impl App {
         self.next_cloud_import();
     }
 
+    /// The EPSG the clouds of this project are held in: the origin's, or else the first
+    /// cloud's. `None`: nothing to reproject to.
+    fn project_epsg(&self) -> Option<u32> {
+        let from_origin = self.scene.project().origin.map(|o| o.epsg);
+        from_origin.or_else(|| self.scene.clouds.clouds().iter().find_map(|c| c.info.epsg))
+    }
+
+    /// What to do with a LAS whose header has been read. Nothing of it is imported yet.
+    fn fit_cloud(&self, header: &LasHeader, queued: &QueuedCloud) -> Fit {
+        let source = queued.source.display();
+        if let Some(why) = &header.crs_error {
+            return Fit::Refuse(tf("cloud.crs_unusable", &[&source, why]));
+        }
+        if self.project_epsg().is_some() {
+            return Fit::Import;
+        }
+        let brand_new = self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
+        let blank = brand_new && self.scene.clouds.is_empty();
+        if crs::must_ask(blank, false, queued.restoring) {
+            return Fit::Ask;
+        }
+        // Nothing to reproject to: only coordinates in metres can stay as they are.
+        match &header.crs {
+            Some(las) if !las.is_projected_metric() => {
+                Fit::Refuse(tf("cloud.crs_needs_origin", &[&source, &crs_label(las)]))
+            }
+            _ => Fit::Import,
+        }
+    }
+
     fn next_cloud_import(&mut self) {
         // The window that sets the coordinate system keeps the rest waiting.
         let asking = self
             .crs_dialog
             .as_ref()
             .is_some_and(|d| matches!(d.kind, crs::Kind::Edit));
-        if self.cloud_import.is_some() || self.cloud_queue.is_empty() || asking {
+        if self.cloud_import.is_some() || asking {
             return;
         }
-        let queued = self.cloud_queue.remove(0);
+        while !self.cloud_queue.is_empty() {
+            let queued = self.cloud_queue.remove(0);
+            // ponytail: the header is read on the UI thread; it reads no points. Ceiling:
+            // a file on a slow network share stalls one frame.
+            let header = match wangungis_pointcloud::read_header(&queued.source) {
+                Ok(header) => header,
+                Err(e) => {
+                    let message = format!("{}: {e}", queued.source.display());
+                    self.cloud_failed(queued, message);
+                    continue;
+                }
+            };
+            match self.fit_cloud(&header, &queued) {
+                Fit::Import => {
+                    if self.start_import(queued, header) {
+                        return;
+                    }
+                }
+                Fit::Ask => {
+                    self.crs_dialog = Some(crs::CrsDialog::edit(
+                        crs::prefill(&header),
+                        Some((header, queued)),
+                    ));
+                    return;
+                }
+                Fit::Refuse(message) => self.cloud_failed(queued, message),
+            }
+        }
+    }
+
+    /// Starts the import of a LAS the project can take, reprojected to the project's CRS.
+    /// `false`: it could not start, was reported, and the queue may go on.
+    fn start_import(&mut self, queued: QueuedCloud, header: LasHeader) -> bool {
         let source = queued.source.clone();
         let Some(dir) = self.cache_dir.clone() else {
-            self.error = Some(t("error.no_cache_dir").into());
-            return;
+            self.cloud_failed(queued, t("error.no_cache_dir").into());
+            return false;
+        };
+        let target = self.project_epsg();
+        let reprojected = match (&header.crs, target.map(Crs::from_epsg)) {
+            (_, Some(Err(e))) => {
+                let message = tf("cloud.crs_unusable", &[&source.display(), &e]);
+                self.cloud_failed(queued, message);
+                return false;
+            }
+            (Some(from), Some(Ok(to))) if needs_reprojection(from, &to) => Some(tf(
+                "cloud.reprojected",
+                &[&crs_label(from), &target.unwrap_or_default()],
+            )),
+            _ => None,
         };
         let progress = Arc::new(Progress::default());
         let (tx, done) = std::sync::mpsc::channel();
         let job = CloudImport {
             queued,
+            no_crs: header.crs.is_none(),
+            reprojected,
             progress: Arc::clone(&progress),
             done,
         };
         std::thread::spawn(move || {
             // A closed receiver means the project moved on: nothing to tell.
-            let _ = tx.send(open_or_import_cloud(&source, &dir, &progress));
+            let _ = tx.send(open_or_import_cloud(&source, &dir, target, &progress));
         });
         self.cloud_import = Some(job);
+        true
+    }
+
+    /// A LAS that did not come in. Only what the project already named is worth
+    /// remembering.
+    fn cloud_failed(&mut self, queued: QueuedCloud, message: String) {
+        self.error = Some(message);
+        if queued.restoring {
+            self.clouds_missing.push(SavedCloud {
+                path: queued.source,
+                visible: queued.visible,
+                point_size: Some(queued.point_size),
+                offset: queued.offset,
+            });
+        }
     }
 
     fn cancel_cloud_imports(&mut self) {
@@ -658,29 +752,26 @@ impl App {
         };
         let job = self.cloud_import.take().expect("checked above");
         match answer {
-            Ok(file) => self.place_cloud(file, job.queued),
+            Ok(file) => {
+                let notes = ImportNotes {
+                    no_crs: job.no_crs,
+                    reprojected: job.reprojected,
+                };
+                self.place_cloud(file, job.queued, notes);
+            }
             Err(ImportError::Cancelled) => self.notice = Some(t("cloud.cancelled").into()),
             Err(e) => {
-                self.error = Some(format!("{}: {e}", job.queued.source.display()));
-                // Only what the project already named is worth remembering.
-                if job.queued.restoring {
-                    self.clouds_missing.push(SavedCloud {
-                        path: job.queued.source,
-                        visible: job.queued.visible,
-                        point_size: Some(job.queued.point_size),
-                        offset: job.queued.offset,
-                    });
-                }
+                let message = format!("{}: {e}", job.queued.source.display());
+                self.cloud_failed(job.queued, message);
             }
         }
         self.next_cloud_import();
     }
 
-    /// Fits a cloud to the project: same CRS, or none to compare. A project that has
-    /// not begun asks for its CRS and origin first, the cloud's as the suggestion,
-    /// and holds the cloud back until it is answered. One with work in it keeps its
-    /// coordinates, as Hew's history has no room for a new origin under it.
-    fn place_cloud(&mut self, file: CloudFile, queued: QueuedCloud) {
+    /// Puts a cloud, already in the project's CRS, into the project. One with work in it
+    /// and no origin keeps its coordinates, as Hew's history has no room for a new
+    /// origin under it; the first cloud then sets the frame.
+    fn place_cloud(&mut self, file: CloudFile, queued: QueuedCloud, notes: ImportNotes) {
         let QueuedCloud {
             source,
             visible,
@@ -688,17 +779,6 @@ impl App {
             point_size,
             offset,
         } = queued;
-        let epsg = file.info.epsg;
-        let project_epsg = self.scene.project().origin.map(|o| o.epsg).or_else(|| {
-            let first = self.scene.clouds.clouds().first()?;
-            first.info.epsg
-        });
-        if let (Some(a), Some(b)) = (epsg, project_epsg)
-            && a != b
-        {
-            self.error = Some(tf("cloud.crs_mismatch", &[&source.display(), &a, &b]));
-            return;
-        }
         let center: [f64; 3] = std::array::from_fn(|k| {
             if k == 2 {
                 0.0
@@ -706,53 +786,17 @@ impl App {
                 ((file.info.min[k] + file.info.max[k]) / 2.0).round()
             }
         });
-        let brand_new = self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
-        let blank = brand_new && self.scene.clouds.is_empty();
-        let mut note = None;
+        let mut said = Vec::new();
         if let Some(o) = self.scene.project().origin {
             self.scene.clouds.frame = o.origin;
-        } else if crs::must_ask(blank, false, restoring) {
-            // Until reprojection (M3) only a projected CRS in metres can begin a project.
-            if let Some(code) = epsg
-                && !crs::usable(code)
-            {
-                self.error = Some(tf("cloud.crs_unsupported", &[&source.display(), &code]));
-                return;
-            }
-            let queued = QueuedCloud {
-                source,
-                visible,
-                restoring,
-                point_size,
-                offset,
-            };
-            let at = Some([center[0], center[1]]);
-            self.crs_dialog = Some(crs::CrsDialog::edit(epsg, at, Some((file, queued))));
-            return;
-        } else if let (true, Some(epsg)) = (blank, epsg) {
-            let origin = ProjectOrigin {
-                epsg,
-                origin: center,
-            };
-            match Project::new(Some(origin)) {
-                Ok(project) => {
-                    let queue = std::mem::take(&mut self.cloud_queue);
-                    self.adopt(Scene::new(project));
-                    self.cloud_queue = queue;
-                    self.scene.clouds.frame = center;
-                }
-                Err(e) => {
-                    self.error = Some(tf("error.origin_failed", &[&format!("{e:?}")]));
-                    return;
-                }
-            }
         } else if self.scene.clouds.is_empty() && self.scene.clouds.frame == [0.0; 3] {
             self.scene.clouds.frame = center;
-            note = Some(t("cloud.note_no_origin"));
+            said.push(t("cloud.note_no_origin").to_owned());
         }
-        if epsg.is_none() {
-            note = Some(t("cloud.note_no_crs"));
+        if notes.no_crs {
+            said.push(t("cloud.note_no_crs").to_owned());
         }
+        said.extend(notes.reprojected);
         let points = file.info.points;
         let id = self.scene.clouds.add(file, source);
         self.scene.clouds.set_visible(id, visible);
@@ -761,15 +805,19 @@ impl App {
         if offset.iter().all(|v| v.abs() <= PROJECT_BOUND_M) {
             self.scene.clouds.set_offset(id, offset);
         } else {
-            note = Some(t("cloud.note_offset_ignored"));
+            said.push(t("cloud.note_offset_ignored").to_owned());
         }
         self.fit_pending = true;
         if !restoring {
             self.unsaved = true;
             self.autosave_stale = true;
         }
-        let note = note.map_or_else(String::new, |n| format!(" {n}"));
-        self.notice = Some(tf("cloud.loaded", &[&points, &note]));
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", said.join(" "))
+        };
+        self.notice = Some(tf("cloud.loaded", &[&points, &said]));
     }
 
     /// Brings the clouds up to this view: takes in what was read, decides what to
@@ -1770,20 +1818,49 @@ struct QueuedCloud {
     offset: [f64; 3],
 }
 
+/// What to do with a LAS whose header has been read.
+enum Fit {
+    Import,
+    /// The project has no CRS yet: the dialog sets it first.
+    Ask,
+    Refuse(String),
+}
+
+/// What `place_cloud` tells the user about how a cloud came in.
+struct ImportNotes {
+    no_crs: bool,
+    /// Already worded: from which CRS to which.
+    reprojected: Option<String>,
+}
+
+/// "EPSG:n", or the name of a CRS that has no code.
+fn crs_label(crs: &Crs) -> String {
+    crs.epsg()
+        .map_or_else(|| crs.name().to_owned(), |e| format!("EPSG:{e}"))
+}
+
 /// A LAS on its way to becoming a cache.
 struct CloudImport {
     queued: QueuedCloud,
+    no_crs: bool,
+    reprojected: Option<String>,
     progress: Arc<Progress>,
     done: Receiver<Result<CloudFile, ImportError>>,
 }
 
-/// The cache of `source` in `dir`, built first when there is none that opens.
+/// The cache of `source` in `dir` with its points in the CRS `target_epsg`, built first
+/// when there is none that opens.
 fn open_or_import_cloud(
     source: &Path,
     dir: &Path,
+    target_epsg: Option<u32>,
     progress: &Progress,
 ) -> Result<CloudFile, ImportError> {
-    let cache = wangungis_pointcloud::cache_path(source, dir).map_err(ImportError::Io)?;
+    let target = target_epsg
+        .map(|e| Crs::from_epsg(e).map_err(|e| ImportError::Reproject(e.to_string())))
+        .transpose()?;
+    let cache =
+        wangungis_pointcloud::cache_path(source, dir, target_epsg).map_err(ImportError::Io)?;
     if let Ok(file) = CloudFile::open(&cache) {
         // Mark it as used now, so pruning drops the caches nobody opens. Best effort.
         if let Ok(f) = std::fs::File::options().write(true).open(&cache) {
@@ -1791,7 +1868,7 @@ fn open_or_import_cloud(
         }
         return Ok(file);
     }
-    wangungis_pointcloud::import_las(source, &cache, progress)?;
+    wangungis_pointcloud::import_las(source, &cache, target.as_ref(), progress)?;
     CloudFile::open(&cache)
 }
 
@@ -2567,7 +2644,7 @@ impl App {
         }
         self.crs_dialog = Some(match self.scene.project().origin {
             Some(o) => crs::CrsDialog::show_only(Some(o)),
-            None if self.blank_project() => crs::CrsDialog::edit(None, None, None),
+            None if self.blank_project() => crs::CrsDialog::edit(crs::Prefill::blank(), None),
             None => crs::CrsDialog::show_only(None),
         });
     }
@@ -2584,19 +2661,9 @@ impl App {
         }
     }
 
-    /// Starts the project over on `origin`, then places the cloud that waited.
+    /// Starts the project over on `origin`, then imports the cloud that waited,
+    /// reprojected to it.
     fn accept_crs(&mut self, mut d: crs::CrsDialog, origin: ProjectOrigin) {
-        // Reprojection is M3: until then a LAS in another CRS cannot come in.
-        if let (Some(a), Some((_, queued))) = (d.las_epsg(), &d.pending)
-            && a != origin.epsg
-        {
-            d.refusal = Some(tf(
-                "cloud.crs_mismatch",
-                &[&queued.source.display(), &a, &origin.epsg],
-            ));
-            self.crs_dialog = Some(d);
-            return;
-        }
         match Project::new(Some(origin)) {
             Ok(project) => {
                 let queue = std::mem::take(&mut self.cloud_queue);
@@ -2604,8 +2671,8 @@ impl App {
                 self.cloud_queue = queue;
                 self.unsaved = true;
                 self.autosave_stale = true;
-                if let Some((file, queued)) = d.pending.take() {
-                    self.place_cloud(file, queued);
+                if let Some((header, queued)) = d.pending.take() {
+                    self.start_import(queued, header);
                 }
                 self.next_cloud_import();
             }

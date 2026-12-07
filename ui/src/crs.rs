@@ -5,7 +5,7 @@
 use eframe::egui;
 use wangungis_geo::{Crs, CrsError, Transformer, search, utm_epsg_for};
 use wangungis_i18n::{t, tf};
-use wangungis_pointcloud::CloudFile;
+use wangungis_pointcloud::LasHeader;
 use wangungis_scene::ProjectOrigin;
 
 use super::QueuedCloud;
@@ -74,10 +74,70 @@ pub struct CrsDialog {
     pub mode: Mode,
     pub a: String,
     pub b: String,
-    /// The first LAS of a project, kept until the user has answered.
-    pub pending: Option<(CloudFile, QueuedCloud)>,
-    /// Why the last OK was refused, until something changes.
-    pub refusal: Option<String>,
+    /// The first LAS of a project, with what its header says, kept until the user has
+    /// answered. Nothing of it is imported yet.
+    pub pending: Option<(LasHeader, QueuedCloud)>,
+}
+
+/// What the dialog starts with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prefill {
+    pub selected: Option<u32>,
+    pub mode: Mode,
+    pub a: String,
+    pub b: String,
+}
+
+impl Prefill {
+    pub fn blank() -> Self {
+        Prefill {
+            selected: None,
+            mode: Mode::EastNorth,
+            a: String::new(),
+            b: String::new(),
+        }
+    }
+}
+
+/// The dialog's start for a LAS, from its header, with the origin at the middle of its
+/// box. A projected CRS in metres with a code is the choice, and the origin is E, N.
+/// Any other CRS (degrees, feet, no code) gives the place in latitude and longitude, and
+/// its UTM zone as the choice. A LAS without a CRS chooses nothing: its E, N are offered
+/// for the CRS the user names.
+pub fn prefill(h: &LasHeader) -> Prefill {
+    let centre = [(h.min[0] + h.max[0]) / 2.0, (h.min[1] + h.max[1]) / 2.0];
+    let Some(las) = &h.crs else {
+        return Prefill {
+            a: format!("{}", centre[0].round()),
+            b: format!("{}", centre[1].round()),
+            ..Prefill::blank()
+        };
+    };
+    if las.is_projected_metric()
+        && let Some(code) = las.epsg()
+        && usable(code)
+    {
+        return Prefill {
+            selected: Some(code),
+            a: format!("{}", centre[0].round()),
+            b: format!("{}", centre[1].round()),
+            ..Prefill::blank()
+        };
+    }
+    let mut p = [centre];
+    if Transformer::new(las, &Crs::wgs84())
+        .transform(&mut p)
+        .is_err()
+    {
+        return Prefill::blank();
+    }
+    let [lon, lat] = p[0];
+    Prefill {
+        selected: utm_epsg_for(lon, lat).ok(),
+        mode: Mode::LatLon,
+        a: format!("{lat:.7}"),
+        b: format!("{lon:.7}"),
+    }
 }
 
 /// Whether a cloud that has just been read must wait for the CRS dialog: the project
@@ -164,32 +224,24 @@ fn convert(crs: &Crs, from: Mode, to: Mode, a: &str, b: &str) -> Option<(String,
 }
 
 impl CrsDialog {
-    /// A dialog for choosing. `center` prefills the origin (E, N).
-    pub fn edit(
-        selected: Option<u32>,
-        center: Option<[f64; 2]>,
-        pending: Option<(CloudFile, QueuedCloud)>,
-    ) -> Self {
-        let [a, b] = center.map_or([String::new(), String::new()], |c| {
-            c.map(|v| format!("{v}"))
-        });
+    /// A dialog for choosing.
+    pub fn edit(start: Prefill, pending: Option<(LasHeader, QueuedCloud)>) -> Self {
         let mut d = CrsDialog {
             kind: Kind::Edit,
-            query: selected.map_or_else(String::new, |c| c.to_string()),
+            query: start.selected.map_or_else(String::new, |c| c.to_string()),
             hits: Vec::new(),
-            selected,
-            mode: Mode::EastNorth,
-            a,
-            b,
+            selected: start.selected,
+            mode: start.mode,
+            a: start.a,
+            b: start.b,
             pending,
-            refusal: None,
         };
         d.hits = search(&d.query, LIST_LIMIT);
         d
     }
 
     pub fn show_only(origin: Option<ProjectOrigin>) -> Self {
-        let mut d = Self::edit(None, None, None);
+        let mut d = Self::edit(Prefill::blank(), None);
         d.kind = Kind::Show(origin);
         d
     }
@@ -213,7 +265,6 @@ impl CrsDialog {
         {
             self.selected = Some(code);
         }
-        self.refusal = None;
     }
 
     /// A place to suggest a UTM zone for, as (lon, lat): the fields in latitude and
@@ -239,7 +290,6 @@ impl CrsDialog {
             self.mode = Mode::LatLon;
         }
         self.selected = Some(code);
-        self.refusal = None;
     }
 
     /// Switches what the fields mean, converting them when the CRS and the numbers
@@ -248,7 +298,6 @@ impl CrsDialog {
         if mode == self.mode {
             return;
         }
-        self.refusal = None;
         let converted = match self.verdict() {
             Verdict::Ok(crs) => convert(&crs, self.mode, mode, &self.a, &self.b),
             _ => None,
@@ -274,11 +323,6 @@ impl CrsDialog {
             epsg: self.selected.expect("a verdict of Ok has a code"),
             origin: [e, n, 0.0],
         })
-    }
-
-    /// The EPSG of the LAS being held, when it names one.
-    pub fn las_epsg(&self) -> Option<u32> {
-        self.pending.as_ref()?.0.info.epsg
     }
 
     /// One frame of the window.
@@ -354,7 +398,6 @@ impl CrsDialog {
                         .clicked()
                     {
                         self.selected = Some(*code);
-                        self.refusal = None;
                     }
                 }
             });
@@ -393,9 +436,7 @@ impl CrsDialog {
         ui.horizontal(|ui| {
             let a = ui.add(egui::TextEdit::singleline(&mut self.a).desired_width(120.0));
             let b = ui.add(egui::TextEdit::singleline(&mut self.b).desired_width(120.0));
-            if a.changed() || b.changed() {
-                self.refusal = None;
-            }
+            if a.changed() || b.changed() {}
         });
         let resolved = self.resolve();
         match &resolved {
@@ -404,9 +445,6 @@ impl CrsDialog {
                 red(ui, tf("crs.err_origin_transform", &[e]));
             }
             _ => {}
-        }
-        if let Some(why) = &self.refusal {
-            red(ui, why.clone());
         }
         let mut answer = Answer::Open;
         ui.horizontal(|ui| {
@@ -496,6 +534,22 @@ pub fn label(local: [f64; 3], origin: Option<&ProjectOrigin>, readout: Option<&R
 mod tests {
     use super::*;
 
+    /// A dialog the way a chosen code and an E, N centre fill it.
+    fn dialog(selected: Option<u32>, centre: Option<[f64; 2]>) -> CrsDialog {
+        let [a, b] = centre.map_or([String::new(), String::new()], |c| {
+            c.map(|v| format!("{v}"))
+        });
+        CrsDialog::edit(
+            Prefill {
+                selected,
+                a,
+                b,
+                ..Prefill::blank()
+            },
+            None,
+        )
+    }
+
     /// Yogyakarta.
     const LON: f64 = 110.36;
     const LAT: f64 = -7.80;
@@ -576,7 +630,7 @@ mod tests {
 
     #[test]
     fn typing_a_full_code_selects_it() {
-        let mut d = CrsDialog::edit(None, Some([434_000.0, 9_138_000.0]), None);
+        let mut d = dialog(None, Some([434_000.0, 9_138_000.0]));
         d.set_query("EPSG:32749");
         assert_eq!(d.selected, Some(32749));
         d.set_query("32750");
@@ -589,7 +643,7 @@ mod tests {
 
     #[test]
     fn the_dialog_resolves_only_a_valid_choice() {
-        let mut d = CrsDialog::edit(None, Some([434_000.0, 9_138_000.0]), None);
+        let mut d = dialog(None, Some([434_000.0, 9_138_000.0]));
         assert_eq!(d.resolve(), Err(Problem::Crs));
         d.selected = Some(4326);
         assert_eq!(d.resolve(), Err(Problem::Crs));
@@ -605,7 +659,7 @@ mod tests {
     #[test]
     fn a_geographic_choice_suggests_the_zone_of_the_fields() {
         // As (x, y) of a geographic CRS, the fields are (lon, lat).
-        let d = CrsDialog::edit(Some(4326), Some([LON, LAT]), None);
+        let d = dialog(Some(4326), Some([LON, LAT]));
         assert!(matches!(
             d.verdict(),
             Verdict::Geographic {
@@ -613,7 +667,7 @@ mod tests {
             }
         ));
         // In latitude, longitude mode they are (lat, lon).
-        let mut d2 = CrsDialog::edit(Some(4326), Some([LAT, LON]), None);
+        let mut d2 = dialog(Some(4326), Some([LAT, LON]));
         d2.mode = Mode::LatLon;
         assert!(matches!(
             d2.verdict(),
@@ -626,18 +680,17 @@ mod tests {
     /// Item 1: degrees are never read as metres after taking the suggestion.
     #[test]
     fn taking_the_suggestion_keeps_degrees_as_latitude_and_longitude() {
-        let mut d = CrsDialog::edit(Some(4326), Some([LON, LAT]), None);
-        d.refusal = Some("x".into());
+        let mut d = dialog(Some(4326), Some([LON, LAT]));
         d.apply_suggestion(32749);
         assert_eq!(d.mode, Mode::LatLon);
-        assert_eq!((d.selected, d.refusal.as_deref()), (Some(32749), None));
+        assert_eq!(d.selected, Some(32749));
         assert_eq!((d.a.as_str(), d.b.as_str()), ("-7.8", "110.36"));
         let o = d.resolve().unwrap();
         assert_eq!(o.epsg, 32749);
         assert!((4.2e5..4.4e5).contains(&o.origin[0]), "{o:?}");
         assert!((9.13e6..9.15e6).contains(&o.origin[1]), "{o:?}");
         // From latitude, longitude mode they stay as they are.
-        let mut d = CrsDialog::edit(Some(4326), Some([LAT, LON]), None);
+        let mut d = dialog(Some(4326), Some([LAT, LON]));
         d.mode = Mode::LatLon;
         d.apply_suggestion(32749);
         assert_eq!((d.a.as_str(), d.b.as_str()), ("-7.8", "110.36"));
@@ -664,10 +717,8 @@ mod tests {
     /// Item 10: the toggle converts what is there, or clears it.
     #[test]
     fn the_mode_toggle_converts_or_clears() {
-        let mut d = CrsDialog::edit(Some(32749), Some([434_000.0, 9_138_000.0]), None);
-        d.refusal = Some("x".into());
+        let mut d = dialog(Some(32749), Some([434_000.0, 9_138_000.0]));
         d.set_mode(Mode::LatLon);
-        assert_eq!(d.refusal, None);
         let lat: f64 = d.a.parse().unwrap();
         let lon: f64 = d.b.parse().unwrap();
         assert!((-8.3..-7.3).contains(&lat) && (109.9..110.9).contains(&lon));
@@ -678,7 +729,7 @@ mod tests {
         d.selected = Some(4326);
         d.set_mode(Mode::LatLon);
         assert_eq!((d.a.as_str(), d.b.as_str()), ("", ""));
-        let mut d = CrsDialog::edit(Some(32749), Some([1.0, 2.0]), None);
+        let mut d = dialog(Some(32749), Some([1.0, 2.0]));
         d.a = "abc".into();
         d.set_mode(Mode::LatLon);
         assert_eq!((d.a.as_str(), d.b.as_str()), ("", ""));
@@ -695,7 +746,7 @@ mod tests {
 
     #[test]
     fn the_epsg_prefix_is_read_in_any_case() {
-        let mut d = CrsDialog::edit(None, None, None);
+        let mut d = dialog(None, None);
         for q in ["epsg:32749", "Epsg: 32749", "EPSG:32749"] {
             d.selected = None;
             d.set_query(q);
@@ -785,5 +836,86 @@ mod tests {
         let unknown = Readout::new(99_999);
         let text = label([0.0; 3], Some(&o), Some(&unknown));
         assert_eq!(text, "E 434000.000  N 9138000.000  Z 0.000");
+    }
+
+    fn header(crs: Option<Crs>, min: [f64; 2], max: [f64; 2]) -> LasHeader {
+        LasHeader {
+            crs,
+            crs_error: None,
+            min: [min[0], min[1], 0.0],
+            max: [max[0], max[1], 10.0],
+            points: 10,
+        }
+    }
+
+    #[test]
+    fn a_geographic_las_suggests_its_utm_zone_in_latitude_and_longitude() {
+        let h = header(
+            Some(Crs::from_epsg(4326).unwrap()),
+            [110.36, -7.81],
+            [110.37, -7.80],
+        );
+        let p = prefill(&h);
+        assert_eq!(p.selected, Some(32749));
+        assert_eq!(p.mode, Mode::LatLon);
+        // Latitude first, at the middle of the box.
+        assert_eq!((p.a.as_str(), p.b.as_str()), ("-7.8050000", "110.3650000"));
+        // And it resolves, to whole metres, without any more typing.
+        let mut d = CrsDialog::edit(p, None);
+        assert!(matches!(d.verdict(), Verdict::Ok(_)));
+        let o = d.resolve().unwrap();
+        assert_eq!(o.epsg, 32749);
+        assert!((4.2e5..4.4e5).contains(&o.origin[0]), "{o:?}");
+        d.set_mode(Mode::EastNorth);
+        assert!(d.a.parse::<f64>().is_ok());
+    }
+
+    #[test]
+    fn a_projected_las_in_metres_chooses_itself_and_offers_its_centre() {
+        let h = header(
+            Some(Crs::from_epsg(32748).unwrap()),
+            [710_000.0, 9_316_000.0],
+            [710_041.0, 9_316_039.0],
+        );
+        let p = prefill(&h);
+        assert_eq!(p.selected, Some(32748));
+        assert_eq!(p.mode, Mode::EastNorth);
+        assert_eq!((p.a.as_str(), p.b.as_str()), ("710021", "9316020"));
+    }
+
+    #[test]
+    fn a_las_without_a_crs_chooses_nothing() {
+        let h = header(None, [710_000.0, 9_316_000.0], [710_040.0, 9_316_040.0]);
+        let p = prefill(&h);
+        assert_eq!(p.selected, None);
+        assert_eq!(p.mode, Mode::EastNorth);
+        assert_eq!((p.a.as_str(), p.b.as_str()), ("710020", "9316020"));
+        assert!(CrsDialog::edit(p, None).resolve().is_err());
+    }
+
+    #[test]
+    fn feet_are_treated_like_degrees() {
+        // NAD83 / New York Long Island (ftUS): a place in New York, not metres.
+        let h = header(
+            Some(Crs::from_epsg(2263).unwrap()),
+            [980_000.0, 190_000.0],
+            [981_000.0, 191_000.0],
+        );
+        let p = prefill(&h);
+        assert_eq!(p.mode, Mode::LatLon);
+        assert_eq!(p.selected, Some(32618));
+        let lat: f64 = p.a.parse().unwrap();
+        let lon: f64 = p.b.parse().unwrap();
+        assert!((40.0..41.5).contains(&lat) && (-75.0..-73.0).contains(&lon));
+    }
+
+    #[test]
+    fn a_box_that_cannot_be_placed_prefills_nothing() {
+        let h = header(
+            Some(Crs::from_epsg(4326).unwrap()),
+            [110.0, 95.0],
+            [110.0, 99.0],
+        );
+        assert_eq!(prefill(&h), Prefill::blank());
     }
 }

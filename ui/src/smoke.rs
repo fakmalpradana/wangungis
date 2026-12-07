@@ -1520,13 +1520,15 @@ fn a_las_that_cannot_come_in() {
             .is_some_and(|n| n.contains("origin"))
     );
 
-    // Another zone next to it: refused.
+    // Another zone next to it: reprojected to the first cloud's.
     let other = dir.join("utm49.las");
     write_roof_las(&other, Some(32749));
     d.app.import_cloud(other);
     settle_clouds(&mut d);
-    assert!(d.app.error.as_deref().is_some_and(|e| e.contains("32749")));
-    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 2);
+    let info = &d.app.scene.clouds.clouds()[1].info;
+    assert_eq!((info.epsg, info.source_epsg), (Some(32748), Some(32749)));
 
     // Moving on from the project stops what was under way.
     d.app.error = None;
@@ -2369,14 +2371,14 @@ fn opening_a_cached_cloud_marks_its_cache_as_recently_used() {
     let source = dir.join("atap.las");
     write_roof_las(&source, None);
     let progress = wangungis_pointcloud::Progress::default();
-    let cache = wangungis_pointcloud::cache_path(&source, &dir).unwrap();
-    super::open_or_import_cloud(&source, &dir, &progress).unwrap();
+    let cache = wangungis_pointcloud::cache_path(&source, &dir, None).unwrap();
+    super::open_or_import_cloud(&source, &dir, None, &progress).unwrap();
 
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
     let f = std::fs::File::options().write(true).open(&cache).unwrap();
     f.set_modified(old).unwrap();
     drop(f);
-    super::open_or_import_cloud(&source, &dir, &progress).unwrap();
+    super::open_or_import_cloud(&source, &dir, None, &progress).unwrap();
 
     let modified = std::fs::metadata(&cache).unwrap().modified().unwrap();
     assert!(modified > old + std::time::Duration::from_secs(24 * 3600));
@@ -2498,17 +2500,6 @@ fn a_first_las_asks_for_the_crs() {
         );
         assert_eq!(dialog.mode, crs::Mode::EastNorth);
     }
-    // Another zone than the LAS's: refused, and the window stays.
-    d.app.crs_dialog.as_mut().unwrap().selected = Some(32749);
-    d.app.crs_ok();
-    let dialog = d.app.crs_dialog.as_ref().expect("still asking");
-    assert!(
-        dialog
-            .refusal
-            .as_deref()
-            .is_some_and(|r| r.contains("32748"))
-    );
-    assert_eq!(d.app.scene.project().origin, None);
     // The LAS's own: the project begins there and the cloud comes in.
     d.app.crs_dialog.as_mut().unwrap().selected = Some(32748);
     d.app.crs_ok();
@@ -2546,28 +2537,207 @@ fn a_first_las_asks_for_the_crs() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A LAS that cannot begin a project (geographic, feet, unknown) is refused before
-/// any window opens.
+/// A LAS whose CRS cannot be built is refused before any window opens, with the
+/// reason. Geographic and feet ones are not: they are reprojected.
 #[test]
-fn a_las_in_a_crs_a_project_cannot_use_is_refused_up_front() {
+fn a_las_with_an_unusable_crs_is_refused_up_front() {
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut d) = Driver::start() else { return };
     let dir = std::env::temp_dir().join(format!("wangungis-crsno-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     d.app.cache_dir = Some(dir.join("cache"));
-    for epsg in [4326, 2263, 65_000] {
-        d.app.error = None;
-        let source = dir.join(format!("e{epsg}.las"));
-        write_roof_las(&source, Some(epsg));
-        d.app.import_cloud(source);
-        settle_clouds(&mut d);
-        assert!(d.app.crs_dialog.is_none(), "{epsg}: no dead end");
-        let e = d.app.error.as_deref().unwrap_or_default();
-        assert!(e.contains(&epsg.to_string()), "{epsg}: {e:?}");
-        assert!(d.app.scene.clouds.is_empty());
-        assert_eq!(d.app.scene.project().origin, None);
+    let source = dir.join("e65000.las");
+    write_roof_las(&source, Some(65_000));
+    d.app.import_cloud(source);
+    settle_clouds(&mut d);
+    assert!(d.app.crs_dialog.is_none(), "no dead end");
+    let e = d.app.error.as_deref().unwrap_or_default();
+    assert!(e.contains("e65000.las"), "{e:?}");
+    assert!(d.app.scene.clouds.is_empty());
+    assert_eq!(d.app.scene.project().origin, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A LAS of 40 x 40 points, 2.7 m apart, at 12 m, in longitude and latitude around
+/// Yogyakarta (110.36 E, 7.81 S).
+fn write_geo_las(path: &std::path::Path) {
+    use las::{Builder, Color, Point, Writer, point::Format};
+    let mut b = Builder::from((1, 4));
+    b.point_format = Format::new(7).unwrap();
+    b.transforms.x.scale = 1e-7;
+    b.transforms.y.scale = 1e-7;
+    b.transforms.z.scale = 0.001;
+    b.transforms.x.offset = 110.0;
+    b.transforms.y.offset = -8.0;
+    let mut header = b.into_header().unwrap();
+    let wkt = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433],AUTHORITY[\"EPSG\",\"4326\"]]";
+    header.set_wkt_crs(wkt.as_bytes().to_vec()).unwrap();
+    let mut w = Writer::from_path(path, header).unwrap();
+    for j in 0..40 {
+        for i in 0..40 {
+            w.write_point(Point {
+                x: 110.36 + f64::from(i) * 2.5e-5,
+                y: -7.81 + f64::from(j) * 2.5e-5,
+                z: 12.0,
+                gps_time: Some(0.0),
+                color: Some(Color::new(0, 60000, 0)),
+                ..Default::default()
+            })
+            .unwrap();
+        }
     }
+    w.close().unwrap();
+}
+
+/// M3: a LAS in degrees begins a project in UTM, and its points land where they belong.
+#[test]
+fn a_geographic_las_begins_a_utm_project() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-geo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("yogya.las");
+    write_geo_las(&source);
+    d.app.import_cloud(source);
+    let start = std::time::Instant::now();
+    while d.app.crs_dialog.is_none() {
+        d.frame(vec![]);
+        assert!(start.elapsed().as_secs() < 60, "no dialog");
+    }
+    d.frame(vec![]);
+    assert_eq!(d.app.error, None);
+    assert!(d.app.scene.clouds.is_empty(), "held back");
+    {
+        let dialog = d.app.crs_dialog.as_ref().unwrap();
+        assert_eq!(dialog.selected, Some(32749));
+        assert_eq!(dialog.mode, crs::Mode::LatLon);
+    }
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.expect("begun by the dialog");
+    assert_eq!(origin.epsg, 32749);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    let info = &d.app.scene.clouds.clouds()[0].info;
+    assert_eq!((info.epsg, info.source_epsg), (Some(32749), Some(4326)));
+    let notice = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("4326") && notice.contains("32749"),
+        "{notice}"
+    );
+
+    // The point of the 21st column and 21st row, looked at from straight above.
+    let mut want = [[110.36 + 20.0 * 2.5e-5, -7.81 + 20.0 * 2.5e-5]];
+    wangungis_geo::Transformer::new(
+        &wangungis_geo::Crs::wgs84(),
+        &wangungis_geo::Crs::from_epsg(32749).unwrap(),
+    )
+    .transform(&mut want)
+    .unwrap();
+    let local = [want[0][0] - origin.origin[0], want[0][1] - origin.origin[1]];
+    let (_, hit) = d
+        .app
+        .scene
+        .clouds
+        .pick([local[0], local[1], 100.0], [0.0, 0.0, -1.0], 0.01)
+        .expect("a point under the ray");
+    let miss = (hit[0] - local[0]).hypot(hit[1] - local[1]);
+    assert!(miss < 0.05, "{miss} m off: {hit:?} vs {local:?}");
+    assert!(
+        (hit[2] - 12.0).abs() < 0.05,
+        "heights are unchanged: {hit:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M3: a project with an origin takes a LAS in another CRS, reprojected, and one with
+/// work but no origin has no CRS to reproject to, so a LAS in degrees is refused.
+#[test]
+fn a_las_in_another_crs_is_reprojected_or_refused_by_the_project() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-reproj-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+
+    // Origin in zone 48, LAS in zone 49: no refusal, and the notice names both.
+    let begun = ProjectOrigin {
+        epsg: 32748,
+        origin: [500_000.0, 9_300_000.0, 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(begun)).unwrap()));
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32749));
+    d.app.import_cloud(source);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    let info = &d.app.scene.clouds.clouds()[0].info;
+    assert_eq!((info.epsg, info.source_epsg), (Some(32748), Some(32749)));
+    let notice = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("32749") && notice.contains("32748"),
+        "{notice}"
+    );
+    assert_eq!(d.app.scene.project().origin, Some(begun));
+
+    // Work but no origin: degrees cannot be taken for metres.
+    d.app.new_project();
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    let geo = dir.join("yogya.las");
+    write_geo_las(&geo);
+    d.app.import_cloud(geo);
+    settle_clouds(&mut d);
+    assert!(d.app.crs_dialog.is_none());
+    assert!(d.app.scene.clouds.is_empty());
+    let e = d.app.error.as_deref().unwrap_or_default();
+    assert!(e.contains("EPSG:4326") && e.contains("yogya.las"), "{e:?}");
+    // The same project takes one in metres as before.
+    d.app.error = None;
+    let bare = dir.join("bare.las");
+    write_roof_las(&bare, None);
+    d.app.import_cloud(bare);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A queued LAS that cannot start (here: no cache folder) is reported and does not
+/// stall the ones behind it; restoring ones are remembered as missing.
+#[test]
+fn a_cloud_that_cannot_start_does_not_stall_the_queue() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-stall-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = None;
+    for name in ["a.las", "b.las"] {
+        let source = dir.join(name);
+        write_roof_las(&source, None);
+        d.app.cloud_queue.push(QueuedCloud {
+            source,
+            visible: true,
+            restoring: true,
+            point_size: 2.0,
+            offset: [0.0; 3],
+        });
+    }
+    d.app.next_cloud_import();
+    assert!(d.app.cloud_queue.is_empty(), "the queue drained");
+    assert!(d.app.cloud_import.is_none());
+    assert_eq!(d.app.clouds_missing.len(), 2);
+    assert!(d.app.error.is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -2594,7 +2764,12 @@ fn the_crs_window_holds_the_queue_and_is_not_replaced() {
     // Cancel: the queue goes on, and the LAS asks in its turn.
     let dialog = d.app.crs_dialog.take().unwrap();
     d.app.cancel_crs(&dialog);
-    assert!(d.app.cloud_import.is_some(), "resumed");
+    // Nothing is read before the CRS is known: the LAS asks first.
+    assert!(d.app.cloud_import.is_none() && d.app.cloud_queue.is_empty());
+    assert!(
+        d.app.crs_dialog.as_ref().unwrap().pending.is_some(),
+        "resumed"
+    );
     settle_clouds(&mut d);
     assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
     assert_eq!(d.app.scene.clouds.clouds().len(), 1);

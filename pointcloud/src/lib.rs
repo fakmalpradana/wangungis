@@ -16,10 +16,13 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bytemuck::{Pod, Zeroable};
-use las::{PointDataBuilder, Reader};
+use las::{PointData, PointDataBuilder, Reader};
 use serde::{Deserialize, Serialize};
+use wangungis_geo::{Crs, Transformer};
 
-const MAGIC: &[u8; 8] = b"WPCLOUD1";
+// The last digit is the cache format version. 2: `CloudInfo.source_epsg`, and
+// coordinates in the target CRS of the import.
+const MAGIC: &[u8; 8] = b"WPCLOUD2";
 const HEADER_SIZE: u64 = 16;
 const POINT_SIZE: u64 = std::mem::size_of::<CloudPoint>() as u64;
 const BATCH: u64 = 65_536;
@@ -58,8 +61,12 @@ impl ChunkInfo {
 /// What a cache holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudInfo {
-    /// `None`: the LAS named no CRS, or none this code can read as EPSG.
+    /// The CRS of the stored coordinates: the import's target when the points were
+    /// reprojected, else the LAS's own. `None`: the LAS named no CRS, or none with an
+    /// EPSG code, and nothing was reprojected.
     pub epsg: Option<u32>,
+    /// The LAS's own CRS, before any reprojection. `None` as for `epsg`.
+    pub source_epsg: Option<u32>,
     pub points: u64,
     pub min: [f64; 3],
     pub max: [f64; 3],
@@ -84,6 +91,9 @@ pub enum ImportError {
     BadCache(String),
     /// The reader panicked on this file.
     Panicked,
+    /// The points could not be moved to the target CRS, or the LAS's CRS is no
+    /// usable one. Carries the reason.
+    Reproject(String),
 }
 
 impl std::fmt::Display for ImportError {
@@ -98,6 +108,7 @@ impl std::fmt::Display for ImportError {
             Self::Io(e) => tf("error.cloud_io", &[e]),
             Self::BadCache(_) => t("error.cloud_cache").into(),
             Self::Panicked => t("error.las_panicked").into(),
+            Self::Reproject(e) => tf("error.las_reproject", &[e]),
         })
     }
 }
@@ -124,12 +135,18 @@ pub struct Progress {
     pub cancel: AtomicBool,
 }
 
-/// Where the cache of `source` belongs in `cache_dir`.
-pub fn cache_path(source: &Path, cache_dir: &Path) -> std::io::Result<PathBuf> {
+/// Where the cache of `source` belongs in `cache_dir`. The EPSG of the import's
+/// target is part of the name: one LAS in two project CRSs has two caches.
+pub fn cache_path(
+    source: &Path,
+    cache_dir: &Path,
+    target_epsg: Option<u32>,
+) -> std::io::Result<PathBuf> {
     let canonical = source.canonicalize()?;
     let metadata = canonical.metadata()?;
     let mut hasher = DefaultHasher::new();
     canonical.hash(&mut hasher);
+    target_epsg.hash(&mut hasher);
     metadata.len().hash(&mut hasher);
     metadata.modified()?.hash(&mut hasher);
     let stem = source
@@ -212,6 +229,9 @@ struct Scan {
     color_max: u16,
     has_color: bool,
     epsg: Option<u32>,
+    source_epsg: Option<u32>,
+    /// Moves X, Y from the LAS's CRS to the target's, in both passes.
+    tr: Option<Transformer>,
     cells: BTreeMap<u32, CellStats>,
 }
 
@@ -244,58 +264,208 @@ fn cell_index(x: f64, y: f64, scan: &Scan) -> u32 {
         + axis(y, scan.header_min[1], scan.header_max[1], scan.side) * scan.side
 }
 
-fn epsg(reader: &Reader) -> Option<u32> {
-    if let Ok(Some(crs)) = reader.header().get_geotiff_crs()
-        && let Some(value) = crs.get_projected_crs_geo_key_value()
-        && value != 0
-        && value != 32767
-    {
-        return Some(u32::from(value));
-    }
-    let text = std::str::from_utf8(reader.header().get_wkt_crs_bytes()?).ok()?;
-    parse_wkt_epsg(text)
-}
-fn parse_wkt_epsg(text: &str) -> Option<u32> {
-    let upper = text.to_ascii_uppercase();
-    let mut hits = Vec::new();
-    for marker in ["AUTHORITY[\"EPSG\",\"", "ID[\"EPSG\","] {
-        let mut base = 0;
-        while let Some(at) = upper[base..].find(marker) {
-            let start = base + at + marker.len();
-            let tail = upper[start..].trim_start().trim_start_matches('"');
-            let end = tail
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(tail.len());
-            if end > 0 {
-                hits.push((start, tail[..end].parse::<u32>().ok()?));
-            }
-            base = start;
-        }
-    }
-    hits.into_iter().max_by_key(|hit| hit.0).map(|hit| hit.1)
+/// What a LAS says about itself, without reading its points.
+#[derive(Debug, Clone)]
+pub struct LasHeader {
+    /// The LAS's CRS. `None`: it names none, or one that could not be built
+    /// (`crs_error` then says why).
+    pub crs: Option<Crs>,
+    pub crs_error: Option<String>,
+    /// From the LAS header, in its own CRS.
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub points: u64,
 }
 
-fn scan_source(source: &Path, p: &Progress) -> Result<Scan, ImportError> {
+/// Whether points in `las` must be moved to reach `target`: unless both are the same
+/// EPSG code. A CRS without a code is always moved.
+pub fn needs_reprojection(las: &Crs, target: &Crs) -> bool {
+    !matches!((las.epsg(), target.epsg()), (Some(a), Some(b)) if a == b)
+}
+
+/// The CRS of a LAS: the WKT record when there is one (mandatory from LAS 1.4 on), else
+/// the GeoKeys. The first that builds wins; if none does, the first reason.
+/// GeoKeys: a projected code; a user-defined one (32767) is an error, never a guess
+/// from the geographic key. The geographic code counts only when the model type is not
+/// projected and no projected key is given.
+// ponytail: WKT is trusted over the GeoKeys when both exist; ceiling = a file whose two
+// records disagree.
+fn read_crs(reader: &Reader) -> (Option<Crs>, Option<String>) {
+    use wangungis_geo::CrsError::Unparseable;
+    let header = reader.header();
+    let mut candidates = Vec::new();
+    if let Some(bytes) = header.get_wkt_crs_bytes() {
+        candidates.push(match std::str::from_utf8(bytes) {
+            // WKT is NUL-terminated in some writers.
+            Ok(text) => Crs::from_wkt(text.trim_end_matches('\0')),
+            Err(_) => Err(Unparseable("WKT is not UTF-8".to_string())),
+        });
+    }
+    match header.get_geotiff_crs() {
+        Err(e) => candidates.push(Err(Unparseable(format!("unreadable GeoKeys: {e}")))),
+        Ok(None) => {}
+        Ok(Some(keys)) => {
+            let code = |v: u16, what: &str| match v {
+                32767 => Err(Unparseable(format!(
+                    "user-defined {what} CRS in the GeoKeys"
+                ))),
+                v => Crs::from_epsg(u32::from(v)),
+            };
+            let projected = keys.get_projected_crs_geo_key_value().filter(|&v| v != 0);
+            let geodetic = keys.get_geodetic_crs_geo_key_value().filter(|&v| v != 0);
+            if let Some(v) = projected {
+                candidates.push(code(v, "projected"));
+            } else if keys.get_gt_model_type_geo_key_value() == Some(1) {
+                candidates.push(Err(Unparseable(
+                    "projected model without a ProjectedCRSGeoKey".to_string(),
+                )));
+            } else if let Some(v) = geodetic {
+                candidates.push(code(v, "geographic"));
+            }
+        }
+    }
+    let mut error = None;
+    for candidate in candidates {
+        match candidate {
+            Ok(crs) => return (Some(crs), None),
+            Err(e) => {
+                error.get_or_insert(e.to_string());
+            }
+        }
+    }
+    (None, error)
+}
+
+fn header_of(reader: &Reader) -> Result<LasHeader, ImportError> {
+    if reader.header().number_of_points() == 0 {
+        return Err(ImportError::NoPoints);
+    }
+    let bounds = reader.header().bounds();
+    let min = [bounds.min.x, bounds.min.y, bounds.min.z];
+    let max = [bounds.max.x, bounds.max.y, bounds.max.z];
+    if min.iter().chain(&max).any(|v| !v.is_finite()) {
+        return Err(ImportError::BadCoordinates);
+    }
+    let (crs, crs_error) = read_crs(reader);
+    Ok(LasHeader {
+        crs,
+        crs_error,
+        min,
+        max,
+        points: reader.header().number_of_points(),
+    })
+}
+
+/// The CRS and bounds the LAS header gives, and its point count. Reads no points.
+pub fn read_header(source: &Path) -> Result<LasHeader, ImportError> {
+    std::panic::catch_unwind(|| {
+        let reader = Reader::from_path(source).map_err(las_error)?;
+        header_of(&reader)
+    })
+    .unwrap_or(Err(ImportError::Panicked))
+}
+
+/// X, Y of the header box moved to the target CRS, as the box of a 9 x 9 sample of it.
+// ponytail: a sample, not the exact image of the box. Points outside it land in the
+// edge cells, which costs only an uneven grid.
+fn target_grid(
+    tr: &Transformer,
+    min: [f64; 2],
+    max: [f64; 2],
+) -> Result<([f64; 2], [f64; 2]), ImportError> {
+    const N: usize = 9;
+    let mut grid = Vec::with_capacity(N * N);
+    for i in 0..N {
+        for j in 0..N {
+            let (u, v) = (i as f64 / (N - 1) as f64, j as f64 / (N - 1) as f64);
+            // Not `min + (max - min) * u`: the difference can overflow.
+            grid.push([
+                min[0] * (1.0 - u) + max[0] * u,
+                min[1] * (1.0 - v) + max[1] * v,
+            ]);
+        }
+    }
+    tr.transform(&mut grid)
+        .map_err(|e| ImportError::Reproject(e.to_string()))?;
+    if grid.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(ImportError::Reproject(
+            "the header box does not transform to finite coordinates".to_string(),
+        ));
+    }
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in &grid {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    Ok((lo, hi))
+}
+
+/// One batch's X, Y, in the target CRS when `tr` is given.
+fn batch_xy(
+    data: &PointData,
+    tr: Option<&Transformer>,
+    xy: &mut Vec<[f64; 2]>,
+) -> Result<(), ImportError> {
+    xy.clear();
+    xy.extend(data.x().zip(data.y()).map(|(x, y)| [x, y]));
+    if let Some(tr) = tr {
+        if xy.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(ImportError::BadCoordinates);
+        }
+        tr.transform(xy)
+            .map_err(|e| ImportError::Reproject(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn scan_source(source: &Path, target: Option<&Crs>, p: &Progress) -> Result<Scan, ImportError> {
     cancelled(p)?;
+    // The cache name is keyed by the target's EPSG, so a target must have one.
+    if target.is_some_and(|t| t.epsg().is_none()) {
+        return Err(ImportError::Reproject(
+            "the target CRS has no EPSG code".to_string(),
+        ));
+    }
     let mut reader = Reader::from_path(source).map_err(las_error)?;
     let expected = reader.header().number_of_points();
     set_progress(p, PHASE_SCAN, expected);
-    let bounds = reader.header().bounds();
+    let las = header_of(&reader)?;
+    let (tr, epsg) = match (target, &las.crs) {
+        (Some(_), _) if las.crs_error.is_some() => {
+            let why = las.crs_error.unwrap_or_default();
+            return Err(ImportError::Reproject(why));
+        }
+        (Some(to), Some(from)) if needs_reprojection(from, to) => {
+            (Some(Transformer::new(from, to)), to.epsg())
+        }
+        _ => (None, las.crs.as_ref().and_then(Crs::epsg)),
+    };
+    let mut header_min = [las.min[0], las.min[1]];
+    let mut header_max = [las.max[0], las.max[1]];
+    if let Some(tr) = &tr {
+        (header_min, header_max) = target_grid(tr, header_min, header_max)?;
+    }
     let side = ((expected.div_ceil(TARGET_CHUNK) as f64).sqrt().ceil() as u32).clamp(1, 4096);
     let mut scan = Scan {
         expected,
         points: 0,
         side,
-        header_min: [bounds.min.x, bounds.min.y],
-        header_max: [bounds.max.x, bounds.max.y],
+        header_min,
+        header_max,
         min: [f64::INFINITY; 3],
         max: [f64::NEG_INFINITY; 3],
         color_max: 0,
         has_color: reader.header().point_format().has_color,
-        epsg: epsg(&reader),
+        epsg,
+        source_epsg: las.crs.as_ref().and_then(Crs::epsg),
+        tr,
         cells: BTreeMap::new(),
     };
     let mut data = PointDataBuilder::new().for_header(reader.header()).build();
+    let mut xy = Vec::new();
     loop {
         cancelled(p)?;
         let count = match reader.fill_points(BATCH, &mut data) {
@@ -311,8 +481,9 @@ fn scan_source(source: &Path, p: &Progress) -> Result<Scan, ImportError> {
         if count == 0 {
             break;
         }
+        batch_xy(&data, scan.tr.as_ref(), &mut xy)?;
         let colors: Vec<_> = data.rgb().map(|it| it.collect()).unwrap_or_default();
-        for (i, ((x, y), z)) in data.x().zip(data.y()).zip(data.z()).enumerate() {
+        for (i, (&[x, y], z)) in xy.iter().zip(data.z()).enumerate() {
             if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                 return Err(ImportError::BadCoordinates);
             }
@@ -414,14 +585,16 @@ fn write_points(
     let mut cursors: Vec<_> = chunks.iter().map(|chunk| chunk.offset).collect();
     let mut buffered = 0;
     let mut done = 0;
+    let mut xy = Vec::new();
     loop {
         cancelled(p)?;
         let count = reader.fill_points(BATCH, &mut data).map_err(las_error)?;
         if count == 0 {
             break;
         }
+        batch_xy(&data, scan.tr.as_ref(), &mut xy)?;
         let colors: Vec<_> = data.rgb().map(|it| it.collect()).unwrap_or_default();
-        for (i, ((x, y), z)) in data.x().zip(data.y()).zip(data.z()).enumerate() {
+        for (i, (&[x, y], z)) in xy.iter().zip(data.z()).enumerate() {
             let ci = lookup[&cell_index(x, y, scan)];
             let chunk = chunks[ci];
             let color = if scan.has_color && scan.color_max > 0 {
@@ -509,13 +682,14 @@ fn import_inner(
     source: &Path,
     cache: &Path,
     temp: &Path,
+    target: Option<&Crs>,
     p: &Progress,
     temp_created: &AtomicBool,
 ) -> Result<(), ImportError> {
     if let Some(parent) = cache.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let scan = scan_source(source, p)?;
+    let scan = scan_source(source, target, p)?;
     cancelled(p)?;
     let mut offset = HEADER_SIZE;
     let mut chunks = Vec::with_capacity(scan.cells.len());
@@ -547,6 +721,7 @@ fn import_inner(
     shuffle(&mut file, &chunks, scan.points, p)?;
     let info = CloudInfo {
         epsg: scan.epsg,
+        source_epsg: scan.source_epsg,
         points: scan.points,
         min: scan.min,
         max: scan.max,
@@ -563,8 +738,17 @@ fn import_inner(
     Ok(())
 }
 
-/// Builds the cache at `cache` from the LAS at `source`.
-pub fn import_las(source: &Path, cache: &Path, progress: &Progress) -> Result<(), ImportError> {
+/// Builds the cache at `cache` from the LAS at `source`. With a `target`, X and Y of a
+/// LAS whose CRS differs (see [`needs_reprojection`]) are moved to it, in the grid,
+/// the bounds and the stored positions alike; Z is not touched (v0.2 rule). A LAS
+/// without a CRS is never moved. The cache name should carry the target's EPSG
+/// ([`cache_path`]).
+pub fn import_las(
+    source: &Path,
+    cache: &Path,
+    target: Option<&Crs>,
+    progress: &Progress,
+) -> Result<(), ImportError> {
     let name = cache
         .file_name()
         .and_then(|v| v.to_str())
@@ -572,7 +756,7 @@ pub fn import_las(source: &Path, cache: &Path, progress: &Progress) -> Result<()
     let temp = cache.with_file_name(format!("{name}.{}.tmp", std::process::id()));
     let temp_created = AtomicBool::new(false);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        import_inner(source, cache, &temp, progress, &temp_created)
+        import_inner(source, cache, &temp, target, progress, &temp_created)
     }));
     match result {
         Ok(Ok(())) => Ok(()),

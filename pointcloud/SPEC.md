@@ -4,8 +4,12 @@
 Mengimpor LAS menjadi cache ringan yang dapat dibaca per area dan per tingkat detail. Titik dibagi dengan grid dua dimensi lalu diacak secara deterministik, sehingga prefix sebuah chunk menjadi sampel yang tersebar.
 
 ## API publik
-- `cache_path(source, cache_dir)` membuat nama cache dari path kanonik, ukuran, dan waktu modifikasi sumber.
-- `import_las(source, cache, progress)` memindai LAS, menulis cache sementara, mengacak setiap chunk, lalu mengganti cache tujuan secara atomik.
+- `read_header(source)` memberi `LasHeader`: CRS milik LAS (`crs`, atau `crs_error` bila ada CRS tetapi tidak bisa dipakai), batas dari header LAS (`min`, `max`, sistem koordinat LAS sendiri), dan jumlah titik. Tidak membaca titik, jadi murah. LAS tanpa titik menghasilkan `NoPoints`.
+  - CRS dibaca dari WKT VLR lewat `wangungis_geo::Crs::from_wkt` (authority EPSG milik node terluar menang), lalu dari GeoKey. GeoKey: kode proyeksi (`ProjectedCRSGeoKey`); nilai 32767 (buatan pengguna) adalah galat, tidak pernah diganti tebakan dari kunci geografis. Kunci geografis (`GeodeticCRSGeoKey`) hanya dipakai bila model (`GTModelTypeGeoKey`) bukan 1 (proyeksi) dan tidak ada kunci proyeksi. Model proyeksi tanpa kunci proyeksi juga galat. Direktori GeoKey yang tidak terbaca adalah galat. Yang pertama berhasil dibangun dipakai; bila tidak ada, galat pertama masuk `crs_error`. Bila WKT dan GeoKey ada, WKT dipercaya.
+- `needs_reprojection(las, target)`: benar kecuali kedua CRS punya kode EPSG yang sama. CRS tanpa kode selalu dipindahkan.
+- `cache_path(source, cache_dir, target_epsg)` membuat nama cache dari path kanonik, ukuran, waktu modifikasi sumber, dan EPSG target. LAS yang sama di dua CRS proyek punya dua cache.
+- `import_las(source, cache, target, progress)` memindai LAS, menulis cache sementara, mengacak setiap chunk, lalu mengganti cache tujuan secara atomik. Dengan `target: Some(crs)` dan CRS LAS berbeda, X dan Y setiap titik dipindahkan lewat `wangungis_geo::Transformer` per batch 65.536 titik, di pass pemindaian dan pass penulisan, sehingga grid chunk, batas, dan kuantisasi semuanya dalam CRS target. Z tidak diubah (aturan v0.2). LAS tanpa CRS tidak pernah ditransformasi; dianggap sudah dalam CRS target. `target` wajib punya kode EPSG (nama cache memakainya); tanpa kode hasilnya `ImportError::Reproject`. LAS dengan CRS yang tidak bisa dibangun menghasilkan `ImportError::Reproject` bila ada target, dan diimpor apa adanya bila tidak. Transformasi yang gagal (mis. lintang di luar ±90°) membatalkan impor dengan `ImportError::Reproject` dan tidak meninggalkan berkas sementara.
+- `CloudInfo.epsg` adalah CRS koordinat yang tersimpan (target bila dipindahkan, selain itu milik LAS). `CloudInfo.source_epsg` adalah CRS asli LAS.
 - `prune_cache(cache_dir, max_bytes, keep)` menghapus cache `.wpc` yang paling lama tidak dipakai (waktu modifikasi tertua lebih dulu) sampai sisanya muat dalam `max_bytes`, dan berkas sementara `*.wpc.*.tmp` yang lebih tua dari `STALE_TEMP` (1 hari, sisa import yang prosesnya mati). Tidak menyentuh path di `keep`, berkas lain, atau subfolder. Folder yang tidak ada dianggap kosong. Mengembalikan jumlah byte yang dibebaskan; berkas yang gagal dihapus dilewati.
 - `Progress` melaporkan fase, jumlah selesai, jumlah total, dan menerima pembatalan antarth-batch atau antarchunk.
 - `CloudFile::open(cache)` memvalidasi seluruh metadata sebelum memercayai offset atau jumlah titik.
@@ -38,18 +42,22 @@ Titik tiap chunk teracak, jadi awalan berapa pun panjangnya adalah sampel merata
 
 Angka ini milik satu mesin. GPU terintegrasi lain belum diukur; anggaran bisa diturunkan dari panel.
 
+## Ketelitian reproyeksi
+Galat transformasi mengikuti `geo` (≤ 1 mm untuk UTM, lihat `geo/SPEC.md`); ditambah kuantisasi chunk (setengah langkah per sumbu, lihat Invariant). Terukur di `tests/reproject.rs`: EPSG:4326 ke 32749 dan 32749 ke 32748 (lintas zona) masing-masing paling jauh 1,2 cm dari hasil `Transformer` pada titik yang dibaca ulang dari LAS (batas uji 1 cm ditambah setengah langkah kuantisasi). Tinggi (Z) tidak ditransformasi dan tidak ada koreksi geoid atau datum vertikal.
+Catatan: grid chunk memakai kotak header yang dipindahkan lewat sampel 9 x 9, bukan citra eksaknya. Titik di luar kotak masuk sel tepi, jadi grid bisa tak rata tetapi tidak ada titik hilang. Kotak header yang rusak (mis. lintang di luar ±90°) membatalkan impor dengan galat reproyeksi.
+
 ## Invariant
 - Setiap titik sumber berada tepat dalam satu chunk nonkosong.
 - Batas cloud dan chunk adalah batas sebenarnya dari titik yang dibaca dan seluruh angkanya finite.
 - Posisi disimpan sebagai `u16` relatif terhadap batas chunk; galat kuantisasi maksimum setengah langkah pada tiap sumbu.
 - Rentang byte chunk berada setelah header dan sebelum tabel, tidak tumpang tindih, dan jumlah titik chunk sama dengan jumlah titik cloud.
 - Buffer tulis bersama dibatasi 64 MiB. Pengacakan hanya memuat satu chunk pada satu waktu.
-- Impor gagal, panik pembaca, dan pembatalan tidak meninggalkan berkas sementara.
+- Impor gagal (termasuk reproyeksi), panik pembaca, dan pembatalan tidak meninggalkan berkas sementara.
+- Versi format cache ada di magic header (`WPCLOUD2`). Cache dengan magic lain ditolak `CloudFile::open` dan dibangun ulang. Versi 2: `source_epsg`, koordinat dalam CRS target.
 - `prune_cache` tidak pernah menghapus berkas di `keep`, berkas non-cache, atau berkas sementara yang lebih muda dari `STALE_TEMP`.
 - `plan` tidak pernah menggambar lebih dari yang dimuat. Memori tidak melewati `load_budget`, termasuk bacaan yang masih berjalan. `pick` hanya melihat titik yang sedang digambar dan ada di dalam kotak.
 
 ## Non-goals
 - Membaca LAZ.
-- Reproyeksi koordinat.
 - Menyimpan klasifikasi, intensitas, waktu GPS, atau atribut LAS selain warna.
 - Rendering: milik `render`.

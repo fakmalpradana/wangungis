@@ -2939,6 +2939,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "wangungis-geo",
  "wangungis-i18n",
  "wangungis-render",
 ]
