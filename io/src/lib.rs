@@ -4,7 +4,10 @@
 //! that crosses tiles. Everything is in project-local meters: the project's
 //! origin is not added, so that f32 consumers keep their precision.
 
+pub mod cityjson;
 pub mod footprint;
+
+pub use cityjson::{CityJsonReport, export_cityjson, export_cityjson_report};
 
 pub use footprint::{
     Field, Footprint, FootprintError, HeightRule, MIN_RING_AREA_M2, MIN_VERTEX_SPACING_M,
@@ -27,18 +30,28 @@ pub enum ExportError {
     /// Hew's writers take one kernel tile; this project has more. OBJ can.
     MultiTile,
     NothingToExport,
+    /// CityJSON: every solid was open, had several shells, or collapsed on the 1 mm grid.
+    Degenerate,
+    /// CityJSON with a target CRS, but the project has no origin (no CRS).
+    NoProjectCrs,
+    /// CityJSON: a coordinate is not finite or beyond 1e9 m.
+    BadCoordinate,
+    /// CRS handling failed, or the target is not a projected metric EPSG CRS.
+    Crs(String),
     Mesh(TessellateError),
     Hew(mesh_export::ExportError),
 }
 
 /// Extensions [`export`] takes.
-pub const FORMATS: [&str; 5] = ["obj", "stl", "glb", "gltf", "3mf"];
+/// `cityjson` is written to `.city.json`.
+pub const FORMATS: [&str; 6] = ["obj", "stl", "glb", "gltf", "3mf", "cityjson"];
 
 /// `project` as `format`, one of [`FORMATS`] (any case).
 pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
     let format = format.to_ascii_lowercase();
     match format.as_str() {
         "obj" => obj(project),
+        "cityjson" => export_cityjson(project, None),
         "stl" | "glb" | "gltf" | "3mf" => {
             if project
                 .tiles

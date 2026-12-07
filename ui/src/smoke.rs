@@ -1229,7 +1229,7 @@ fn export_by_the_name_chosen() {
     assert!(!dir.join("kosong.obj").exists());
 
     draw_a_box(&mut d);
-    for name in ["m.obj", "m.glb", "m.gltf", "m.stl", "m.3mf"] {
+    for name in ["m.obj", "m.glb", "m.gltf", "m.stl", "m.3mf", "m.city.json"] {
         d.app.dialog = Some(Dialog::Export);
         d.answer_dialog(Some(&dir.join(name)));
         assert_eq!(d.app.error, None, "{name}");
@@ -1238,6 +1238,10 @@ fn export_by_the_name_chosen() {
             "{name}"
         );
     }
+    let city: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("m.city.json")).unwrap()).unwrap();
+    assert_eq!(city["type"], "CityJSON");
+    assert_eq!(city["CityObjects"].as_object().unwrap().len(), 1);
     let saved_obj = std::fs::read(dir.join("m.obj")).unwrap();
     // The file window asked: replacing is fine.
     d.app.export_to(&dir.join("m.obj"));
@@ -1254,12 +1258,12 @@ fn export_by_the_name_chosen() {
 #[test]
 fn the_formats_window_tells_the_truth() {
     for format in wangungis_io::FORMATS {
-        assert!(
-            FILE_FORMATS
-                .iter()
-                .any(|(_, f, _)| *f == format!(".{format}")),
-            "{format}"
-        );
+        let ext = if format == "cityjson" {
+            ".city.json".to_owned()
+        } else {
+            format!(".{format}")
+        };
+        assert!(FILE_FORMATS.iter().any(|(_, f, _)| *f == ext), "{format}");
     }
 }
 
