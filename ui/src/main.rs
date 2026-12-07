@@ -7,6 +7,7 @@
 //! Usage: wangungis [file.hew | file.wangun]
 
 mod camera;
+mod crs;
 mod fonts;
 mod icons;
 #[cfg(test)]
@@ -204,6 +205,10 @@ struct App {
     after_save: Option<Leaving>,
     /// The window saying which files go where.
     formats_open: bool,
+    /// The coordinate system window, and the cloud it holds back.
+    crs_dialog: Option<crs::CrsDialog>,
+    /// The status bar's way from project-local points to coordinates.
+    readout: Option<crs::Readout>,
     /// The import under way, and those waiting for it.
     cloud_import: Option<CloudImport>,
     cloud_queue: Vec<QueuedCloud>,
@@ -301,6 +306,8 @@ impl App {
             dialog: None,
             after_save: None,
             formats_open: false,
+            crs_dialog: None,
+            readout: None,
             cloud_import: None,
             cloud_queue: Vec::new(),
             clouds_missing: Vec::new(),
@@ -329,6 +336,7 @@ impl App {
         self.renderer.clear_clouds();
         self.cancel_cloud_imports();
         self.clouds_missing.clear();
+        self.crs_dialog = None;
         self.stats.clear();
         self.tool.reset();
         self.typed.clear();
@@ -602,7 +610,12 @@ impl App {
     }
 
     fn next_cloud_import(&mut self) {
-        if self.cloud_import.is_some() || self.cloud_queue.is_empty() {
+        // The window that sets the coordinate system keeps the rest waiting.
+        let asking = self
+            .crs_dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, crs::Kind::Edit));
+        if self.cloud_import.is_some() || self.cloud_queue.is_empty() || asking {
             return;
         }
         let queued = self.cloud_queue.remove(0);
@@ -664,7 +677,8 @@ impl App {
     }
 
     /// Fits a cloud to the project: same CRS, or none to compare. A project that has
-    /// not begun takes its origin from the cloud. One with work in it keeps its
+    /// not begun asks for its CRS and origin first, the cloud's as the suggestion,
+    /// and holds the cloud back until it is answered. One with work in it keeps its
     /// coordinates, as Hew's history has no room for a new origin under it.
     fn place_cloud(&mut self, file: CloudFile, queued: QueuedCloud) {
         let QueuedCloud {
@@ -693,10 +707,29 @@ impl App {
             }
         });
         let brand_new = self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
+        let blank = brand_new && self.scene.clouds.is_empty();
         let mut note = None;
         if let Some(o) = self.scene.project().origin {
             self.scene.clouds.frame = o.origin;
-        } else if let (true, Some(epsg)) = (brand_new && self.scene.clouds.is_empty(), epsg) {
+        } else if crs::must_ask(blank, false, restoring) {
+            // Until reprojection (M3) only a projected CRS in metres can begin a project.
+            if let Some(code) = epsg
+                && !crs::usable(code)
+            {
+                self.error = Some(tf("cloud.crs_unsupported", &[&source.display(), &code]));
+                return;
+            }
+            let queued = QueuedCloud {
+                source,
+                visible,
+                restoring,
+                point_size,
+                offset,
+            };
+            let at = Some([center[0], center[1]]);
+            self.crs_dialog = Some(crs::CrsDialog::edit(epsg, at, Some((file, queued))));
+            return;
+        } else if let (true, Some(epsg)) = (blank, epsg) {
             let origin = ProjectOrigin {
                 epsg,
                 origin: center,
@@ -2089,6 +2122,17 @@ impl App {
         egui::Panel::bottom("hint").show(ui, |ui| {
             ui.label(self.tool.hint());
         });
+        // Coordinates are always metres, whatever unit lengths are shown in.
+        let origin = self.scene.project().origin;
+        if let Some(o) = origin
+            && self.readout.as_ref().is_none_or(|r| r.epsg != o.epsg)
+        {
+            self.readout = Some(crs::Readout::new(o.epsg));
+        }
+        let coord = self.tool.preview().snap.map(|hit| {
+            let p = hit.snap.position;
+            crs::label([p.x, p.y, p.z], origin.as_ref(), self.readout.as_ref())
+        });
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(t("status.value"));
@@ -2130,6 +2174,10 @@ impl App {
                     ui.label(hit_label(&hit));
                     ui.separator();
                 }
+                if let Some(coord) = &coord {
+                    ui.label(coord);
+                    ui.separator();
+                }
                 if let Some(e) = &self.error {
                     ui.colored_label(egui::Color32::RED, e);
                     ui.separator();
@@ -2147,17 +2195,11 @@ impl App {
                     ],
                 ));
                 ui.separator();
-                match self.scene.project().origin {
-                    Some(o) => ui.label(tf(
-                        "status.origin",
-                        &[
-                            &o.epsg,
-                            &format!("{:.3}", o.origin[0]),
-                            &format!("{:.3}", o.origin[1]),
-                            &format!("{:.3}", o.origin[2]),
-                        ],
-                    )),
-                    None => ui.label(t("status.no_origin")),
+                match (origin, &self.readout) {
+                    (Some(o), Some(r)) => ui
+                        .label(tf("status.crs", &[&o.epsg]))
+                        .on_hover_text(&r.name),
+                    _ => ui.label(t("status.no_origin")),
                 };
                 if self.split_on_open {
                     ui.separator();
@@ -2397,6 +2439,9 @@ impl App {
             if item(ui, t("menu.import_cloud"), t("menu.import_cloud_tip")) {
                 self.dialog = Some(Dialog::ImportCloud);
             }
+            if item(ui, t("menu.project_crs"), t("menu.project_crs_tip")) {
+                self.open_crs_dialog();
+            }
             ui.separator();
             if item(ui, t("menu.formats"), t("menu.formats_tip")) {
                 self.formats_open = true;
@@ -2495,12 +2540,108 @@ impl App {
     }
 
     fn modal(&self) -> bool {
-        self.recovery || self.leaving.is_some()
+        self.recovery || self.leaving.is_some() || self.crs_dialog.is_some()
+    }
+
+    /// Nothing in the project yet: no file, no edit, no cloud read or coming.
+    fn blank_project(&self) -> bool {
+        self.source.path.is_none()
+            && !self.unsaved
+            && !self.scene.can_undo()
+            && self.scene.clouds.is_empty()
+            && self.cloud_import.is_none()
+            && self.cloud_queue.is_empty()
+            && !self
+                .crs_dialog
+                .as_ref()
+                .is_some_and(|d| d.pending.is_some())
+    }
+
+    /// The File menu's coordinate system window.
+    // ponytail: the CRS is set only on a blank project. Ceiling: geolocating work that
+    // exists needs an origin write outside Hew's undo history (see `place_cloud`).
+    fn open_crs_dialog(&mut self) {
+        // One window at a time: it may hold a cloud.
+        if self.crs_dialog.is_some() {
+            return;
+        }
+        self.crs_dialog = Some(match self.scene.project().origin {
+            Some(o) => crs::CrsDialog::show_only(Some(o)),
+            None if self.blank_project() => crs::CrsDialog::edit(None, None, None),
+            None => crs::CrsDialog::show_only(None),
+        });
+    }
+
+    /// What the dialog's OK button does, as far as the input allows.
+    #[cfg(test)]
+    fn crs_ok(&mut self) {
+        let Some(d) = self.crs_dialog.take() else {
+            return;
+        };
+        match d.resolve() {
+            Ok(origin) => self.accept_crs(d, origin),
+            Err(_) => self.crs_dialog = Some(d),
+        }
+    }
+
+    /// Starts the project over on `origin`, then places the cloud that waited.
+    fn accept_crs(&mut self, mut d: crs::CrsDialog, origin: ProjectOrigin) {
+        // Reprojection is M3: until then a LAS in another CRS cannot come in.
+        if let (Some(a), Some((_, queued))) = (d.las_epsg(), &d.pending)
+            && a != origin.epsg
+        {
+            d.refusal = Some(tf(
+                "cloud.crs_mismatch",
+                &[&queued.source.display(), &a, &origin.epsg],
+            ));
+            self.crs_dialog = Some(d);
+            return;
+        }
+        match Project::new(Some(origin)) {
+            Ok(project) => {
+                let queue = std::mem::take(&mut self.cloud_queue);
+                self.adopt(Scene::new(project));
+                self.cloud_queue = queue;
+                self.unsaved = true;
+                self.autosave_stale = true;
+                if let Some((file, queued)) = d.pending.take() {
+                    self.place_cloud(file, queued);
+                }
+                self.next_cloud_import();
+            }
+            Err(e) => {
+                self.error = Some(tf("error.origin_failed", &[&format!("{e:?}")]));
+                self.crs_dialog = Some(d);
+            }
+        }
+    }
+
+    /// The coordinate system window, and what it decided.
+    fn crs_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.crs_dialog.take() else {
+            return;
+        };
+        match d.show(ctx) {
+            crs::Answer::Open => self.crs_dialog = Some(d),
+            crs::Answer::Close => {}
+            crs::Answer::Accept(origin) => self.accept_crs(d, origin),
+            crs::Answer::Cancel => self.cancel_crs(&d),
+        }
+    }
+
+    /// Cancel on a dialog that holds a cloud cancels the import, and the ones behind it.
+    fn cancel_crs(&mut self, d: &crs::CrsDialog) {
+        if d.pending.is_some() {
+            self.notice = Some(t("cloud.cancelled").into());
+            self.cloud_queue.clear();
+        }
+        self.next_cloud_import();
     }
 
     /// The questions that must be answered before going on.
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.formats_window(ctx);
+        self.crs_window(ctx);
         self.poll_cloud_import();
         self.import_window(ctx);
         let window = |title: &str| {

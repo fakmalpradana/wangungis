@@ -12,6 +12,7 @@ wangungis-render.workspace = true
 wangungis-tools.workspace = true
 wangungis-io.workspace = true
 wangungis-pointcloud.workspace = true
+wangungis-geo.workspace = true
 serde_json.workspace = true
 inference.workspace = true
 eframe.workspace = true

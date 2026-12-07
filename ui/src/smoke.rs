@@ -60,6 +60,8 @@ struct Driver {
     ctx: egui::Context,
     app: App,
     time: f64,
+    /// Every text the last frame drew, one per line.
+    text: String,
 }
 
 impl Driver {
@@ -69,6 +71,7 @@ impl Driver {
             ctx: egui::Context::default(),
             app: App::with_render_state(render_state()?),
             time: 0.0,
+            text: String::new(),
         };
         // Panels take their size from the frame before: let the layout settle.
         for _ in 0..3 {
@@ -90,6 +93,15 @@ impl Driver {
         // Only the 3D view is under test, nothing paints the egui output.
         let mut output = self.ctx.run_ui(input, |ui| app.shell(ui));
         output.textures_delta.clear();
+        self.text = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     }
 
     /// The pixel showing `p`, from the same public `ray` the tools use.
@@ -1293,6 +1305,20 @@ fn settle_clouds(d: &mut Driver) {
     loop {
         d.frame(vec![]);
         d.frame(vec![]);
+        // The first LAS of a new project asks for its CRS: say yes to what it suggests.
+        if d.app
+            .crs_dialog
+            .as_ref()
+            .is_some_and(|c| c.pending.is_some())
+        {
+            d.app.crs_ok();
+            assert!(
+                d.app.crs_dialog.is_none(),
+                "the dialog refused the LAS's own suggestion"
+            );
+            // The cloud was placed outside a frame: let one plan its reads first.
+            continue;
+        }
         if d.app.cloud_import.is_none()
             && d.app.cloud_queue.is_empty()
             && !d.app.scene.clouds.busy()
@@ -2355,4 +2381,235 @@ fn opening_a_cached_cloud_marks_its_cache_as_recently_used() {
     let modified = std::fs::metadata(&cache).unwrap().modified().unwrap();
     assert!(modified > old + std::time::Duration::from_secs(24 * 3600));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// M2: a new project gets its CRS and origin through the dialog, and the status bar
+/// reads in them.
+#[test]
+fn the_crs_dialog_sets_the_origin_of_a_new_project() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    assert_eq!(d.app.scene.project().origin, None);
+    d.app.open_crs_dialog();
+    d.frame(vec![]);
+    let dialog = d.app.crs_dialog.as_mut().expect("the window opened");
+    assert!(matches!(dialog.kind, crs::Kind::Edit));
+    dialog.set_query("32749");
+    dialog.mode = crs::Mode::LatLon;
+    dialog.a = "-7.80".into();
+    dialog.b = "110.36".into();
+    d.frame(vec![]);
+    d.app.crs_ok();
+    d.frame(vec![]);
+    assert!(d.app.crs_dialog.is_none());
+    let origin = d.app.scene.project().origin.expect("the origin was set");
+    assert_eq!(origin.epsg, 32749);
+    assert!((4.0e5..4.8e5).contains(&origin.origin[0]), "{origin:?}");
+    assert!(d.text.contains("EPSG:32749"), "{}", d.text);
+
+    // A corner under the pointer reads in E, N, Z and in latitude and longitude.
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.hover([2.0, 2.0, 0.0]);
+    d.frame(vec![]);
+    let want = format!(
+        "E {:.3}  N {:.3}  Z 0.000",
+        origin.origin[0] + 2.0,
+        origin.origin[1] + 2.0
+    );
+    assert!(d.text.contains(&want), "{want} not in {}", d.text);
+    assert!(d.text.contains("°, "), "{}", d.text);
+
+    // Once set, the window only shows.
+    d.app.open_crs_dialog();
+    assert!(matches!(
+        d.app.crs_dialog.as_ref().map(|c| &c.kind),
+        Some(crs::Kind::Show(Some(_)))
+    ));
+}
+
+/// Without an origin the readout is local metres, and a project with work in it
+/// cannot be given a CRS in this version.
+#[test]
+fn a_project_with_work_only_shows_that_it_has_no_crs() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.hover([2.0, 2.0, 0.0]);
+    d.frame(vec![]);
+    assert!(d.text.contains("x 2.000  y 2.000  z 0.000"), "{}", d.text);
+    d.app.open_crs_dialog();
+    // A window is laid out on its first frame and drawn on the next.
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.text.contains(t("crs.locked_new_only")), "{}", d.text);
+    assert!(matches!(
+        d.app.crs_dialog.as_ref().map(|c| &c.kind),
+        Some(crs::Kind::Show(None))
+    ));
+    // Valid-looking fields change nothing on a window that only shows.
+    let dialog = d.app.crs_dialog.as_mut().unwrap();
+    dialog.selected = Some(32749);
+    dialog.a = "434000".into();
+    dialog.b = "9138000".into();
+    assert!(dialog.resolve().is_err());
+    d.app.crs_ok();
+    assert_eq!(d.app.scene.project().origin, None);
+}
+
+/// A first LAS no longer makes the origin silently: it asks, holding the cloud.
+#[test]
+fn a_first_las_asks_for_the_crs() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-crs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let wait = |d: &mut Driver| {
+        let start = std::time::Instant::now();
+        while d.app.crs_dialog.is_none() {
+            d.frame(vec![]);
+            assert!(start.elapsed().as_secs() < 60, "no dialog");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        d.frame(vec![]);
+    };
+
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32748));
+    d.app.import_cloud(source.clone());
+    wait(&mut d);
+    assert_eq!(d.app.scene.project().origin, None);
+    assert!(d.app.scene.clouds.is_empty(), "held back");
+    {
+        let dialog = d.app.crs_dialog.as_ref().unwrap();
+        assert_eq!(dialog.selected, Some(32748));
+        assert_eq!(
+            (dialog.a.as_str(), dialog.b.as_str()),
+            ("710020", "9316020")
+        );
+        assert_eq!(dialog.mode, crs::Mode::EastNorth);
+    }
+    // Another zone than the LAS's: refused, and the window stays.
+    d.app.crs_dialog.as_mut().unwrap().selected = Some(32749);
+    d.app.crs_ok();
+    let dialog = d.app.crs_dialog.as_ref().expect("still asking");
+    assert!(
+        dialog
+            .refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("32748"))
+    );
+    assert_eq!(d.app.scene.project().origin, None);
+    // The LAS's own: the project begins there and the cloud comes in.
+    d.app.crs_dialog.as_mut().unwrap().selected = Some(32748);
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.epsg, 32748);
+    assert_eq!(origin.origin, [710_020.0, 9_316_020.0, 0.0]);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    assert_eq!(d.app.scene.clouds.frame, origin.origin);
+
+    // Cancel: nothing comes in, and a notice says so.
+    d.app.new_project();
+    d.app.import_cloud(source.clone());
+    wait(&mut d);
+    let dialog = d.app.crs_dialog.take().unwrap();
+    d.app.cancel_crs(&dialog);
+    assert!(d.app.scene.clouds.is_empty());
+    assert_eq!(d.app.scene.project().origin, None);
+    assert!(d.app.notice.is_some());
+
+    // A LAS without a CRS: nothing chosen, and OK has nothing to take.
+    d.app.new_project();
+    let bare = dir.join("bare.las");
+    write_roof_las(&bare, None);
+    d.app.import_cloud(bare);
+    wait(&mut d);
+    assert_eq!(d.app.crs_dialog.as_ref().unwrap().selected, None);
+    d.app.crs_ok();
+    assert!(d.app.crs_dialog.is_some());
+    d.app.crs_dialog.as_mut().unwrap().set_query("32748");
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A LAS that cannot begin a project (geographic, feet, unknown) is refused before
+/// any window opens.
+#[test]
+fn a_las_in_a_crs_a_project_cannot_use_is_refused_up_front() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-crsno-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    for epsg in [4326, 2263, 65_000] {
+        d.app.error = None;
+        let source = dir.join(format!("e{epsg}.las"));
+        write_roof_las(&source, Some(epsg));
+        d.app.import_cloud(source);
+        settle_clouds(&mut d);
+        assert!(d.app.crs_dialog.is_none(), "{epsg}: no dead end");
+        let e = d.app.error.as_deref().unwrap_or_default();
+        assert!(e.contains(&epsg.to_string()), "{epsg}: {e:?}");
+        assert!(d.app.scene.clouds.is_empty());
+        assert_eq!(d.app.scene.project().origin, None);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One window at a time, and the import queue waits for it and then goes on.
+#[test]
+fn the_crs_window_holds_the_queue_and_is_not_replaced() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-crsq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32748));
+
+    // A window from the menu: a second open does not replace it, imports wait.
+    d.app.open_crs_dialog();
+    d.app.crs_dialog.as_mut().unwrap().a = "keep".into();
+    d.app.open_crs_dialog();
+    assert_eq!(d.app.crs_dialog.as_ref().unwrap().a, "keep");
+    d.app.import_cloud(source.clone());
+    d.frame(vec![]);
+    assert!(d.app.cloud_import.is_none() && d.app.cloud_queue.len() == 1);
+    // Cancel: the queue goes on, and the LAS asks in its turn.
+    let dialog = d.app.crs_dialog.take().unwrap();
+    d.app.cancel_crs(&dialog);
+    assert!(d.app.cloud_import.is_some(), "resumed");
+    settle_clouds(&mut d);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+
+    // While a LAS waits for its answer, the menu cannot open another window.
+    d.app.new_project();
+    d.app.import_cloud(source);
+    let start = std::time::Instant::now();
+    while d.app.crs_dialog.is_none() {
+        d.frame(vec![]);
+        assert!(start.elapsed().as_secs() < 60, "no dialog");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!d.app.blank_project());
+    d.app.open_crs_dialog();
+    assert!(d.app.crs_dialog.as_ref().unwrap().pending.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
