@@ -62,6 +62,10 @@ struct Driver {
     time: f64,
     /// Every text the last frame drew, one per line.
     text: String,
+    /// Viewport commands the last frame sent, as `Debug` text.
+    commands: Vec<String>,
+    /// Texts the last frame put on the clipboard.
+    copied: Vec<String>,
 }
 
 impl Driver {
@@ -72,6 +76,8 @@ impl Driver {
             app: App::with_render_state(render_state()?),
             time: 0.0,
             text: String::new(),
+            commands: Vec::new(),
+            copied: Vec::new(),
         };
         // Panels take their size from the frame before: let the layout settle.
         for _ in 0..3 {
@@ -93,6 +99,20 @@ impl Driver {
         // Only the 3D view is under test, nothing paints the egui output.
         let mut output = self.ctx.run_ui(input, |ui| app.shell(ui));
         output.textures_delta.clear();
+        self.commands = output
+            .viewport_output
+            .values()
+            .flat_map(|v| v.commands.iter().map(|c| format!("{c:?}")))
+            .collect();
+        self.copied = output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
         self.text = output
             .shapes
             .iter()
@@ -3694,4 +3714,207 @@ fn dem_render_cost_at_the_budget() {
     eprintln!("frame + GPU readback, mean of {n}: {:?}", t.elapsed() / n);
     assert!(d.model_pixels() > 200);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Menu actions go through `App::apply` to the same code as the keys and buttons.
+#[test]
+fn menu_actions_run_the_app_functions() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let _reset = BackToIndonesian;
+    let ctx = d.ctx.clone();
+
+    // The egui menu bar is the one drawn without a native menu.
+    assert!(!d.app.bar.native());
+    assert!(d.text.contains(t("menu.file")) && d.text.contains(t("menu.tools")));
+    assert_eq!(d.app.title, "Proyek baru \u{2014} WangunGIS");
+
+    draw_a_box(&mut d);
+    d.frame(vec![]);
+    assert_eq!(d.app.title, "Proyek baru \u{2022} \u{2014} WangunGIS");
+    d.app.apply(&ctx, Action::Undo);
+    d.frame(vec![]);
+    assert_eq!(
+        d.counts(),
+        (0, 4),
+        "the push/pull is undone, the rectangle stays"
+    );
+    d.app.apply(&ctx, Action::Redo);
+    d.frame(vec![]);
+    assert_eq!(d.counts(), (1, 12));
+
+    let line = TOOLS.iter().position(|t| t.0 == "toolbar.line").unwrap();
+    d.app.apply(&ctx, Action::Tool(line));
+    assert!(d.app.tool.same_kind(&Tool::line(0.0)));
+
+    d.app.apply(&ctx, Action::View(1));
+    assert_eq!(
+        (d.app.orbit.yaw, d.app.orbit.pitch),
+        (camera::VIEWS[1].1, camera::VIEWS[1].2)
+    );
+
+    d.app.apply(&ctx, Action::SetLang(wangungis_i18n::Lang::En));
+    assert_eq!(wangungis_i18n::current(), wangungis_i18n::Lang::En);
+
+    d.app.apply(&ctx, Action::ProjectCrs);
+    assert!(d.app.crs_dialog.is_some());
+    // A window that asks something holds the rest back, but not Language or Quit.
+    d.app.apply(&ctx, Action::Undo);
+    assert_eq!(d.counts(), (1, 12));
+    d.app.apply(&ctx, Action::SetLang(wangungis_i18n::Lang::Id));
+    assert_eq!(wangungis_i18n::current(), wangungis_i18n::Lang::Id);
+}
+
+#[test]
+fn new_and_the_cmd_n_key_ask_before_losing_work() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::New);
+    assert_eq!(d.app.leaving, None, "a clean project starts over at once");
+    draw_a_box(&mut d);
+    // Without a native menu the key reaches egui, and goes to the same action.
+    d.key_with(egui::Key::N, COMMAND);
+    assert_eq!(d.app.leaving, Some(Leaving::New));
+    assert_eq!(d.counts(), (1, 12));
+    d.app.leaving = None;
+    d.app.apply(&ctx, Action::New);
+    assert_eq!(d.app.leaving, Some(Leaving::New));
+}
+
+/// The OS menu takes Cmd+Z from a text box: Undo must reach the box, not the model.
+#[test]
+fn a_menu_undo_goes_to_the_focused_text_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    draw_a_box(&mut d);
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    assert!(ctx.text_edit_focused());
+    d.frame(vec![egui::Event::Text("abc".into())]);
+    assert_eq!(d.app.tag_name, "abc");
+    // Let the box's own history settle on "abc".
+    for _ in 0..40 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.menu_state(&ctx).undo && d.app.menu_state(&ctx).redo);
+    assert!(!d.app.menu_state(&ctx).delete);
+    d.app.apply(&ctx, Action::Undo);
+    assert_eq!(d.app.forward.len(), 1);
+    d.frame(vec![]);
+    assert_eq!(d.app.tag_name, "", "the text box undid");
+    assert_eq!(d.counts(), (1, 12), "the model did not");
+    assert!(d.app.scene.can_undo());
+    d.app.apply(&ctx, Action::Redo);
+    d.frame(vec![]);
+    assert_eq!(d.app.tag_name, "abc");
+    assert_eq!(d.counts(), (1, 12));
+    // Cut, Copy and Select All work on the box; Paste asks egui to read the clipboard.
+    d.app.apply(&ctx, Action::SelectAll);
+    d.app.apply(&ctx, Action::Cut);
+    d.frame(vec![]);
+    assert_eq!(d.app.tag_name, "");
+    // Without a focused box they do nothing to the project.
+    ctx.memory_mut(|m| m.surrender_focus(tag_name_id()));
+    d.frame(vec![]);
+    d.app.apply(&ctx, Action::Cut);
+    d.app.apply(&ctx, Action::SelectAll);
+    assert!(d.app.forward.is_empty());
+    assert_eq!(d.counts(), (1, 12));
+}
+
+/// Quit asks like closing the window does, and is the one action a question allows.
+#[test]
+fn quit_asks_before_losing_work() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::Quit);
+    assert!(d.app.closing, "a clean project closes at once");
+    d.app.closing = false;
+
+    draw_a_box(&mut d);
+    d.app.apply(&ctx, Action::Quit);
+    assert!(!d.app.closing);
+    assert_eq!(d.app.leaving, Some(Leaving::Close));
+    // Quit while that question is open asks again, and does not run anything else.
+    d.app.apply(&ctx, Action::Undo);
+    assert_eq!(d.counts(), (1, 12));
+    d.app.apply(&ctx, Action::Quit);
+    assert_eq!(d.app.leaving, Some(Leaving::Close));
+    assert!(!d.app.menu_state(&ctx).save && !d.app.menu_state(&ctx).undo);
+
+    // A clean project with a modal window open still quits.
+    let mut d2 = Driver::start().unwrap();
+    d2.app.apply(&ctx, Action::ProjectCrs);
+    assert!(d2.app.modal());
+    d2.app.apply(&d2.ctx.clone(), Action::Quit);
+    assert!(d2.app.closing);
+}
+
+#[test]
+fn delete_about_and_the_toolbar_undo_with_a_text_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    draw_a_box(&mut d);
+    assert!(!d.app.menu_state(&ctx).delete, "nothing picked yet");
+    d.key(egui::Key::Space);
+    d.click([4.5, 4.0, 3.0]);
+    assert!(d.app.menu_state(&ctx).delete);
+    d.app.apply(&ctx, Action::Delete);
+    d.frame(vec![]);
+    assert_eq!(d.counts(), (0, 0));
+
+    d.app.apply(&ctx, Action::About);
+    // A window sizes itself on its first frame, and shows on the next.
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.about_open);
+    assert!(d.text.contains(env!("CARGO_PKG_VERSION")), "{}", d.text);
+    assert!(d.text.contains("AGPL-3.0-only"));
+
+    // The toolbar's Undo button: a text box has the keyboard, the click takes it
+    // away, and the project is what gets undone.
+    draw_a_box(&mut d);
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    assert!(ctx.text_edit_focused());
+    let mut buttons: Vec<egui::Rect> = ctx.viewport(|v| {
+        v.prev_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, w)| w.iter())
+            .filter(|w| w.sense.senses_click() && w.rect.size() == egui::vec2(30.0, 30.0))
+            .map(|w| w.rect)
+            .collect()
+    });
+    buttons.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+    // After the 17 tools comes Undo.
+    d.click_at(buttons[TOOLS.len()].center());
+    assert_eq!(d.counts(), (0, 4), "the push/pull is undone");
+}
+
+#[test]
+fn copy_and_paste_reach_the_focused_text_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    d.frame(vec![egui::Event::Text("abc".into())]);
+    d.app.apply(&ctx, Action::SelectAll);
+    d.app.apply(&ctx, Action::Copy);
+    d.frame(vec![]);
+    assert_eq!(d.copied, ["abc"], "the box's text went to the clipboard");
+    assert_eq!(d.app.tag_name, "abc");
+    d.app.apply(&ctx, Action::Paste);
+    d.frame(vec![]);
+    assert!(
+        d.commands.iter().any(|c| c.contains("RequestPaste")),
+        "{:?}",
+        d.commands
+    );
 }

@@ -101,12 +101,20 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 41. **Impor DEM.** Siapkan satu DEM GeoTIFF satu band (dari QGIS, atau unduhan DEMNAS/SRTM yang sudah diproyeksikan) beserta footprint bangunan di daerah yang sama. Di proyek baru, **Berkas > Impor DEM (GeoTIFF)**, pilih `.tif`. Jendela harus menulis nama berkas, ukuran piksel, CRS berkas, **Langkah grid** yang sudah terisi, perkiraan jumlah segitiga (tidak lebih dari 500.000), dan jarak antartitik. Ketik langkah `0` atau `abc`: **OK** mati dengan alasan. Pada DEM besar, ketik langkah 1: bila perkiraannya melewati batas, **OK** mati. Tekan **OK**, terima CRS yang disarankan: permukaan medan muncul dan kamera memuatnya, status bar menulis jumlah segitiga. Klik permukaannya dengan Pilih: Info entitas menulis `class` = `Terrain`. Impor footprint yang sama (langkah 40 atau GeoJSON): bangunan mulai dari z = 0, jadi bangunan di lereng akan tenggelam atau melayang, itu memang belum ditangani; catat saja. Tekan **Cmd/Ctrl+Z**: seluruh medan hilang dalam satu langkah, redo mengembalikannya. Terakhir coba berkas `.tif` biasa (foto, bukan DEM): muncul pesan merah dengan nama berkas dan alasan, tanpa jendela.
 
+42. **Menu bar.** Di macOS menu muncul di bar paling atas layar (Windows: di bawah judul jendela; Linux: di dalam jendela): **WangunGIS** (macOS), **Berkas**, **Edit**, **Tampilan**, **Alat**, **Bantuan**. Buka tiap menu: **Alat** menulis hurufnya (mis. "Garis (L)"), **Tampilan** berisi Zoom extents dan enam sudut pandang, dan **Berkas** punya shortcut (Cmd/Ctrl+N, O, S, Shift+S). Gambar satu kotak: **Edit > Undo** menjadi aktif, **Hapus pilihan** aktif saat ada yang terpilih. Pilih Garis dari menu **Alat**: tool berganti dan tombol toolbar ikut tersorot. Tekan **Cmd/Ctrl+Z** dan **Cmd/Ctrl+Shift+Z**: sama dengan menu Edit, hanya satu langkah per tekanan. Pilih **Bahasa / Language** dan ganti ke English: semua judul menu berganti bahasa dan bahasa terpilih bertanda. Buka **Tentang WangunGIS**: nama, versi, dan lisensi tampil. Periksa juga **Keluar**: bila ada perubahan belum disimpan, aplikasi bertanya dulu.
+
+43. **Cmd/Ctrl+Z di kotak teks.** Dengan model yang sudah punya gambar, ketik nama di kotak **Tag baru** di panel kanan (atau di kotak pencarian jendela CRS), lalu tekan **Cmd/Ctrl+Z**: teks di kotak itu yang dibatalkan, bukan gambar. Coba **Cmd/Ctrl+C** dan **Cmd/Ctrl+V** untuk menyalin dan menempel teks, dan **Cmd/Ctrl+A** untuk memilih semua teks. Klik viewport lalu tekan **Cmd/Ctrl+Z**: sekarang gambar yang dibatalkan.
+
+44. **Judul jendela.** Judul jendela menulis "Proyek baru — WangunGIS". Gambar sesuatu: muncul titik ("Proyek baru • — WangunGIS"). Simpan sebagai `kota.hew`: judul menjadi "kota.hew — WangunGIS". Ubah lagi: titik muncul kembali.
+
+45. **Menu dan jendela berkas.** Di macOS, **Berkas > Simpan sebagai**: di kolom nama file ketik teks, lalu coba **Cmd+A**, **Cmd+C**, **Cmd+V**, **Cmd+Z**. Tombol harus bekerja di kolom itu, dan sesudah jendela ditutup tidak ada aksi menu yang berjalan pada proyek (tidak ada gambar yang dibatalkan, tidak ada proyek baru).
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 
 ## Yang diketahui belum ada
 - Pratinjau Push/Pull berupa garis tepi, bukan solid.
-- Jendela berkas di Windows dan Linux belum diuji manusia. Di Linux butuh xdg-desktop-portal atau zenity.
+- Menu bar Windows belum dijalankan di mesin pengembang: area gambar bisa terpotong setinggi menu sampai jendela diubah ukurannya. Jendela berkas di Windows dan Linux belum diuji manusia. Di Linux butuh xdg-desktop-portal atau zenity.
 - Geser awan hanya translasi, belum putar.
 - CityJSON: hanya LOD1, tanpa sketsa. Atap, dinding, dan lantai ditentukan dari arah face, jadi atap miring tertulis dinding. Jendela Ekspor memakai CRS proyek; CRS tujuan lain baru lewat API.
 - DEM: hanya GeoTIFF satu band, tinggi dipakai apa adanya (tanpa koreksi datum vertikal), bangunan belum diletakkan di atas medan, dan berkas dibaca di thread UI sehingga berkas sangat besar membuat jendela macet sebentar.

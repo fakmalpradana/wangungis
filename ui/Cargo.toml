@@ -19,6 +19,14 @@ eframe.workspace = true
 wgpu.workspace = true
 rfd.workspace = true
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+muda.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winit.workspace = true
+raw-window-handle.workspace = true
+windows-sys.workspace = true
+
 [dev-dependencies]
 pollster.workspace = true
 las.workspace = true
