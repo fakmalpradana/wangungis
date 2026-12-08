@@ -4,15 +4,19 @@
 Menulis proyek ke format mesh yang dibaca aplikasi lain, dan membaca footprint bangunan dari GeoJSON dan Shapefile (modul `footprint`).
 
 ## API publik
-- `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `gltf`, `3mf`, `cityjson` (`FORMATS`; berkas CityJSON berakhiran `.city.json`).
+- `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `3mf`, `cityjson` (`FORMATS`; berkas CityJSON berakhiran `.city.json`).
 - `export_cityjson(&Project, Option<&Crs>)` dan `export_cityjson_report(..) -> (bytes, CityJsonReport { objects, skipped })`.
-- `ExportError { UnknownFormat, MultiTile, NothingToExport, Degenerate, BadCoordinate, NoProjectCrs, Crs(String), Mesh, Hew }`. `NothingToExport`: tidak ada solid sama sekali. `Degenerate`: ada solid, tetapi semuanya dilewati (terbuka, banyak shell, atau ditolak di grid 1 mm). `BadCoordinate`: ada koordinat yang tidak finite atau di luar ±1e9 m (dicek sebelum `translate` dan pembulatan, setelah reproyeksi; tidak ada pemotongan `i64`).
+- `sidecars(&Project, format) -> Vec<(&'static str, Vec<u8>)>`: berkas pendamping ekspor mesh, pasangan (akhiran, isi). `.prj` berisi WKT dari EPSG proyek (`Crs::epsg_wkt`); `.origin.json` berisi origin dan sumbu. Kosong bila proyek tanpa origin atau origin-nya tidak finite, untuk `cityjson` (sudah berreferensi sendiri), dan untuk format tak dikenal. EPSG yang tidak punya WKT di tabel: hanya `.prj` yang tidak ada.
+- `ExportError { UnknownFormat, Merge(String), NothingToExport, Degenerate, BadCoordinate, NoProjectCrs, Crs(String), Mesh, Hew }`. `NothingToExport`: tidak ada solid sama sekali. `Degenerate`: ada solid, tetapi semuanya dilewati (terbuka, banyak shell, atau ditolak di grid 1 mm). `BadCoordinate`: ada koordinat yang tidak finite atau di luar ±1e9 m (dicek sebelum `translate` dan pembulatan, setelah reproyeksi; tidak ada pemotongan `i64`).
 
 ## Perilaku
 - **Koordinat:** meter lokal proyek, Z ke atas. Origin proyek tidak ditambahkan, supaya perangkat yang memakai `f32` tetap presisi. OBJ mencatat EPSG dan origin di komentar.
 - **OBJ** ditulis di sini, karena Hew tidak punya. Satu objek per solid, segitiga, melewati semua tile.
-- **STL, GLB, 3MF** memakai `mesh-export` Hew, yang bekerja per `Document`. Proyek dengan lebih dari satu tile ditolak (`MultiTile`).
-- Hanya yang terlihat yang diekspor. Di OBJ, sketch tidak ikut. Di format Hew, perlakuannya mengikuti Hew (`solids_only = false`).
+- **STL, GLB, 3MF** memakai `mesh-export` Hew, yang bekerja per `Document`. Proyek satu tile di (0, 0) diberikan apa adanya. Selain itu semua tile digabung ke satu `Document` sementara lewat `insert_document`, tiap tile digeser sebesar `TileKey::center()`; gagal menggabung memberi `Merge`. STL Hew berskala milimeter (`unit` di `.origin.json` memuatnya).
+- Hanya yang terlihat yang diekspor di OBJ. Penulis Hew tidak menghormati sembunyi (node disembunyikan dan tag tersembunyi tetap ikut), baik untuk satu tile maupun gabungan: `insert_document` menyalin penanda sembunyi per node, tetapi `visible_object_ids` Hew hanya menyaring objek yang dibatalkan. Di OBJ, sketch tidak ikut. Di format Hew, perlakuannya mengikuti Hew (`solids_only = false`).
+- **GLB saja, bukan `.gltf`:** penulis Hew memperlakukan "gltf" sebagai alias yang menulis byte GLB biner, jadi berkas `.gltf` berisi biner di tempat JSON diharapkan. `gltf` dikeluarkan dari `FORMATS` dan memberi `UnknownFormat`.
+- **Presisi f32:** penulis STL, GLB, dan 3MF Hew menyimpan `f32`, jadi presisinya sekitar 0,25 mm pada jarak 4 km dari origin dan sekitar 4 mm pada 50 km. OBJ dan CityJSON memakai presisi penuh. Perbaikan nanti: jangkar ekspor (origin ekspor yang digeser dekat model). Tile kosong dilewati saat penggabungan.
+- **Berkas pendamping (`sidecars`):** mesh tetap dalam meter lokal proyek (presisi `f32`); pendamping yang membuatnya bisa ditempatkan ulang di alat GIS. `<nama>.prj` (nama tanpa ekstensi, karena WKT tidak bergantung pada format): WKT EPSG proyek. `<nama berkas lengkap>.origin.json` (mis. `kota.obj.origin.json`, `kota.stl.origin.json`, supaya format dengan nama dasar sama tidak saling menimpa):  `{"epsg", "origin":[x,y,z] (meter, presisi penuh), "unit":"m"|"mm", "up":"z"|"y", "world":"<rumus>"}`. OBJ dan 3MF: Z ke atas, dunia = origin + (x, y, z). STL: sama, dalam milimeter, dunia = origin + (x, y, z) / 1000. GLB: Y ke atas karena Hew memutar (x, y, z) menjadi (x, z, -y), jadi dunia = origin + (x, -z, y).
 
 ## Ekspor CityJSON (`cityjson`)
 CityJSON 2.0, LOD1. Satu `CityObject` per solid Hew yang terlihat, melewati semua tile. Sketsa dan gambar bebas tidak ikut.
@@ -76,6 +80,5 @@ Pengukuran terhadap PROJ (`tests/fixtures/crs`, 499 titik, kecuali 28992): galat
 
 ## Non-goals (menyusul)
 - Impor glTF/GLB, CityJSON, CityGML, 3D Tiles (v0.2 dan seterusnya). Ekspor CityGML, LOD2 ke atas, dan pemilih CRS tujuan di UI.
-- Ekspor format Hew lintas tile.
 - Pengodean dbf lewat `.cpg`.
 - Z (tinggi) dari berkas sebagai tinggi bangunan atau elevasi dasar. Dasar selalu z = 0.

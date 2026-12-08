@@ -4,7 +4,7 @@
 Satu-satunya tempat di aplikasi yang melakukan transformasi CRS (ADR-012). Modul lain tidak boleh memanggil `proj4rs`, `crs-definitions`, atau `proj4wkt` langsung. Mesinnya Rust murni: `proj4rs` untuk transformasi, `crs-definitions` untuk tabel EPSG, `proj4wkt` untuk WKT tanpa authority.
 
 ## API publik
-- `Crs`: `from_epsg(u32)`, `from_wkt(&str)`, `wgs84()`, `epsg()`, `name()`, `proj4()`, `is_geographic()`, `is_projected_metric()`.
+- `Crs`: `from_epsg(u32)`, `from_wkt(&str)`, `epsg_wkt(u32) -> Option<&'static str>` (teks WKT1 dari tabel, untuk `.prj`; `None` bila kode tak ada), `wgs84()`, `epsg()`, `name()`, `proj4()`, `is_geographic()`, `is_projected_metric()`.
   - `from_epsg` memakai tabel `crs-definitions`, yang menerima `u16`. Kode di atas 65535 menghasilkan `UnknownEpsg`.
   - `from_wkt` memindai kurung WKT dan hanya membaca authority EPSG milik node terluar (WKT1 `AUTHORITY["EPSG","n"]`, WKT2 `ID["EPSG",n]`). Authority di DATUM, SPHEROID, UNIT, PRIMEM, atau GEOGCS di dalam PROJCS diabaikan. Bila ada, hasilnya `from_epsg(n)`. Bila tidak ada (umum pada `.prj` ESRI), WKT diubah oleh `proj4wkt` dan `epsg()` bernilai `None`. Bila kode ada tetapi tidak ada di tabel, jalur `proj4wkt` dipakai juga.
   - `name()`: nama node terluar WKT (mis. "WGS 84 / UTM zone 49S"), atau `EPSG:n` bila tidak ada.

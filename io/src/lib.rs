@@ -1,7 +1,7 @@
 //! Footprint import ([`footprint`]) and writing a project to mesh formats other
 //! tools read. Hew's writers cover one
 //! kernel `Document`; OBJ is ours, as Hew has none and it is the one format here
-//! that crosses tiles. Everything is in project-local meters: the project's
+//! that crosses tiles without merging. Everything is in project-local meters: the project's
 //! origin is not added, so that f32 consumers keep their precision.
 
 pub mod cityjson;
@@ -16,7 +16,7 @@ pub use footprint::{
 
 use std::fmt::Write;
 
-use kernel::{Document, MaterialPalette, NodeId, Transform};
+use kernel::{Document, InsertOptions, MaterialPalette, NodeId, Transform, Vec3};
 use tessellate::{RenderMesh, TessellateError, tessellate};
 use wangungis_scene::project::{Project, node_visible};
 
@@ -27,8 +27,6 @@ const SEGMENTS_PER_TURN: u32 = 48;
 pub enum ExportError {
     /// The file name's extension is none of [`FORMATS`].
     UnknownFormat,
-    /// Hew's writers take one kernel tile; this project has more. OBJ can.
-    MultiTile,
     NothingToExport,
     /// CityJSON: every solid was open, had several shells, or collapsed on the 1 mm grid.
     Degenerate,
@@ -38,13 +36,15 @@ pub enum ExportError {
     BadCoordinate,
     /// CRS handling failed, or the target is not a projected metric EPSG CRS.
     Crs(String),
+    /// Merging the tiles for a Hew writer failed.
+    Merge(String),
     Mesh(TessellateError),
     Hew(mesh_export::ExportError),
 }
 
 /// Extensions [`export`] takes.
 /// `cityjson` is written to `.city.json`.
-pub const FORMATS: [&str; 6] = ["obj", "stl", "glb", "gltf", "3mf", "cityjson"];
+pub const FORMATS: [&str; 5] = ["obj", "stl", "glb", "3mf", "cityjson"];
 
 /// `project` as `format`, one of [`FORMATS`] (any case).
 pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
@@ -52,7 +52,7 @@ pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
     match format.as_str() {
         "obj" => obj(project),
         "cityjson" => export_cityjson(project, None),
-        "stl" | "glb" | "gltf" | "3mf" => {
+        "stl" | "glb" | "3mf" => {
             if project
                 .tiles
                 .values()
@@ -60,11 +60,73 @@ pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
             {
                 return Err(ExportError::NothingToExport);
             }
-            let doc = project.single().ok_or(ExportError::MultiTile)?;
+            // Hew's writers take one Document: several tiles are merged into a scratch one,
+            // each moved to its place. Hidden state (nodes, tags) is not honored by Hew's
+            // writers for one tile either, so the two paths agree.
+            let merged;
+            let doc = match project.single() {
+                Some(d) => d,
+                None => {
+                    merged = merge_tiles(project)?;
+                    &merged
+                }
+            };
             mesh_export::export(doc, &format, SEGMENTS_PER_TURN, false).map_err(ExportError::Hew)
         }
         _ => Err(ExportError::UnknownFormat),
     }
+}
+
+/// All tiles in one scratch `Document`, each at its tile center.
+fn merge_tiles(project: &Project) -> Result<Document, ExportError> {
+    // ponytail: Hew's STL/GLB/3MF writers store f32, so precision is about 0.25 mm at 4 km
+    // from the origin and 4 mm at 50 km; ceiling = OBJ and CityJSON keep f64. A later fix
+    // would add an export anchor.
+    let mut merged = Document::new();
+    for (key, doc) in project
+        .occupied()
+        .filter(|(_, d)| !d.top_level_nodes().is_empty())
+    {
+        let [x, y, z] = key.center();
+        let options = InsertOptions {
+            pose: Transform::translation(Vec3::new(x, y, z)),
+            provenance: None,
+        };
+        merged
+            .insert_document(&doc.session_closed(), &options)
+            .map_err(|e| ExportError::Merge(e.to_string()))?;
+    }
+    Ok(merged)
+}
+
+/// Files written next to an export, as `(suffix, bytes)`, so a GIS tool can place the
+/// local-meter mesh: `.prj` (the project CRS as WKT; named after the stem, it does not depend
+/// on the format) and `.origin.json` (origin and axes; appended to the full file name, since
+/// axes and units differ per format). Empty without a finite project origin, for `cityjson` (it carries its own CRS) and unknown formats.
+pub fn sidecars(project: &Project, format: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let format = format.to_ascii_lowercase();
+    let Some(o) = project
+        .origin
+        .filter(|o| format != "cityjson" && o.origin.iter().all(|v| v.is_finite()))
+    else {
+        return Vec::new();
+    };
+    // Hew's GLB writer turns Z-up into Y-up: (x, y, z) -> (x, z, -y).
+    // Hew's STL is in millimeters; every other format is meters.
+    let (unit, up, world) = match format.as_str() {
+        "obj" | "3mf" => ("m", "z", "origin + (x, y, z)"),
+        "stl" => ("mm", "z", "origin + (x, y, z) / 1000"),
+        "glb" => ("m", "y", "origin + (x, -z, y)"),
+        _ => return Vec::new(),
+    };
+    let json = serde_json::json!({
+        "epsg": o.epsg, "origin": o.origin, "unit": unit, "up": up, "world": world,
+    });
+    let mut out = vec![(".origin.json", json.to_string().into_bytes())];
+    if let Some(wkt) = wangungis_geo::Crs::epsg_wkt(o.epsg) {
+        out.insert(0, (".prj", wkt.as_bytes().to_vec()));
+    }
+    out
 }
 
 /// One tile's visible geometry: each mesh with its pose, if any.
