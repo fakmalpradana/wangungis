@@ -1,7 +1,7 @@
 # SPEC — `io` (wangungis-io)
 
 ## Tujuan
-Menulis proyek ke format mesh yang dibaca aplikasi lain, dan membaca footprint bangunan dari GeoJSON dan Shapefile (modul `footprint`).
+Menulis proyek ke format mesh yang dibaca aplikasi lain, dan membaca footprint bangunan dari GeoJSON, Shapefile, dan DXF (modul `footprint`).
 
 ## API publik
 - `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `3mf`, `cityjson` (`FORMATS`; berkas CityJSON berakhiran `.city.json`).
@@ -41,13 +41,13 @@ Solid yang ditulis: tertutup (`Watertight`) dan satu shell. Selain itu dilewati 
 Dua tahap. Tahap baca memberi footprint apa adanya dalam CRS berkas. Tahap tempatkan memindahkannya ke meter lokal proyek dan membersihkannya. Tidak ada CRS yang ditebak: bila berkas tidak menyebutkannya, pemanggil yang memilih.
 
 API (semua diekspor dari `wangungis_io`):
-- `read_geojson(&[u8]) -> Result<Source, FootprintError>` dan `read_shapefile(&Path) -> Result<Source, FootprintError>`.
-- `Source { crs: Option<Crs>, crs_error: Option<String>, footprints, skipped: Vec<(usize, SkipReason)>, field_names }`.
-- `Footprint { outer, holes, fields: Vec<(String, Field)>, feature }`. `feature` adalah indeks feature (GeoJSON) atau record (Shapefile). Satu feature multi-bagian menghasilkan beberapa footprint dengan indeks dan atribut yang sama.
+- `read_geojson(&[u8])`, `read_dxf(&[u8])`, dan `read_shapefile(&Path)`, semuanya `-> Result<Source, FootprintError>`.
+- `Source { crs: Option<Crs>, crs_error: Option<String>, footprints, skipped: Vec<(usize, SkipReason)>, field_names, unit_m: Option<f64> }`. `unit_m` adalah meter per satuan gambar, hanya diisi DXF; `Source::scale(faktor)` mengalikan semua koordinat (dipanggil pemanggil sebelum `to_local`, bukan oleh pembaca).
+- `Footprint { outer, holes, fields: Vec<(String, Field)>, feature }`. `feature` adalah indeks feature (GeoJSON), record (Shapefile), atau entitas (DXF). Satu feature multi-bagian menghasilkan beberapa footprint dengan indeks dan atribut yang sama.
 - `Field { Text, Number, Bool }`. Atribut null atau tidak ada tidak disimpan.
 - `to_local(&Source, &Crs, &ProjectOrigin) -> (Vec<Footprint>, Vec<(usize, SkipReason)>)`. Hasil kedua hanya yang gagal di tahap ini; yang gagal di tahap baca ada di `Source::skipped`.
 - `HeightRule { Attr { name, default }, Fixed(h) }` dan `Footprint::height(&rule) -> (tinggi, dipakai_default)`. `Attr` mencari nama persis dulu, lalu tanpa membedakan huruf. Angka terhingga di atas 0, atau teks yang terbaca sebagai angka (`.` atau `,` sebagai desimal), jadi tinggi. Selain itu `default`.
-- `FootprintError { Unreadable, Parse }`: berkas tidak terbaca, atau bukan GeoJSON/Shapefile yang sah. Pesan dalam teks Inggris biasa; UI membungkusnya dengan kalimat dari katalog i18n (`footprint.read_unreadable`, `footprint.read_parse`).
+- `FootprintError { Unreadable, Parse }`: berkas tidak terbaca, atau bukan GeoJSON/Shapefile/DXF yang sah. Pesan dalam teks Inggris biasa; UI membungkusnya dengan kalimat dari katalog i18n (`footprint.read_unreadable`, `footprint.read_parse`).
 - `SkipReason { NotPolygon, Empty, Degenerate, OutOfProject, Transform }`.
 
 GeoJSON:
@@ -55,6 +55,17 @@ GeoJSON:
 - `properties` menjadi atribut. Objek atau larik bersarang menjadi `Text` berisi JSON-nya. Urutan `field_names` alfabetis (pustaka `geojson` memakai peta terurut).
 - CRS: tanpa member `crs`, WGS 84 bujur/lintang (RFC 7946). Member `crs` gaya 2008 yang masih ditulis QGIS/GDAL dihormati bila bertipe `name`: `urn:ogc:def:crs:OGC:1.3:CRS84`, `EPSG:n`, `urn:ogc:def:crs:EPSG::n` (juga dengan versi). EPSG:4326 tetap bujur/lintang (kebiasaan GDAL, bukan urutan sumbu resmi EPSG). Pengenalan nama ketat (tanpa membedakan huruf besar-kecil): CRS84 hanya `crs84`, `urn:ogc:def:crs:ogc:1.3:crs84`, `urn:ogc:def:crs:ogc::crs84`; `epsg:` diikuti angka saja; URN EPSG tepat satu slot versi yang boleh kosong (`urn:ogc:def:crs:epsg:<versi?>:<angka>`). `crs` null, bertipe `link`, nama yang tidak cocok, atau kode yang tidak ada di tabel memberi `crs: None` dan `crs_error`; footprint tetap dibaca.
 - Poligon tanpa ring (juga MultiPolygon yang semua bagiannya kosong, atau GeometryCollection yang hanya berisi poligon kosong) adalah `Empty`, bukan `NotPolygon`.
+
+DXF (`read_dxf`, ASCII atau biner, lewat crate `dxf`):
+- Hanya entitas model space. Entitas paper space diabaikan: bukan footprint dan tidak masuk `skipped`. Isi blok tidak dibaca.
+- Satu footprint per `LWPOLYLINE` tertutup, `POLYLINE` 2D tertutup, dan `CIRCLE`; hanya ring luar, tanpa lubang. Polyline tertutup yang bertumpuk atau bersarang tetap footprint terpisah, jadi lubang harus digambar sebagai bangunan terpisah atau dibuat di aplikasi. Tertutup berarti flag closed, atau simpul terakhir jatuh pada simpul pertama (lebih dekat dari `MIN_VERTEX_SPACING_M`); duplikat penutup dibuang.
+- Dua simpul dengan bulge sudah cukup (donat AutoCAD = dua setengah lingkaran); kurang dari 3 titik setelah dipecah `Degenerate`. Simpul penutup dibuang berulang selama sama dengan simpul pertama dalam `DXF_AXIS_TOL` (ambang meter tidak dipakai di sini karena satuan gambar belum diskalakan; `to_local` menggabungkan simpul sedekat 1 mm sesudahnya). Bulge pada simpul k melengkung sisi k ke k+1 (simpul terakhir: sisi penutup). Sapuan = 4·atan(bulge), positif berlawanan arah jarum jam. Busur dipecah menjadi ceil(48·|sapuan|/2π) ruas (kerapatan yang sama dengan ekspor, `SEGMENTS_PER_TURN`), minimal 1. `CIRCLE` menjadi 48 titik.
+- `NotPolygon`: semua entitas lain (LINE, ARC, SPLINE, ELLIPSE, TEXT, HATCH, `INSERT`, ...), polyline terbuka, polyline 3D, mesh, dan polyline curve-fit atau spline-fit. Kurang dari 3 simpul (setelah duplikat penutup dibuang) `Degenerate`, tanpa simpul `Empty`, koordinat atau bulge tidak terhingga `Degenerate`.
+- Koordinat adalah OCS. Ekstrusi (0,0,1) dipakai apa adanya. Ekstrusi (0,0,-1) (sering pada gambar CAD yang dicerminkan) menurut Arbitrary Axis Algorithm memberi sumbu X dunia = -X OCS dan Y sama, jadi x dinegasikan. Ekstrusi lain (bidang miring) `NotPolygon`, karena proyeksinya bukan footprint. Batas x dan y ekstrusi: `DXF_AXIS_TOL`. Elevasi dan Z diabaikan.
+- Atribut: `layer` (`Text`) untuk setiap footprint; `field_names` = `["layer"]` bila ada footprint. `feature` = indeks entitas pada daftar entitas berkas.
+- CRS: DXF tidak membawa CRS, jadi `crs` dan `crs_error` `None` dan pemanggil memilih EPSG. Batas (plafon ponytail): skala satuan menghasilkan meter, jadi DXF hanya bermakna dengan CRS terproyeksi dalam meter. CRS berderajat atau berkaki (mis. State Plane kaki) ditolak oleh pemanggil; dukungan CRS berkaki menyusul.
+- Satuan: `$INSUNITS` 1 inci, 2 kaki, 4 mm, 5 cm, 6 m menjadi `unit_m` 0,0254; 0,3048; 0,001; 0,01; 1. Tanpa satuan (0) atau satuan lain `None`; UI lalu menganggap meter dan memberi tahu pengguna. Berkas tanpa entitas bukan galat (hasilnya kosong); teks yang bukan DXF `Parse`.
+- Pengodean teks: bawaan crate (Windows-1252 untuk berkas lama).
 
 Shapefile:
 - `.shp` dengan `.dbf` dan `.prj` di sebelahnya, ekstensi huruf besar atau kecil. `.dbf` wajib hanya untuk atribut: tanpa `.dbf` tidak ada atribut. `.dbf` yang rusak adalah galat. `.prj` dibaca lewat `Crs::from_wkt`; tanpa `.prj`, `crs` dan `crs_error` sama-sama `None`; `.prj` yang gagal dibangun memberi `crs_error`.
@@ -74,6 +85,7 @@ Penempatan (`to_local`):
 ## Toleransi
 Dipusatkan di `footprint.rs`, `pub const`:
 - `MIN_VERTEX_SPACING_M` = 1e-3 m. Hew menggabungkan titik dalam 1e-9 m. 1 mm jauh di bawah ketelitian ukur tepi bangunan, dan mencegah Hew menerima dua titik yang hanya kadang digabung.
+- `DXF_AXIS_TOL` = 1e-9. Komponen x dan y ekstrusi DXF sekecil ini dianggap nol, dan |z| sebesar 1 dianggap ±1; CAD menulis (0,0,±1) persis, 1e-9 hanya menyerap pembulatan teks.
 - `MIN_RING_AREA_M2` = 0,01 m² (10 cm x 10 cm). Lebih kecil dari ini bukan bangunan atau halaman dalam; biasanya sisa pembersihan persilangan.
 
 Pengukuran terhadap PROJ (`tests/fixtures/crs`, 499 titik, kecuali 28992): galat terbesar 0,071 mm setelah origin dikurangkan.

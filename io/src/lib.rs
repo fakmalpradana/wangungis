@@ -10,8 +10,8 @@ pub mod footprint;
 pub use cityjson::{CityJsonReport, export_cityjson, export_cityjson_report};
 
 pub use footprint::{
-    Field, Footprint, FootprintError, HeightRule, MIN_RING_AREA_M2, MIN_VERTEX_SPACING_M,
-    SkipReason, Source, read_geojson, read_shapefile, to_local,
+    DXF_AXIS_TOL, Field, Footprint, FootprintError, HeightRule, MIN_RING_AREA_M2,
+    MIN_VERTEX_SPACING_M, SkipReason, Source, read_dxf, read_geojson, read_shapefile, to_local,
 };
 
 use std::fmt::Write;
@@ -21,7 +21,7 @@ use tessellate::{RenderMesh, TessellateError, tessellate};
 use wangungis_scene::project::{Project, node_visible};
 
 /// Facets per full turn for a true curve, in the formats that re-facet.
-const SEGMENTS_PER_TURN: u32 = 48;
+pub(crate) const SEGMENTS_PER_TURN: u32 = 48;
 
 #[derive(Debug)]
 pub enum ExportError {

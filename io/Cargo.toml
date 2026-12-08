@@ -13,6 +13,7 @@ wangungis-geo.workspace = true
 geojson.workspace = true
 shapefile.workspace = true
 i_overlay.workspace = true
+dxf.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

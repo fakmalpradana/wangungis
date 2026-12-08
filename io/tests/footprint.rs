@@ -392,6 +392,7 @@ fn nothing_not_finite_reaches_the_output() {
         ],
         skipped: vec![],
         field_names: vec![],
+        unit_m: None,
     };
     let wgs = Crs::wgs84();
     for from in [src.crs.clone().unwrap(), wgs] {
@@ -971,6 +972,7 @@ fn near_edge_spike_and_thin_strip_stay_simple() {
             }],
             skipped: vec![],
             field_names: vec![],
+            unit_m: None,
         };
         local(&src).0
     };
@@ -1029,6 +1031,7 @@ proptest! {
             footprints: vec![Footprint { outer, holes, fields: vec![], feature: 0 }],
             skipped: vec![],
             field_names: vec![],
+            unit_m: None,
         };
         let (kept, skipped) = local(&src);
         prop_assert!(kept.is_empty() == !skipped.is_empty());
@@ -1057,6 +1060,7 @@ proptest! {
             footprints: vec![Footprint { outer, holes: vec![], fields: vec![], feature: 0 }],
             skipped: vec![],
             field_names: vec![],
+            unit_m: None,
         };
         let (kept, _) = local(&src);
         for f in &kept {

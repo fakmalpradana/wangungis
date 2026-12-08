@@ -31,7 +31,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Slice box (clip to an area) to isolate one building
 
 **Building footprints**
-- Import GeoJSON and Shapefile polygons as LOD1 blocks (File > Import building footprints), with height from an attribute or a fixed value, reprojected to the project CRS, in one undo step
+- Import GeoJSON, Shapefile and DXF polygons as LOD1 blocks (File > Import building footprints), with height from an attribute or a fixed value, reprojected to the project CRS, in one undo step
 - Entity Info panel lists the attributes of the selected building
 
 **Files**
@@ -82,7 +82,7 @@ cargo build --release -p wangungis --locked
 
 - Push/Pull preview is an outline, not a solid.
 - File dialogs on Windows and Linux have not been tested by a human yet.
-- Footprints: GeoJSON and Shapefile polygons only (no points or lines). Blocks always start at z = 0: heights in the file are not read as elevation. A polygon whose rings touch itself, or that is too small, is skipped and counted in the status bar. The project CRS cannot be set after work exists, so a project with drawings but no CRS refuses the import; import into an empty project. Entity Info is read-only.
+- Footprints: GeoJSON, Shapefile and DXF polygons only (no points or lines). In DXF only closed polylines and circles in model space count; blocks (`INSERT`), hatches and open lines are skipped, a polygon with a hole must be drawn as separate shapes, and the file carries no CRS, so you choose the EPSG. Blocks always start at z = 0: heights in the file are not read as elevation. A polygon whose rings touch itself, or that is too small, is skipped and counted in the status bar. The project CRS cannot be set after work exists, so a project with drawings but no CRS refuses the import; import into an empty project. Entity Info is read-only.
 - Point clouds: `.las` only (no `.laz`), X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), no per-class filtering, and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
 - 14 of the 16 UI languages are unreviewed machine drafts. Arabic is not laid out right-to-left.
 - While a component is open for editing, its other copies are hidden.
