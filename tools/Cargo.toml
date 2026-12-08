@@ -16,3 +16,4 @@ proptest.workspace = true
 las.workspace = true
 wangungis-render.workspace = true
 wangungis-io.workspace = true
+wangungis-geo.workspace = true

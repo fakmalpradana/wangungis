@@ -30,7 +30,7 @@ Rincian di `docs/research/crs-proj4rs.md`. Fixture referensi: `tests/fixtures/cr
 ## Alternatif ditolak
 - **PROJ lewat crate `proj`**: paling lengkap (grid datum, database EPSG terbaru). Ditolak karena build C di Windows CI dan packaging tiga OS. Bisa ditinjau ulang bila presisi cm pada datum non-WGS84 wajib; `proj4rs` sudah mendukung grid `+nadgrids` (NTv2/GeoTIFF) sebagai jalan tengah.
 - **Tabel EPSG buatan sendiri dari `proj.db`**: lebih kecil, tetapi harus dipelihara. `crs-definitions` sudah cukup dan berlisensi CC0.
-- **`geotiff` 0.1.0**: masih awal dan API-nya akan berubah. GeoTIFF dibaca dengan `tiff` (sudah ada di pohon lewat `las`) dan parser GeoKey kecil sendiri.
+- **`geotiff` 0.1.0**: masih awal dan API-nya akan berubah. GeoTIFF dibaca dengan `tiff` (ada di `Cargo.lock` lewat `image`, tetapi belum dikompilasi sebelum modul `dem`; kini dipakai crate `io` dengan `default-features = false` dan hanya fitur `deflate` dan `lzw`, tanpa kode C) dan parser GeoKey kecil sendiri.
 
 ## Dependensi impor (diputuskan di ADR ini, dipasang di milestone masing-masing)
 | Crate | Versi | Lisensi | Dipakai di |

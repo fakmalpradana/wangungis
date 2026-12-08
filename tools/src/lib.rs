@@ -19,7 +19,8 @@ use inference::{
     SnapSource, rank_distance_bucket,
 };
 use kernel::{
-    Document, KernelOp, Material, NodeId, ObjectId, Plane, Point3, Rgba8, SketchId, SketchIslandId,
+    AttrValue, Document, ImportAttrTarget, ImportNode, ImportScene, KernelOp, Material, MeshExtra,
+    MeshRecipe, NO_MATERIAL, NodeId, ObjectId, Plane, Point3, Rgba8, SketchId, SketchIslandId,
     SketchRegionId, Transform, Vec3,
 };
 use wangungis_i18n::{t, tf};
@@ -295,12 +296,89 @@ fn extrude_prism(
     Ok((doc.undo_depth() - before) as u32)
 }
 
+/// Hew's import recipe for one terrain patch, or why it is refused. Nothing in
+/// the document is touched.
+fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
+    if patch.triangles.is_empty() {
+        return Err(EditError::Kernel("terrain patch has no triangle".into()));
+    }
+    let c = patch.tile.center();
+    for p in &patch.positions {
+        if p.iter().any(|v| !v.is_finite()) {
+            return Err(EditError::Kernel("terrain point is not finite".into()));
+        }
+        check_local([p[0] + c[0], p[1] + c[1], p[2]]).map_err(|_| EditError::OutOfProject)?;
+        let reach_m = p[0].hypot(p[1]);
+        if reach_m > KERNEL_FRAME_BOUND_M {
+            return Err(EditError::OutOfTile {
+                tile: patch.tile,
+                reach_m,
+            });
+        }
+    }
+    if patch
+        .triangles
+        .iter()
+        .flatten()
+        .any(|&k| k as usize >= patch.positions.len())
+    {
+        return Err(EditError::Kernel(
+            "terrain triangle index out of range".into(),
+        ));
+    }
+    let faces: Vec<Vec<usize>> = patch
+        .triangles
+        .iter()
+        .map(|t| t.iter().map(|&k| k as usize).collect())
+        .collect();
+    let n = faces.len();
+    let recipe = MeshRecipe {
+        name: "Terrain".into(),
+        positions: patch
+            .positions
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect(),
+        faces,
+        face_materials: vec![NO_MATERIAL; n],
+        face_uv_frames: vec![None; n],
+        face_holes: vec![Vec::new(); n],
+        base_material: NO_MATERIAL,
+        tags: Vec::new(),
+        extra: MeshExtra {
+            key: Some(0),
+            ..MeshExtra::default()
+        },
+    };
+    let mut scene = ImportScene {
+        materials: Vec::new(),
+        defs: Vec::new(),
+        roots: vec![ImportNode::Mesh(recipe)],
+        guides: Vec::new(),
+        tags: Vec::new(),
+        camera: None,
+        scenes: Vec::new(),
+        section: None,
+        view_style: None,
+        extra: Default::default(),
+    };
+    let class = [("class".to_string(), AttrValue::Text("Terrain".into()))];
+    scene.extra.attrs.push((
+        ImportAttrTarget::Node(0),
+        [(wangungis_scene::NS.to_string(), class.into_iter().collect())]
+            .into_iter()
+            .collect(),
+    ));
+    Ok(scene)
+}
+
 /// One entry of the project's undo history.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     /// An edit: its tile, and how many Hew steps it took.
     Edit(TileKey, u32),
-    /// One edit that reached several tiles ([`Scene::add_footprints`]): each
+    /// One edit that reached several tiles ([`Scene::add_footprints`],
+    /// [`Scene::add_terrain`]): each
     /// tile with the Hew steps it took, in the order they were made.
     Batch(Vec<(TileKey, u32)>),
     /// A point cloud moved. It lives outside every document.
@@ -361,6 +439,26 @@ pub struct Prism {
 pub struct FootprintReport {
     pub added: usize,
     /// Index into the input and why that prism was refused.
+    pub failed: Vec<(usize, EditError)>,
+}
+
+/// One tile's share of a terrain surface: what `wangungis_io::terrain` gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainPatch {
+    pub tile: TileKey,
+    /// Relative to `tile.center()`, z relative to the project origin's z.
+    pub positions: Vec<[f64; 3]>,
+    /// Indices into `positions`, counter-clockwise seen from +Z.
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// What [`Scene::add_terrain`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainReport {
+    /// Triangles that are now in the project.
+    pub triangles: usize,
+    /// Index into the input and why that patch was refused. Its triangles are
+    /// not in `triangles`.
     pub failed: Vec<(usize, EditError)>,
 }
 
@@ -2396,6 +2494,90 @@ impl Scene {
             self.touch(key);
         }
         self.undo.push(Step::Batch(steps.into_iter().collect()));
+        self.redo.clear();
+        Ok(report)
+    }
+
+    /// Adds each patch as ONE open surface object (class `Terrain`, namespace
+    /// `wangungis`) in its tile, through Hew's importer. The whole call is ONE
+    /// undo step across tiles. A patch that is refused (no triangle, an index
+    /// out of range, a value that is not finite, a point past
+    /// `PROJECT_BOUND_M` or more than `KERNEL_FRAME_BOUND_M` from the tile
+    /// center, or a mesh Hew refuses) is rolled back completely and listed in
+    /// `failed`; the others go on. Nothing added means no undo step. Refused
+    /// whole while a group or component is open.
+    pub fn add_terrain(&mut self, patches: &[TerrainPatch]) -> Result<TerrainReport, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        let mut report = TerrainReport {
+            triangles: 0,
+            failed: Vec::new(),
+        };
+        let mut steps: Vec<(TileKey, u32)> = Vec::new();
+        let mut created: BTreeSet<TileKey> = BTreeSet::new();
+        let mut rolled_back = false;
+        for (index, patch) in patches.iter().enumerate() {
+            let scene = match terrain_scene(patch) {
+                Ok(scene) => scene,
+                Err(e) => {
+                    report.failed.push((index, e));
+                    continue;
+                }
+            };
+            let existed = self.project.tiles.contains_key(&patch.tile);
+            let doc = match self.project.tile_mut(patch.tile) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    report.failed.push((index, e.into()));
+                    continue;
+                }
+            };
+            if !existed {
+                created.insert(patch.tile);
+            }
+            let before = doc.undo_depth();
+            let made = match doc.ingest(scene, Vec::new()) {
+                Ok((r, _)) if r.objects_created == 1 => Ok(()),
+                Ok((r, _)) => Err(EditError::Kernel(
+                    r.skipped
+                        .first()
+                        .map_or("terrain was not built".into(), |s| s.reason.clone()),
+                )),
+                Err(e) => Err(kernel_err(e)),
+            };
+            let n = doc.undo_depth() - before;
+            match made {
+                Ok(()) => {
+                    steps.push((patch.tile, n as u32));
+                    report.triangles += patch.triangles.len();
+                }
+                Err(e) => {
+                    rolled_back |= n > 0;
+                    for _ in 0..n {
+                        doc.undo().map_err(kernel_err)?;
+                    }
+                    report.failed.push((index, e));
+                }
+            }
+        }
+        for key in created {
+            if !steps.iter().any(|(k, _)| *k == key) {
+                self.project.tiles.remove(&key);
+            }
+        }
+        if rolled_back {
+            // See `add_footprints`: the rollback leaves entries on the tile's redo stack.
+            self.redo.clear();
+        }
+        if steps.is_empty() {
+            return Ok(report);
+        }
+        for &(key, _) in &steps {
+            self.sync_hidden_tags(key);
+            self.touch(key);
+        }
+        self.undo.push(Step::Batch(steps));
         self.redo.clear();
         Ok(report)
     }
