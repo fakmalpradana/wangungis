@@ -9,6 +9,7 @@ use wangungis_pointcloud::LasHeader;
 use wangungis_scene::ProjectOrigin;
 
 use super::QueuedCloud;
+use super::dem;
 use super::footprint::Job;
 
 /// How many matches the list shows.
@@ -86,6 +87,8 @@ pub enum Pending {
     Cloud(Box<(LasHeader, QueuedCloud)>),
     /// Building footprints, already read and set up.
     Footprints(Box<Job>),
+    /// A GeoTIFF DEM, already read.
+    Dem(Box<dem::Job>),
 }
 
 impl Pending {
@@ -98,6 +101,7 @@ impl Pending {
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             }
             Pending::Footprints(job) => job.name.clone(),
+            Pending::Dem(job) => job.name.clone(),
         }
     }
 }
