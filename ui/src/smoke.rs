@@ -3394,3 +3394,304 @@ fn a_las_waits_for_the_footprint_window() {
     assert_eq!(d.app.scene.clouds.clouds().len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ------------------------------------------------------------ DEM
+
+/// A single-band f32 GeoTIFF of `w` x `h` pixels of `pixel` metres (or degrees), its
+/// top-left corner at `corner`, with the given GeoKey (key, value) when there is one.
+fn write_dem(
+    path: &Path,
+    (w, h): (u32, u32),
+    pixel: f64,
+    corner: [f64; 2],
+    key: Option<(u16, u16)>,
+    z: impl Fn(u32, u32) -> f32,
+) {
+    use tiff::encoder::{TiffEncoder, colortype::Gray32Float};
+    use tiff::tags::Tag;
+    let data: Vec<f32> = (0..h)
+        .flat_map(|r| (0..w).map(move |c| (c, r)))
+        .map(|(c, r)| z(c, r))
+        .collect();
+    let mut file = std::fs::File::create(path).unwrap();
+    let mut enc = TiffEncoder::new(&mut file).unwrap();
+    let mut img = enc.new_image::<Gray32Float>(w, h).unwrap();
+    let dir = img.encoder();
+    dir.write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+        .unwrap();
+    dir.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, corner[0], corner[1], 0.0][..],
+    )
+    .unwrap();
+    if let Some((k, v)) = key {
+        // PixelIsArea, then the CRS key.
+        let keys = [1u16, 1, 0, 2, 1025, 0, 1, 1, k, 0, 1, v];
+        dir.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap();
+    }
+    img.write_data(&data).unwrap();
+}
+
+/// 40 x 30 pixels of 2 m in UTM 49S, rising 0.5 m per column: pixel centres run
+/// 430001..430079 east and 9137001..9137059 north.
+fn write_utm_dem(path: &Path, key: Option<(u16, u16)>) {
+    write_dem(
+        path,
+        (40, 30),
+        2.0,
+        [430_000.0, 9_137_060.0],
+        key,
+        |c, _| 0.5 * c as f32,
+    );
+}
+
+fn pick_dem(d: &mut Driver, path: &Path) {
+    d.app.dialog = Some(Dialog::ImportDem);
+    d.answer_dialog(Some(path));
+}
+
+/// A blank project, a GeoTIFF in UTM 49S: the window shows the file, the CRS window
+/// suggests its code and the middle of the DEM, the terrain lands where the file says,
+/// is selectable as Terrain, and one undo takes it away.
+#[test]
+fn dem_into_a_blank_project() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-blank");
+    let file = dir.join("medan.tif");
+    write_utm_dem(&file, Some((3072, 32749)));
+
+    pick_dem(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("medan.tif"), "{}", d.text);
+    assert!(d.text.contains("40 × 30 piksel"), "{}", d.text);
+    assert!(d.text.contains("EPSG:32749"), "{}", d.text);
+    // 39 x 29 cells, two triangles each, and a point every 2 m.
+    assert!(d.text.contains("Perkiraan 2262 segitiga"), "{}", d.text);
+    assert!(d.text.contains("sekitar 2 m"), "{}", d.text);
+    assert!(d.app.modal());
+    assert_eq!(solids(&d), 0);
+
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_none());
+    let asking = d.app.crs_dialog.as_ref().expect("the CRS window");
+    assert!(matches!(asking.pending, Some(crs::Pending::Dem(_))));
+    assert_eq!(asking.selected, Some(32749));
+    assert_eq!(asking.mode, crs::Mode::EastNorth);
+    assert_eq!(
+        (asking.a.as_str(), asking.b.as_str()),
+        ("430040", "9137030")
+    );
+    assert_eq!(solids(&d), 0);
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.origin, [430_040.0, 9_137_030.0, 0.0]);
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(said.contains("2262 segitiga, 0 bagian ditolak"), "{said}");
+    assert_eq!(d.counts().1, 2262);
+    d.frame(vec![]);
+    assert!(d.model_pixels() > 200);
+    let (lo, hi) = d.app.bounds().unwrap();
+    for (got, want) in [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]
+        .into_iter()
+        .zip([-39.0, -29.0, 0.0, 39.0, 29.0, 19.5])
+    {
+        assert!((got - want).abs() <= 1e-3, "{lo:?} {hi:?}");
+    }
+
+    // Select it by a vertex (column 20, row 15): Entity Info says Terrain.
+    d.letter(K::Space, " ");
+    d.click([1.0, -1.0, 10.0]);
+    assert_eq!(d.app.tool.picked_nodes().map(|p| p.1.len()), Some(1));
+    let rows = d.app.entity_rows().unwrap();
+    assert!(rows.iter().any(|r| r.0 == "class" && r.1 == "Terrain"));
+
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 0);
+    d.app.redo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project in UTM 48S takes a DEM in 49S without asking, thinned by the step typed.
+/// A file without a CRS waits for an EPSG, and a step that is not a number.
+#[test]
+fn dem_in_a_project_with_a_crs_and_its_checks() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-crs");
+    let utm49 = dir.join("a.TIF");
+    write_utm_dem(&utm49, Some((3072, 32749)));
+    let bare = dir.join("b.tif");
+    write_utm_dem(&bare, None);
+
+    d.app.open_crs_dialog();
+    d.app.crs_dialog.as_mut().unwrap().set_query("32748");
+    // The place of the DEM in 48S, to the metre.
+    let mut place = [[430_040.0, 9_137_030.0]];
+    wangungis_geo::Transformer::new(
+        &Crs::from_epsg(32749).unwrap(),
+        &Crs::from_epsg(32748).unwrap(),
+    )
+    .transform(&mut place)
+    .unwrap();
+    d.app.crs_dialog.as_mut().unwrap().a = place[0][0].round().to_string();
+    d.app.crs_dialog.as_mut().unwrap().b = place[0][1].round().to_string();
+    d.app.crs_ok();
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+
+    pick_dem(&mut d, &utm49);
+    d.app.dem_dialog.as_mut().unwrap().step_text = "x".into();
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_some(), "a bad step keeps the window");
+    d.app.dem_dialog.as_mut().unwrap().step_text = "2".into();
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_none() && d.app.crs_dialog.is_none());
+    assert_eq!(d.app.error, None);
+    // 20 x 15 cells.
+    assert_eq!(d.counts().1, 600);
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(said.contains("600 segitiga"), "{said}");
+    d.app.undo();
+    assert_eq!(solids(&d), 0);
+
+    // No CRS in the file: the project's is offered, and a code that is not chosen blocks.
+    pick_dem(&mut d, &bare);
+    assert_eq!(d.app.dem_dialog.as_ref().unwrap().selected, Some(32748));
+    d.app.dem_dialog.as_mut().unwrap().selected = None;
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("Berkas tidak menyebut CRS"), "{}", d.text);
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_some());
+    d.app.dem_dialog.as_mut().unwrap().set_query("32749");
+    d.app.dem_ok();
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts().1, 2262);
+
+    // A file that is no GeoTIFF: a red error with the name, no window.
+    let junk = dir.join("c.tif");
+    std::fs::write(&junk, b"not a tiff").unwrap();
+    pick_dem(&mut d, &junk);
+    assert!(d.app.dem_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(e.contains("c.tif") && e.contains("tidak diimpor"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Work but no CRS: refused with the reason. Cancel at either window imports nothing and
+/// the LAS that waited goes on.
+#[test]
+fn dem_is_refused_without_a_crs_and_cancel_imports_nothing() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-refuse");
+    let file = dir.join("medan.tif");
+    write_utm_dem(&file, Some((3072, 32749)));
+
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    let before = solids(&d);
+    pick_dem(&mut d, &file);
+    d.app.dem_ok();
+    assert!(d.app.crs_dialog.is_none() && d.app.dem_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("medan.tif") && e.contains("belum punya CRS"),
+        "{e}"
+    );
+    assert_eq!(solids(&d), before);
+
+    // Cancel at the CRS window.
+    d.app.new_project();
+    pick_dem(&mut d, &file);
+    d.app.dem_ok();
+    let asking = d.app.crs_dialog.take().expect("the CRS window");
+    d.app.cancel_crs(&asking);
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert!(d.app.scene.project().origin.is_none() && !d.app.unsaved);
+    // Cancel in the DEM window; a second file does not replace the window; a LAS waits.
+    d.app.notice = None;
+    pick_dem(&mut d, &file);
+    d.app.dem_dialog.as_mut().unwrap().step_text = "7".into();
+    pick_dem(&mut d, &file);
+    assert_eq!(d.app.dem_dialog.as_ref().unwrap().step_text, "7");
+    let las = dir.join("atap.las");
+    write_roof_las(&las, Some(32748));
+    d.app.import_cloud(las);
+    assert_eq!(d.app.cloud_queue.len(), 1, "held back");
+    d.app.dem_cancel();
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert!(d.app.cloud_queue.is_empty(), "the LAS went on");
+    assert!(d.app.dem_dialog.is_none());
+    assert_eq!(solids(&d), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A terrain at the budget (about 500 thousand triangles) renders. The frame time is
+/// printed, not asserted: run with
+/// `WANGUNGIS_REQUIRE_GPU=1 cargo test --release -p wangungis dem_render -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn dem_render_cost_at_the_budget() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-big");
+    let file = dir.join("besar.tif");
+    // 501 x 501 pixels of 1 m: 500 x 500 cells, 500 thousand triangles at step 1.
+    write_dem(
+        &file,
+        (501, 501),
+        1.0,
+        [430_000.0, 9_137_500.0],
+        Some((3072, 32749)),
+        |c, r| 20.0 * ((c as f32 / 40.0).sin() + (r as f32 / 55.0).cos()),
+    );
+    // The read blocks the window: time it on a 4000 x 4000 file (16 million pixels).
+    let large = dir.join("luas.tif");
+    write_dem(
+        &large,
+        (4000, 4000),
+        1.0,
+        [430_000.0, 9_141_000.0],
+        None,
+        |c, r| (c ^ r) as f32 * 0.01,
+    );
+    let t = std::time::Instant::now();
+    wangungis_io::read_geotiff(&large).unwrap();
+    eprintln!("read 4000 x 4000: {:?}", t.elapsed());
+    pick_dem(&mut d, &file);
+    assert_eq!(d.app.dem_dialog.as_ref().unwrap().step(), Some(1));
+    let t = std::time::Instant::now();
+    d.app.dem_ok();
+    d.app.crs_ok();
+    eprintln!("place (terrain + ingest + sync): {:?}", t.elapsed());
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts().1, 500_000);
+    let t = std::time::Instant::now();
+    d.frame(vec![]);
+    eprintln!("first frame with it: {:?}", t.elapsed());
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let t = std::time::Instant::now();
+    let n = 20;
+    for _ in 0..n {
+        d.frame(vec![]);
+        d.model_pixels();
+    }
+    eprintln!("frame + GPU readback, mean of {n}: {:?}", t.elapsed() / n);
+    assert!(d.model_pixels() > 200);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -3149,6 +3149,7 @@ dependencies = [
  "pollster 1.0.1",
  "rfd",
  "serde_json",
+ "tiff",
  "wangungis-geo",
  "wangungis-i18n",
  "wangungis-io",

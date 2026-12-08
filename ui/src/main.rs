@@ -8,6 +8,7 @@
 
 mod camera;
 mod crs;
+mod dem;
 mod fonts;
 mod footprint;
 mod icons;
@@ -212,6 +213,8 @@ struct App {
     crs_dialog: Option<crs::CrsDialog>,
     /// The window that asks how a footprint file comes in.
     footprint_dialog: Option<footprint::ImportDialog>,
+    /// The window that asks how a DEM comes in.
+    dem_dialog: Option<dem::ImportDialog>,
     /// The status bar's way from project-local points to coordinates.
     readout: Option<crs::Readout>,
     /// The import under way, and those waiting for it.
@@ -313,6 +316,7 @@ impl App {
             formats_open: false,
             crs_dialog: None,
             footprint_dialog: None,
+            dem_dialog: None,
             readout: None,
             cloud_import: None,
             cloud_queue: Vec::new(),
@@ -344,6 +348,7 @@ impl App {
         self.clouds_missing.clear();
         self.crs_dialog = None;
         self.footprint_dialog = None;
+        self.dem_dialog = None;
         self.stats.clear();
         self.tool.reset();
         self.typed.clear();
@@ -652,9 +657,13 @@ impl App {
             .crs_dialog
             .as_ref()
             .is_some_and(|d| matches!(d.kind, crs::Kind::Edit));
-        // The footprint window may be about to make the project's CRS: a LAS must not
-        // beat it to it.
-        if self.cloud_import.is_some() || asking || self.footprint_dialog.is_some() {
+        // The footprint and DEM windows may be about to make the project's CRS: a LAS
+        // must not beat them to it.
+        if self.cloud_import.is_some()
+            || asking
+            || self.footprint_dialog.is_some()
+            || self.dem_dialog.is_some()
+        {
             return;
         }
         while !self.cloud_queue.is_empty() {
@@ -939,6 +948,7 @@ impl App {
             Dialog::Export => self.export_to(&path),
             Dialog::ImportCloud => self.import_cloud(path),
             Dialog::ImportFootprints => self.open_footprints(&path),
+            Dialog::ImportDem => self.open_dem(&path),
         }
     }
 
@@ -1848,6 +1858,7 @@ enum Dialog {
     Export,
     ImportCloud,
     ImportFootprints,
+    ImportDem,
 }
 
 /// A LAS waiting to be imported.
@@ -1963,6 +1974,10 @@ impl Dialog {
                 .add_filter("Shapefile (.shp)", &["shp", "SHP"])
                 .add_filter("DXF (.dxf)", &["dxf", "DXF"])
                 .pick_file(),
+            Dialog::ImportDem => window
+                .set_title(t("dialog.dem_title"))
+                .add_filter("GeoTIFF (.tif, .tiff)", &["tif", "tiff", "TIF", "TIFF"])
+                .pick_file(),
             Dialog::Export => window
                 .set_title(t("dialog.export_title"))
                 .set_file_name(format!("{stem}.obj"))
@@ -1974,7 +1989,7 @@ impl Dialog {
 }
 
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 9] = [
+const FILE_FORMATS: [(&str, &str, &str); 10] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
@@ -1988,6 +2003,7 @@ const FILE_FORMATS: [(&str, &str, &str); 9] = [
         ".geojson, .shp, .dxf",
         "format.footprint",
     ),
+    ("format.action_import", ".tif, .tiff", "format.dem"),
 ];
 
 /// Where a sidecar goes: `.prj` replaces the export's last extension (`house.obj` -> `house.prj`);
@@ -2593,6 +2609,9 @@ impl App {
             ) {
                 self.dialog = Some(Dialog::ImportFootprints);
             }
+            if item(ui, t("menu.import_dem"), t("menu.import_dem_tip")) {
+                self.dialog = Some(Dialog::ImportDem);
+            }
             if item(ui, t("menu.project_crs"), t("menu.project_crs_tip")) {
                 self.open_crs_dialog();
             }
@@ -2698,6 +2717,7 @@ impl App {
             || self.leaving.is_some()
             || self.crs_dialog.is_some()
             || self.footprint_dialog.is_some()
+            || self.dem_dialog.is_some()
     }
 
     /// Nothing in the project yet: no file, no edit, no cloud read or coming.
@@ -2713,6 +2733,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|d| d.pending.is_some())
             && self.footprint_dialog.is_none()
+            && self.dem_dialog.is_none()
     }
 
     /// The File menu's coordinate system window.
@@ -2720,7 +2741,8 @@ impl App {
     // exists needs an origin write outside Hew's undo history (see `place_cloud`).
     fn open_crs_dialog(&mut self) {
         // One window at a time: it may hold a cloud.
-        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() {
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
+        {
             return;
         }
         self.crs_dialog = Some(match self.scene.project().origin {
@@ -2733,7 +2755,8 @@ impl App {
     /// Reads a footprint file and opens the window that asks how it comes in.
     fn open_footprints(&mut self, path: &Path) {
         // The windows that ask something come first, one at a time.
-        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() {
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
+        {
             return;
         }
         self.error = None;
@@ -2771,6 +2794,110 @@ impl App {
                     wangungis_io::FootprintError::Parse(why) => ("footprint.read_parse", why),
                 };
                 self.error = Some(tf(key, &[&path.display(), &why]));
+            }
+        }
+    }
+
+    /// Reads a GeoTIFF DEM and opens the window that asks how it comes in.
+    // ponytail: read on the UI thread, like the footprints. Ceiling: a DEM near the
+    // 100 million pixel limit stalls the window for seconds (see ui/SPEC.md).
+    fn open_dem(&mut self, path: &Path) {
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
+        {
+            return;
+        }
+        self.error = None;
+        self.notice = None;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match wangungis_io::read_geotiff(path) {
+            Ok(dem) => {
+                let epsg = self.scene.project().origin.map(|o| o.epsg);
+                self.dem_dialog = Some(dem::ImportDialog::new(name, dem, epsg));
+            }
+            Err(e) => self.error = Some(tf("dem.failed", &[&name, &e])),
+        }
+    }
+
+    /// The DEM window, and what it decided.
+    fn dem_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.dem_dialog.take() else {
+            return;
+        };
+        match d.show(ctx) {
+            dem::Answer::Open => self.dem_dialog = Some(d),
+            dem::Answer::Accept => self.dem_ok_with(d),
+            dem::Answer::Cancel => self.cancel_footprints(),
+        }
+    }
+
+    /// OK in the DEM window, which is only enabled for input that is valid.
+    fn dem_ok_with(&mut self, d: dem::ImportDialog) {
+        if let Some(job) = d.into_job() {
+            self.start_dem(job);
+        } else {
+            self.next_cloud_import();
+        }
+    }
+
+    /// Puts the terrain in the project, asking for its CRS first when it has none and
+    /// nothing in it. The imports held back by the DEM window go on unless the CRS
+    /// window now holds them.
+    fn start_dem(&mut self, job: dem::Job) {
+        if let Some(origin) = self.scene.project().origin {
+            self.place_dem(&job, origin);
+        } else if !self.blank_project() {
+            self.notice = None;
+            self.error = Some(tf("dem.crs_needs_origin", &[&job.name]));
+        } else if let Some((min, max)) = job.bbox() {
+            self.crs_dialog = Some(crs::CrsDialog::edit(
+                crs::prefill_box(Some(&job.from), min, max),
+                Some(crs::Pending::Dem(Box::new(job))),
+            ));
+        } else {
+            self.notice = None;
+            self.error = Some(tf("dem.failed", &[&job.name, &t("dem.empty")]));
+        }
+        self.next_cloud_import();
+    }
+
+    /// Cuts the DEM of `job` to terrain in the project, whose origin is `origin`: one
+    /// undo step.
+    fn place_dem(&mut self, job: &dem::Job, origin: ProjectOrigin) {
+        let patches = match wangungis_io::terrain(&job.dem, &job.from, &origin, job.step) {
+            Ok(p) if p.is_empty() => {
+                self.notice = None;
+                self.error = Some(tf("dem.failed", &[&job.name, &t("dem.empty")]));
+                return;
+            }
+            Ok(p) => p,
+            Err(e) => {
+                self.notice = None;
+                self.error = Some(tf("dem.failed", &[&job.name, &e]));
+                return;
+            }
+        };
+        let patches: Vec<_> = patches
+            .into_iter()
+            .map(|p| wangungis_tools::TerrainPatch {
+                tile: p.tile,
+                positions: p.positions,
+                triangles: p.triangles,
+            })
+            .collect();
+        match self.scene.add_terrain(&patches) {
+            Ok(report) => {
+                self.error = None;
+                if report.triangles > 0 {
+                    self.sync_edits();
+                    self.fit_pending = true;
+                }
+                self.notice = Some(tf("dem.added", &[&report.triangles, &report.failed.len()]));
+            }
+            Err(e) => {
+                self.notice = None;
+                self.error = Some(tf("dem.failed", &[&job.name, &e]));
             }
         }
     }
@@ -2899,6 +3026,27 @@ impl App {
         }
     }
 
+    /// What the DEM window's OK button does, as far as the input allows.
+    #[cfg(test)]
+    fn dem_ok(&mut self) {
+        if self
+            .dem_dialog
+            .as_ref()
+            .is_some_and(|d| d.validate().is_ok())
+            && let Some(d) = self.dem_dialog.take()
+        {
+            self.dem_ok_with(d);
+        }
+    }
+
+    /// What the DEM window's Cancel button does.
+    #[cfg(test)]
+    fn dem_cancel(&mut self) {
+        if self.dem_dialog.take().is_some() {
+            self.cancel_footprints();
+        }
+    }
+
     /// What the dialog's OK button does, as far as the input allows.
     #[cfg(test)]
     fn crs_ok(&mut self) {
@@ -2927,6 +3075,7 @@ impl App {
                         self.start_import(queued, header);
                     }
                     Some(crs::Pending::Footprints(job)) => self.place_footprints(&job, origin),
+                    Some(crs::Pending::Dem(job)) => self.place_dem(&job, origin),
                     None => {}
                 }
                 self.next_cloud_import();
@@ -2958,7 +3107,9 @@ impl App {
                 self.notice = Some(t("cloud.cancelled").into());
                 self.cloud_queue.clear();
             }
-            Some(crs::Pending::Footprints(_)) => self.notice = Some(t("cloud.cancelled").into()),
+            Some(crs::Pending::Footprints(_) | crs::Pending::Dem(_)) => {
+                self.notice = Some(t("cloud.cancelled").into());
+            }
             None => {}
         }
         self.next_cloud_import();
@@ -2969,6 +3120,7 @@ impl App {
         self.formats_window(ctx);
         self.crs_window(ctx);
         self.footprint_window(ctx);
+        self.dem_window(ctx);
         self.info_window(ctx);
         self.poll_cloud_import();
         self.import_window(ctx);
