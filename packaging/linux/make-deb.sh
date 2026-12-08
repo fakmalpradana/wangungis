@@ -44,7 +44,7 @@ for soname in $(objdump -p "$bin" | awk '/NEEDED/{print $2}'); do
   [ -n "$path" ] || { echo "cannot resolve $soname" >&2; exit 1; }
   real=$(readlink -f "$path")
   # usr-merge: dpkg may still list the file under /lib; skip diversion lines.
-  p=$( { dpkg -S "$real" 2>/dev/null || dpkg -S "${real#/usr}" 2>/dev/null || true; } | grep -v '^diversion ' | head -n1 | cut -d: -f1)
+  p=$( { dpkg -S "$real" 2>/dev/null || dpkg -S "${real#/usr}" 2>/dev/null || true; } | { grep -v '^diversion ' || true; } | head -n1 | cut -d: -f1)
   [ -n "$p" ] || { echo "no package owns $path" >&2; exit 1; }
   deps="$deps $p"
 done
