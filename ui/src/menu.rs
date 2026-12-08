@@ -40,6 +40,8 @@ pub enum Action {
     Quit,
 }
 
+// Ids exist for the native menu only; Linux uses them in tests alone.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 impl Action {
     /// The menu item's id: its `Debug` text, which `parse` reads back.
     pub fn id(self) -> String {
