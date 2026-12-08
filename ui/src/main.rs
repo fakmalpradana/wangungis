@@ -91,7 +91,8 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    #[cfg(target_os = "windows")]
+    // Tests have the stand-in `Bar`, which has no hook.
+    #[cfg(all(target_os = "windows", not(test)))]
     bar.hook(&mut options);
     eframe::run_native(
         "WangunGIS",

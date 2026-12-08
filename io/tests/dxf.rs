@@ -434,3 +434,17 @@ fn a_mesh_closed_in_n_is_not_a_polygon() {
     let src = read_dxf(&ascii(&drawing(vec![Entity::new(EntityType::Polyline(p))]))).unwrap();
     assert_eq!(src.skipped, [(0, SkipReason::NotPolygon)]);
 }
+
+/// A header date far past what chrono can hold made the `dxf` crate panic (found by
+/// `mutated_dxf_never_panics`). It is an error now, never a panic.
+#[test]
+fn an_absurd_header_date_is_an_error_not_a_panic() {
+    let base = ascii(&drawing(vec![]));
+    let text = String::from_utf8(base).unwrap();
+    let key = "$TDCREATE\r\n 40\r\n";
+    let at = text.find(key).expect("the writer emits the creation date") + key.len();
+    let end = at + text[at..].find("\r\n").unwrap();
+    let bad = format!("{}24613830597060185391{}", &text[..at], &text[end..]);
+    // Ok or Err are both fine; the point is that it returns.
+    let _ = read_dxf(bad.as_bytes());
+}

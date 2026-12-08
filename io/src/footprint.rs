@@ -506,7 +506,13 @@ fn dbf_fields(record: &dbase::Record) -> Vec<(String, Field)> {
 /// skipped. The one field is `layer`. A DXF has no CRS: `crs` and `crs_error`
 /// are `None`. `unit_m` comes from `$INSUNITS`.
 pub fn read_dxf(bytes: &[u8]) -> Result<Source, FootprintError> {
-    let drawing = Drawing::load(&mut &*bytes).map_err(|e| FootprintError::Parse(e.to_string()))?;
+    // ponytail: the `dxf` crate can panic inside its dependencies (chrono, on a
+    // damaged header date), and Rust gives no other way to keep our "never panics
+    // on any bytes" contract. Ceiling: the default hook still prints the panic
+    // message to stderr; an upstream fix would remove the need for this.
+    let loaded = std::panic::catch_unwind(|| Drawing::load(&mut &*bytes))
+        .map_err(|_| FootprintError::Parse("damaged DXF header".into()))?;
+    let drawing = loaded.map_err(|e| FootprintError::Parse(e.to_string()))?;
     let mut src = Source {
         crs: None,
         crs_error: None,
