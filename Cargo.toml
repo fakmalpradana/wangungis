@@ -44,3 +44,5 @@ geojson = { version = "1.0.0", default-features = false }
 shapefile = "0.9.0"
 i_overlay = "9.2.1"
 dxf = "0.6.2"
+# GeoTIFF DEM reading (ADR-012). Only the `io` crate uses it; pure-Rust codecs only.
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }

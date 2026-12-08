@@ -5,9 +5,15 @@
 //! origin is not added, so that f32 consumers keep their precision.
 
 pub mod cityjson;
+pub mod dem;
 pub mod footprint;
 
 pub use cityjson::{CityJsonReport, export_cityjson, export_cityjson_report};
+
+pub use dem::{
+    DEM_MAX_TRIANGLES, Dem, DemError, MAX_DEM_PIXELS, MIN_TRIANGLE_AREA_M2, TerrainPatch,
+    auto_step, read_geotiff, read_geotiff_from, terrain,
+};
 
 pub use footprint::{
     DXF_AXIS_TOL, Field, Footprint, FootprintError, HeightRule, MIN_RING_AREA_M2,

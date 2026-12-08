@@ -1,7 +1,7 @@
 # SPEC — `io` (wangungis-io)
 
 ## Tujuan
-Menulis proyek ke format mesh yang dibaca aplikasi lain, dan membaca footprint bangunan dari GeoJSON, Shapefile, dan DXF (modul `footprint`).
+Menulis proyek ke format mesh yang dibaca aplikasi lain, membaca footprint bangunan dari GeoJSON, Shapefile, dan DXF (modul `footprint`), dan membaca DEM GeoTIFF menjadi mesh medan (modul `dem`).
 
 ## API publik
 - `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `3mf`, `cityjson` (`FORMATS`; berkas CityJSON berakhiran `.city.json`).
@@ -82,6 +82,40 @@ Penempatan (`to_local`):
   4. Ring di bawah `MIN_RING_AREA_M2` dibuang (ring luar membawa poligonnya, lubang kecil terisi), ring luar berputar berlawanan jarum jam dan lubang searah jarum jam dilihat dari +Z, titik digabung sekali lagi.
 - Satu masukan bisa menghasilkan beberapa footprint (atribut dan `feature` sama). Tidak ada yang tersisa: `Degenerate`.
 
+## DEM GeoTIFF dan medan (`dem`)
+Dua tahap, seperti footprint. `read_geotiff` memberi raster apa adanya dalam CRS berkas. `terrain` memilih sampel, memindahkannya ke meter lokal proyek, dan memotongnya menjadi segitiga per tile. Tidak ada yang ditebak atau dipotong: georeferensi yang tidak jelas ditolak, dan DEM yang tidak muat di proyek ditolak seluruhnya.
+
+API (diekspor dari `wangungis_io`):
+- `read_geotiff(&Path)` dan `read_geotiff_from(R: Read + Seek)`, `-> Result<Dem, DemError>`. `Dem { width, height, values: Vec<f64>, transform: [f64; 6], crs: Option<Crs>, crs_error: Option<String> }`. `values` berurutan baris demi baris; `NaN` = tanpa data.
+- `terrain(&Dem, &Crs, &ProjectOrigin, step) -> Result<Vec<TerrainPatch>, DemError>`. `TerrainPatch { tile, positions: Vec<[f64; 3]>, triangles: Vec<[u32; 3]> }`: posisi relatif terhadap `tile.center()` (z relatif terhadap z origin), segitiga berlawanan jarum jam dilihat dari +Z. `tools::TerrainPatch` punya bidang yang sama; UI memindahkannya (tools tidak bergantung pada io).
+- `auto_step(&Dem, max_triangles) -> usize`: `step` terkecil (minimal 1) yang menghasilkan paling banyak `max_triangles` segitiga bila semua sel valid. Bila satu sel pun masih melebihinya, `step` terbesar yang berarti.
+- `DemError { Unreadable, NotGeoreferenced, Unsupported, TooLarge, Crs, OutOfProject }`. Pesan dalam teks Inggris biasa; UI membungkusnya dengan kalimat dari katalog i18n.
+
+Membaca (`read_geotiff`):
+- Crate `tiff` (tanpa kode C; fitur `deflate` dan `lzw`, tanpa JPEG, fax, WebP, zstd). Strip dan tile sesuai kemampuan crate itu; tidak ada test untuk tile, karena encoder crate itu hanya menulis strip.
+- Tag yang dibaca: ModelPixelScale (33550) dengan **tepat satu** ModelTiepoint (33922), atau ModelTransformation (34264) sendirian; GeoKeyDirectory (34735); GDAL_NODATA (42113). Kombinasi lain, nilai tidak finite, atau transformasi singular (determinan 2D `t1·t5 - t2·t4` nol atau tidak finite): `NotGeoreferenced`. ScaleY negatif (raster selatan di atas) sah; segitiga tetap berlawanan jarum jam. Rotasi dan shear hanya lewat ModelTransformation.
+- GeoKey: `GTRasterTypeGeoKey` (1025): `PixelIsArea` (1, juga bila kunci tidak ada) menggeser setengah piksel ke pusat piksel; `PixelIsPoint` (2) tidak menggeser; nilai lain `Unsupported`. `GTModelTypeGeoKey` (1024) menentukan kunci CRS mana yang dipakai: model 1 (terproyeksi) hanya memakai `ProjectedCSTypeGeoKey` (3072) dan **tidak pernah** jatuh ke 2048; tanpa 3072 yang sah (hilang, 0, atau 32767) `crs: None` dengan `crs_error`. Model 3 (geosentris) atau 32767: `crs: None` dengan `crs_error`. Model 2 atau tanpa kunci: 3072 bila ada, bila tidak `GeographicTypeGeoKey` (2048). Hanya nilai pendek; kode 0 dianggap tidak ada. 32767 (user-defined) atau kode yang tidak ada di tabel: `crs: None` dan `crs_error` berisi alasannya, DEM tetap terbaca. Tanpa kunci CRS: `crs` dan `crs_error` sama-sama `None`; pemanggil yang memilih. Kunci vertikal (datum tinggi) diabaikan.
+- `Dem::transform` memuat geotransform untuk **pusat piksel**: x = t0 + kol·t1 + baris·t2, y = t3 + kol·t4 + baris·t5.
+- Satu band saja (`SamplesPerPixel` 1, abu-abu). Lebih dari satu band, palet, atau tipe sampel selain u8, u16, i16, u32, i32, f32, f64 (mis. i8, i64, f16): `Unsupported`.
+- Nodata (dibandingkan dengan `==`, sehingga -0,0 sama dengan 0,0): teks GDAL_NODATA dibaca sebagai `f64` (NUL dan spasi di ujung dibuang; teks kosong = tidak ada; teks yang bukan angka: `Unreadable`). Sampel menjadi `NaN` bila sama persis dengan nodata, dibandingkan setelah nodata dibawa ke tipe sampel (untuk raster f32, nodata dibulatkan ke f32 dulu, seperti GDAL), atau bila bukan bilangan finite. DEM yang tidak menyatakan nodata menyimpan semua nilainya, termasuk -9999.
+- `MAX_DEM_PIXELS` = 100.000.000 (10.000 x 10.000). Lebih dari itu `TooLarge`, diperiksa dari header sebelum piksel dibaca, sehingga header palsu tidak bisa memaksa alokasi besar. Batas decoder `tiff` diturunkan dari jumlah piksel itu (buffer dekode dan perantara = piksel x 8 byte + 1 MiB, nilai IFD 1 MiB), sehingga strip atau tile yang mengaku lebih besar dari raster, atau bom dekompresi, menjadi galat, bukan alokasi gigabyte. Hanya klaim strip besar yang diuji; bom dekompresi tidak diuji (tidak murah). Puncak memori sekitar 12 byte per piksel (raster terurai, lalu salinan `f64`), jadi sekitar 1,2 GB pada batas itu.
+
+Menempatkan (`terrain`):
+- CRS asal harus terproyeksi dalam meter atau geografis (derajat); CRS proyek harus terproyeksi dalam meter; bila tidak `Crs`. Sampel valid dikumpulkan lebih dulu, lalu semuanya lewat **satu** `Transformer` ke CRS proyek (tanpa transformasi bila kode EPSG sama, jadi koordinatnya tepat), dikurangi origin. z = nilai - z origin; tidak ada transformasi datum vertikal (geoid tidak diterapkan).
+- Sampling: setiap baris dan kolom ke-`step` (0 dianggap 1), dan **selalu** baris dan kolom terakhir, sehingga tepi tidak hilang (sel terakhir bisa lebih sempit).
+- Satu sampel valid di luar ±`PROJECT_BOUND_M` (x, y, atau z): `OutOfProject`, seluruh DEM ditolak, tidak pernah dipotong. Sampel `NaN` tidak dihitung.
+- Segitiga: sel dengan empat sudut valid dibelah sepanjang diagonal (baris, kolom) ke (baris+1, kolom+1) menjadi dua segitiga; tiga sudut valid menjadi satu segitiga lewat ketiganya; kurang dari itu tidak ada. Arah putar dicek per segitiga lewat luas bertanda dan dibalik bila perlu (geotransform yang menurunkan sumbu baris, memutar, atau mencerminkan raster tidak merusak arah). Segitiga di bawah `MIN_TRIANGLE_AREA_M2` dibuang.
+- Tile: segitiga milik tile centroid-nya (`TileKey::of`); simpul diduplikasi per tile sehingga tiap `TerrainPatch` berdiri sendiri. Patch diurutkan menurut `TileKey`. Tidak ada yang valid: daftar kosong, bukan galat.
+- Batas jumlah: grid sampel dengan `kolom x baris` >= `u32::MAX` ditolak (`TooLarge`; `u32::MAX` penanda "tanpa simpul"). Jumlah piksel yang tidak cocok dengan ukuran: `Unreadable`.
+- Batas: segitiga yang terlalu besar (`step` kasar) membuat simpulnya lebih dari `KERNEL_FRAME_BOUND_M` dari pusat tile; `add_terrain` menolak patch itu (`OutOfTile`). `auto_step` dengan `DEM_MAX_TRIANGLES` menjaga sel jauh di bawah 1 km pada DEM ratusan km persegi, tetapi bukan jaminan.
+- Footprint tetap di z = 0 sedangkan medan memakai tinggi nyata (dikurangi z origin). Bangunan dari footprint tidak ikut naik ke medan; itu pekerjaan berikutnya.
+
+Toleransi dan anggaran, `pub const` di `dem.rs`:
+- `MIN_TRIANGLE_AREA_M2` = 1e-6 m² (1 mm x 1 mm). Hanya menangkap grid yang runtuh (dua sampel di titik yang sama), bukan permukaan nyata; sliver sebesar itu akan menggagalkan seluruh patch di Hew.
+- `DEM_MAX_TRIANGLES` = 500.000, anggaran bawaan untuk `auto_step`. Diukur (release, Apple Silicon): `Document::ingest` satu tile berisi 50 ribu segitiga 0,08 dtk, 200 ribu 0,23 dtk, 400 ribu 0,48 dtk (sekitar 1,2 µs per segitiga); simpan 400 ribu segitiga 0,38 dtk (16 MB), tessellate lalu tulis OBJ 0,29 dtk; undo dan redo di bawah 0,01 dtk; `terrain` untuk DEM 4000 x 4000 ke 500 ribu segitiga di 81 patch 0,06 dtk (waktu baca GeoTIFF terpisah dan menurut ukuran berkas). Impor kernel jauh di bawah batas 10 dtk; anggaran ditentukan oleh renderer dan indeks inference per sel 200 m, yang belum diukur di sini.
+
+Uji: `src/dem/tests.rs` (GeoTIFF ditulis dengan encoder crate `tiff`, tanpa fixture biner; property test untuk grid acak dengan `NaN` acak) dan `tools/tests/terrain.rs`.
+
 ## Toleransi
 Dipusatkan di `footprint.rs`, `pub const`:
 - `MIN_VERTEX_SPACING_M` = 1e-3 m. Hew menggabungkan titik dalam 1e-9 m. 1 mm jauh di bawah ketelitian ukur tepi bangunan, dan mencegah Hew menerima dua titik yang hanya kadang digabung.
@@ -94,3 +128,4 @@ Pengukuran terhadap PROJ (`tests/fixtures/crs`, 499 titik, kecuali 28992): galat
 - Impor glTF/GLB, CityJSON, CityGML, 3D Tiles (v0.2 dan seterusnya). Ekspor CityGML, LOD2 ke atas, dan pemilih CRS tujuan di UI.
 - Pengodean dbf lewat `.cpg`.
 - Z (tinggi) dari berkas sebagai tinggi bangunan atau elevasi dasar. Dasar selalu z = 0.
+- DEM: datum vertikal (geoid), banyak band, tile GeoTIFF yang diuji, meletakkan bangunan di atas medan.
