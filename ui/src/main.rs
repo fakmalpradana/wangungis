@@ -12,6 +12,7 @@ mod dem;
 mod fonts;
 mod footprint;
 mod icons;
+mod menu;
 #[cfg(test)]
 mod smoke;
 
@@ -26,6 +27,7 @@ use eframe::{egui, egui_wgpu};
 use icons::Icon;
 use inference::{Axis, PickRay, SnapKind};
 use kernel::{NodeId, Point3, Vec3};
+use menu::Action;
 use wangungis_geo::Crs;
 use wangungis_i18n::{Lang, t, tf};
 use wangungis_pointcloud::{
@@ -74,7 +76,14 @@ const CACHE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1);
-    let options = eframe::NativeOptions {
+    // The menu starts in the saved language, which `App::new` reads again later.
+    if let Some(p) = user_file("lang") {
+        wangungis_i18n::set(read_lang(&p));
+    }
+    // Before the event loop: Windows needs the menu in the message hook (ADR-013).
+    let bar = menu::Bar::build();
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_title("WangunGIS")
@@ -82,12 +91,41 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // Tests have the stand-in `Bar`, which has no hook.
+    #[cfg(all(target_os = "windows", not(test)))]
+    bar.hook(&mut options);
     eframe::run_native(
         "WangunGIS",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc, path)))),
+        Box::new(move |cc| {
+            bar.attach(cc);
+            Ok(Box::new(App::new(cc, path, bar)))
+        }),
     )
 }
+
+/// The tools, in toolbar and menu order: label key, icon, constructor.
+type ToolMaker = fn(f64) -> Tool;
+
+const TOOLS: [(&str, Icon, ToolMaker); 17] = [
+    ("toolbar.select", Icon::Select, Tool::select),
+    ("toolbar.line", Icon::Line, Tool::line),
+    ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
+    ("toolbar.circle", Icon::Circle, Tool::circle),
+    ("toolbar.polygon", Icon::Polygon, Tool::polygon),
+    ("toolbar.arc", Icon::Arc, Tool::arc),
+    ("toolbar.push_pull", Icon::PushPull, Tool::push_pull),
+    ("toolbar.offset", Icon::Offset, Tool::offset),
+    ("toolbar.follow_me", Icon::FollowMe, Tool::follow_me),
+    ("toolbar.tape", Icon::Tape, Tool::tape),
+    ("toolbar.move", Icon::Move, Tool::move_tool),
+    ("toolbar.rotate", Icon::Rotate, Tool::rotate),
+    ("toolbar.scale", Icon::Scale, Tool::scale),
+    ("toolbar.paint", Icon::Paint, Tool::paint),
+    ("toolbar.cloud_slice", Icon::CloudSlice, Tool::cloud_slice),
+    ("toolbar.cloud_move", Icon::CloudMove, Tool::cloud_move),
+    ("toolbar.erase", Icon::Eraser, Tool::eraser),
+];
 
 /// Window, taskbar and Dock icon (ADR-011). The PNG is embedded and tested.
 fn app_icon() -> egui::IconData {
@@ -245,12 +283,20 @@ struct App {
     closing: bool,
     /// The CJK face follows the language: new fonts are installed on the next frame.
     fonts_stale: bool,
+    /// The OS menu bar, if the platform has one.
+    bar: menu::Bar,
+    /// Input for the text box that has the keyboard, from menu items the OS
+    /// took the keys of. Fed into the next frame.
+    forward: Vec<egui::Event>,
+    about_open: bool,
+    /// What the window title says now, so that it is sent only when it changes.
+    title: String,
     #[cfg(test)]
     view_rect: egui::Rect,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, path: Option<String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, path: Option<String>, bar: menu::Bar) -> Self {
         let rs = cc
             .wgpu_render_state
             .clone()
@@ -263,6 +309,7 @@ impl App {
         cc.egui_ctx
             .set_fonts(fonts::definitions(wangungis_i18n::current()));
         let mut app = Self::with_render_state(rs);
+        app.bar = bar;
         app.lang_file = lang_file;
         app.autosave = default_autosave();
         app.recovery = app.autosave.as_ref().is_some_and(|p| p.exists());
@@ -334,6 +381,10 @@ impl App {
             leaving: None,
             closing: false,
             fonts_stale: false,
+            bar: Default::default(),
+            forward: Vec::new(),
+            about_open: false,
+            title: String::new(),
             #[cfg(test)]
             view_rect: egui::Rect::NOTHING,
         }
@@ -958,7 +1009,9 @@ impl App {
     fn run_dialog(&mut self, dialog: Dialog) {
         let single = self.scene.project().single().is_some();
         let opened_at = std::time::Instant::now();
+        self.bar.suspend();
         let picked = dialog.window(self.source.path.as_deref(), single);
+        self.bar.resume();
         // rfd answers a missing portal and zenity the same as a cancel. Nobody
         // cancels this fast.
         // ponytail: timing guess, as rfd gives no error to read.
@@ -1360,7 +1413,7 @@ impl App {
                     ui.separator();
                 }
                 ui.label(t("panel.tag_new"));
-                ui.add(egui::TextEdit::singleline(&mut self.tag_name));
+                ui.add(egui::TextEdit::singleline(&mut self.tag_name).id(tag_name_id()));
                 if ui
                     .add_enabled(picked, egui::Button::new(t("panel.tag_create")))
                     .clicked()
@@ -1422,6 +1475,118 @@ impl App {
         if self.tool.picked_nodes().is_some() {
             self.on_picked(|s, t, n| s.delete_nodes(t, n));
         }
+    }
+
+    /// Runs a menu action. Menu clicks, native menu shortcuts and, without a native
+    /// menu, the Cmd/Ctrl keys all come here: one place per action.
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        if action.is_text_edit() && ctx.text_edit_focused() {
+            self.forward_to_text(ctx, action);
+            return;
+        }
+        // Windows that ask something own the input; these can still be used.
+        if self.modal() && !matches!(action, Action::Quit | Action::About | Action::SetLang(_)) {
+            return;
+        }
+        match action {
+            Action::New => self.leave(Leaving::New),
+            Action::Open => self.leave(Leaving::Open),
+            Action::Save => self.save(),
+            Action::SaveAs => self.dialog = Some(Dialog::SaveAs),
+            Action::Export => self.dialog = Some(Dialog::Export),
+            Action::ImportCloud => self.dialog = Some(Dialog::ImportCloud),
+            Action::ImportFootprints => self.dialog = Some(Dialog::ImportFootprints),
+            Action::ImportDem => self.dialog = Some(Dialog::ImportDem),
+            Action::ProjectCrs => self.open_crs_dialog(),
+            Action::Formats => self.formats_open = true,
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
+            Action::Delete => self.delete_picked(),
+            // Only a text box has anything to cut, copy, paste or select.
+            Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => {}
+            Action::Tool(i) => self.switch_tool(TOOLS[i].2),
+            Action::ZoomExtents => self.fit_pending = true,
+            Action::View(i) => {
+                let (_, yaw, pitch) = camera::VIEWS[i];
+                self.orbit.yaw = yaw;
+                self.orbit.pitch = pitch;
+                self.camera_moved();
+            }
+            Action::SetLang(lang) => self.set_lang(lang),
+            Action::About => self.about_open = true,
+            Action::Quit => self.leave(Leaving::Close),
+        }
+    }
+
+    /// The OS menu took Cmd+Z and the like from the text box that has the keyboard:
+    /// the box gets the same input back, as egui would have made it.
+    fn forward_to_text(&mut self, ctx: &egui::Context, action: Action) {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let command = egui::Modifiers::COMMAND;
+        match action {
+            Action::Undo => self.forward.push(key(egui::Key::Z, command)),
+            Action::Redo => self
+                .forward
+                .push(key(egui::Key::Z, command | egui::Modifiers::SHIFT)),
+            Action::SelectAll => self.forward.push(key(egui::Key::A, command)),
+            Action::Cut => self.forward.push(egui::Event::Cut),
+            Action::Copy => self.forward.push(egui::Event::Copy),
+            // egui-winit reads the clipboard and sends the text next frame.
+            Action::Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    /// What the menu may do now.
+    fn menu_state(&self, ctx: &egui::Context) -> menu::Enabled {
+        // A text box has its own undo, which the menu key must reach.
+        let typing = ctx.text_edit_focused();
+        // A window that asks something holds the project's actions back (`apply`).
+        let free = !self.modal();
+        menu::Enabled {
+            save: free && (self.unsaved || self.source.path.is_none()),
+            undo: typing || (free && self.scene.can_undo()),
+            redo: typing || (free && self.scene.can_redo()),
+            delete: free && !typing && self.tool.picked_nodes().is_some(),
+        }
+    }
+
+    /// The project's file name, or "new project".
+    fn project_name(&self) -> std::borrow::Cow<'_, str> {
+        self.source
+            .path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or(t("toolbar.new_project").into(), |n| n.to_string_lossy())
+    }
+
+    /// The window title: the project, and a dot while it has unsaved changes.
+    fn window_title(&self) -> String {
+        let dot = if self.unsaved { " \u{2022}" } else { "" };
+        format!("{}{dot} \u{2014} WangunGIS", self.project_name())
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.about_open;
+        egui::Window::new(t("menu.about"))
+            // Fixed: the title changes with the language, and so would the id.
+            .id(egui::Id::NULL.with("about_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading("WangunGIS");
+                ui.label(tf("about.version", &[&env!("CARGO_PKG_VERSION")]));
+                ui.label(t("about.license"));
+            });
+        self.about_open = open;
     }
 
     fn undo(&mut self) {
@@ -1494,8 +1659,32 @@ impl App {
         self.ctrl_held = ctrl;
         // Only a text box keeps the keyboard, and it has no use for this one.
         if ctx.text_edit_focused() {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-                self.save();
+            // A native menu has the Cmd/Ctrl shortcuts: the OS never sends them
+            // here. Without one, all but the text box's own (Undo, Cut...) work.
+            if !self.bar.native() {
+                let keys: Vec<_> = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } => Some((*key, *modifiers)),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                for (key, m) in keys {
+                    if let Some(action) = Self::shortcut_action(key, m)
+                        && !action.is_text_edit()
+                    {
+                        ctx.input_mut(|i| i.consume_key(m, key));
+                        self.apply(ctx, action);
+                    }
+                }
             }
             return;
         }
@@ -1525,26 +1714,38 @@ impl App {
                     repeat,
                     modifiers,
                     ..
-                } => self.handle_key(key, modifiers, repeat),
+                } => self.handle_key(ctx, key, modifiers, repeat),
                 _ => {}
             }
         }
     }
 
-    fn handle_key(&mut self, key: egui::Key, m: egui::Modifiers, repeat: bool) {
+    /// The menu action of a Cmd/Ctrl chord. Ctrl+Alt+key is not one.
+    fn shortcut_action(key: egui::Key, m: egui::Modifiers) -> Option<Action> {
+        (m.command && !m.alt)
+            .then(|| menu::shortcut(key, m.shift))
+            .flatten()
+    }
+
+    fn handle_key(
+        &mut self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        m: egui::Modifiers,
+        repeat: bool,
+    ) {
         use egui::Key as K;
         // Holding a key may repeat undo and backspace, nothing that ends a gesture.
         if repeat && !matches!(key, K::Z | K::Backspace) {
             return;
         }
         if m.command {
-            match (key, m.shift) {
-                (K::Z, false) => self.undo(),
-                (K::Z, true) => self.redo(),
-                (K::S, false) => self.save(),
-                (K::S, true) => self.dialog = Some(Dialog::SaveAs),
-                (K::O, false) => self.leave(Leaving::Open),
-                _ => {}
+            // With a native menu, the OS hands these keys to the menu, which runs
+            // the same action: running them here too would do it twice.
+            if !self.bar.native()
+                && let Some(action) = Self::shortcut_action(key, m)
+            {
+                self.apply(ctx, action);
             }
             return;
         }
@@ -2090,8 +2291,20 @@ impl eframe::App for App {
             ui.ctx()
                 .set_fonts(fonts::definitions(wangungis_i18n::current()));
         }
+        let ctx = ui.ctx().clone();
+        for action in self.bar.poll() {
+            self.apply(&ctx, action);
+        }
         self.shell(ui);
+        // After the frame, so that what it changed (Undo became possible) shows now.
+        let on = self.menu_state(&ctx);
+        self.bar.sync(on);
     }
+}
+
+/// The Tags panel's new-tag box. Fixed so that the tests can give it the keyboard.
+fn tag_name_id() -> egui::Id {
+    egui::Id::NULL.with("tag_name")
 }
 
 /// A square toolbar button drawn from `icons`. The tooltip and the accessible
@@ -2137,6 +2350,14 @@ impl App {
         if self.closing {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        let title = self.window_title();
+        if title != self.title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        let forward = std::mem::take(&mut self.forward);
+        ui.ctx().input_mut(|i| i.events.extend(forward));
         self.run_autosave(now);
         if self.autosave_stale {
             ui.ctx()
@@ -2148,49 +2369,35 @@ impl App {
             ui.ctx().input_mut(|i| i.events.clear());
         }
         self.handle_keys(ui.ctx());
+        if !self.bar.native() {
+            let on = self.menu_state(ui.ctx());
+            let picked = egui::Panel::top("menubar")
+                .show(ui, |ui| {
+                    egui::MenuBar::new()
+                        .ui(ui, |ui| {
+                            let picked = menu::show(ui, on);
+                            ui.label(format!(
+                                "{}{}",
+                                self.project_name(),
+                                if self.unsaved { " *" } else { "" }
+                            ));
+                            picked
+                        })
+                        .inner
+                })
+                .inner;
+            if let Some(action) = picked {
+                self.apply(ui.ctx(), action);
+            }
+        }
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                self.file_menu(ui);
-                ui.label(format!(
-                    "{}{}",
-                    self.source
-                        .path
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .map_or(t("toolbar.new_project").into(), |n| n.to_string_lossy()),
-                    if self.unsaved { " *" } else { "" }
-                ));
-                ui.separator();
-                for (label, icon, make) in [
-                    (
-                        t("toolbar.select"),
-                        Icon::Select,
-                        Tool::select as fn(f64) -> Tool,
-                    ),
-                    (t("toolbar.line"), Icon::Line, Tool::line),
-                    (t("toolbar.rectangle"), Icon::Rectangle, Tool::rectangle),
-                    (t("toolbar.circle"), Icon::Circle, Tool::circle),
-                    (t("toolbar.polygon"), Icon::Polygon, Tool::polygon),
-                    (t("toolbar.arc"), Icon::Arc, Tool::arc),
-                    (t("toolbar.push_pull"), Icon::PushPull, Tool::push_pull),
-                    (t("toolbar.offset"), Icon::Offset, Tool::offset),
-                    (t("toolbar.follow_me"), Icon::FollowMe, Tool::follow_me),
-                    (t("toolbar.tape"), Icon::Tape, Tool::tape),
-                    (t("toolbar.move"), Icon::Move, Tool::move_tool),
-                    (t("toolbar.rotate"), Icon::Rotate, Tool::rotate),
-                    (t("toolbar.scale"), Icon::Scale, Tool::scale),
-                    (t("toolbar.paint"), Icon::Paint, Tool::paint),
-                    (
-                        t("toolbar.cloud_slice"),
-                        Icon::CloudSlice,
-                        Tool::cloud_slice,
-                    ),
-                    (t("toolbar.cloud_move"), Icon::CloudMove, Tool::cloud_move),
-                    (t("toolbar.erase"), Icon::Eraser, Tool::eraser),
-                ] {
-                    if icon_button(ui, icon, label, self.tool.same_kind(&make(0.0)), true).clicked()
+                let ctx = ui.ctx().clone();
+                for (i, (key, icon, make)) in TOOLS.into_iter().enumerate() {
+                    if icon_button(ui, icon, t(key), self.tool.same_kind(&make(0.0)), true)
+                        .clicked()
                     {
-                        self.switch_tool(make);
+                        self.apply(&ctx, Action::Tool(i));
                     }
                 }
                 ui.separator();
@@ -2203,6 +2410,8 @@ impl App {
                 )
                 .clicked()
                 {
+                    // Not `apply`: a click took the keyboard from any text box, so this is the
+                    // project's undo, never a text box's.
                     self.undo();
                 }
                 if icon_button(
@@ -2265,16 +2474,13 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.fit_pending = true;
+                    self.apply(&ctx, Action::ZoomExtents);
                 }
                 ui.separator();
-                for (key, yaw, pitch) in camera::VIEWS {
+                for (i, (key, ..)) in camera::VIEWS.into_iter().enumerate() {
                     let icon = Icon::view(key).expect("every view has an icon");
-                    let clicked = icon_button(ui, icon, t(key), false, true).clicked();
-                    if clicked {
-                        self.orbit.yaw = yaw;
-                        self.orbit.pitch = pitch;
-                        self.camera_moved();
+                    if icon_button(ui, icon, t(key), false, true).clicked() {
+                        self.apply(&ctx, Action::View(i));
                     }
                 }
             });
@@ -2572,80 +2778,6 @@ impl App {
                     ui.weak(t("cloud.slice_hint"));
                 }
             });
-    }
-
-    /// The File menu. Every entry says what it reads or writes.
-    fn file_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t("menu.file"), |ui| {
-            let item = |ui: &mut egui::Ui, label: &str, hint: &str| {
-                let clicked = ui.button(label).on_hover_text(hint).clicked();
-                if clicked {
-                    ui.close();
-                }
-                clicked
-            };
-            if item(ui, t("menu.new"), t("menu.new_tip")) {
-                self.leave(Leaving::New);
-            }
-            if item(ui, t("menu.open"), t("menu.open_tip")) {
-                self.leave(Leaving::Open);
-            }
-            if item(ui, t("menu.save"), t("menu.save_tip")) {
-                self.save();
-            }
-            if item(ui, t("menu.save_as"), t("menu.save_as_tip")) {
-                self.dialog = Some(Dialog::SaveAs);
-            }
-            if item(ui, t("menu.export"), t("menu.export_tip")) {
-                self.dialog = Some(Dialog::Export);
-            }
-            if item(ui, t("menu.import_cloud"), t("menu.import_cloud_tip")) {
-                self.dialog = Some(Dialog::ImportCloud);
-            }
-            if item(
-                ui,
-                t("menu.import_footprint"),
-                t("menu.import_footprint_tip"),
-            ) {
-                self.dialog = Some(Dialog::ImportFootprints);
-            }
-            if item(ui, t("menu.import_dem"), t("menu.import_dem_tip")) {
-                self.dialog = Some(Dialog::ImportDem);
-            }
-            if item(ui, t("menu.project_crs"), t("menu.project_crs_tip")) {
-                self.open_crs_dialog();
-            }
-            ui.separator();
-            if item(ui, t("menu.formats"), t("menu.formats_tip")) {
-                self.formats_open = true;
-            }
-            ui.separator();
-            // Fixed text in both languages, so that anyone can find it.
-            ui.menu_button("Bahasa / Language", |ui| {
-                for lang in Lang::ALL {
-                    let name = if lang.machine_draft() {
-                        format!("{} *", lang.native_name())
-                    } else {
-                        lang.native_name().to_owned()
-                    };
-                    let radio = ui.radio(wangungis_i18n::current() == lang, name);
-                    // Fixed text too: the draft language may be the one in doubt.
-                    let radio = if lang.machine_draft() {
-                        radio.on_hover_text(
-                            "Draf terjemahan mesin, belum ditinjau penutur asli.\nMachine-translated draft, not yet reviewed by a native speaker.",
-                        )
-                    } else {
-                        radio
-                    };
-                    if radio.clicked() {
-                        self.set_lang(lang);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.weak("* draf mesin / machine draft");
-            });
-        });
     }
 
     /// How far an import has come, with its way out.
@@ -3118,6 +3250,7 @@ impl App {
     /// The questions that must be answered before going on.
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.formats_window(ctx);
+        self.about_window(ctx);
         self.crs_window(ctx);
         self.footprint_window(ctx);
         self.dem_window(ctx);

@@ -15,6 +15,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - STL, GLB and 3MF export now works for projects with more than one tile. These formats store f32, so precision is about 0.25 mm at 4 km from the origin and 4 mm at 50 km; OBJ and CityJSON keep full precision.
 - GeoTIFF DEM import (File > Import DEM (GeoTIFF), `.tif` and `.tiff`): a single-band GeoTIFF (pixel is area or point, nodata, any EPSG or geographic CRS) becomes terrain, one open surface per tile with class `Terrain`, in one undo step. The window shows the file, its size and CRS, and a grid step that is filled in so the result stays within 500,000 triangles (the limit; a larger value is refused), with the triangle count and the distance between points. A project without a CRS asks for it first, suggested from the DEM; the origin is the middle of the DEM, z = 0. Heights are used as they are: no vertical datum change, and footprints stay at z = 0. The file is read on the UI thread, so a very large file stalls the window briefly.
 
+- Native menu bar on macOS (system menu bar, with Cmd shortcuts) and Windows (window menu bar, with Ctrl shortcuts): File, Edit, View, Tools and Help, plus About, Language and Quit. On Linux the same menus are drawn inside the window. New shortcuts: Cmd/Ctrl+N (New) and Cmd/Ctrl+Q (Quit). Quit asks about unsaved changes first. An About window shows the version and the licence.
+
+### Changed
+- The project name and the unsaved-changes dot are in the window title (for example `city.hew • — WangunGIS`), not in the toolbar, on macOS and Windows.
+- On macOS and Windows, Undo, Redo, Cut, Copy, Paste and Select All from the menu or its shortcuts act on the text box you are typing in, not on the project.
+
 ### Removed
 - `.gltf` export. It wrote binary GLB bytes under a text name, so the file was unreadable. `.glb` remains.
 
