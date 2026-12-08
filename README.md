@@ -48,9 +48,11 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 
 Download the archive for your OS from the [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases) page. Archives are named `wangungis-<commit>-<os>.tar.gz` (Linux, macOS) or `.zip` (Windows), each with a matching `.sha256` file. Builds are unsigned.
 
+Installers (`.dmg`, Windows setup `.exe`, `.deb`) are also on the Releases page; see the [installation guide](docs/user/instalasi.md) (Indonesian).
+
 **Windows (x86_64).** Extract the zip and run `wangungis.exe`. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. If you get an error about `VCRUNTIME140.dll`, install the Microsoft Visual C++ Redistributable (x64).
 
-**macOS (Apple Silicon only).** There is no Intel build yet. The binary is not notarized, so remove the quarantine flag, or right-click it and choose **Open**:
+**macOS (Apple Silicon only).** There is no Intel build yet. The binary is not notarized, so remove the quarantine flag (right-click → Open no longer works on macOS 15 and later):
 
 ```bash
 tar -xzf wangungis-<commit>-macos-arm64.tar.gz
