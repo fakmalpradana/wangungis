@@ -68,6 +68,8 @@ pub enum Problem {
     Nothing,
     /// No CRS, or one that does not exist.
     Crs,
+    /// A DXF, whose unit scale gives metres, with a CRS that is not projected in metres.
+    DxfCrs,
     /// The height is not a number above 0.
     Height,
 }
@@ -92,7 +94,20 @@ pub struct ImportDialog {
     /// Typed: the fixed height, or the one for footprints without a usable attribute.
     pub height_text: String,
     pub id_field: Option<String>,
+    /// Meters per drawing unit, asked for a DXF only (`None`: not asked).
+    pub unit_m: Option<f64>,
+    /// A DXF that did not say its unit, so `unit_m` is a guess.
+    unit_unknown: bool,
 }
+
+/// The drawing units a DXF can be read in: symbol and meters per unit.
+const UNITS: [(&str, f64); 5] = [
+    ("m", 1.0),
+    ("cm", 0.01),
+    ("mm", 0.001),
+    ("ft", 0.3048),
+    ("in", 0.0254),
+];
 
 impl ImportDialog {
     /// `project_epsg`: the CRS of the open project, offered for a file with none.
@@ -100,7 +115,10 @@ impl ImportDialog {
         let selected = project_epsg.filter(|c| Crs::from_epsg(*c).is_ok());
         let query = selected.map_or_else(String::new, |c| c.to_string());
         let (hits, _) = crs::find(&query);
+        let dxf = name.to_ascii_lowercase().ends_with(".dxf");
         ImportDialog {
+            unit_m: dxf.then(|| source.unit_m.unwrap_or(1.0)),
+            unit_unknown: dxf && source.unit_m.is_none(),
             height_field: preselect(&source.field_names, &HEIGHT_NAMES),
             id_field: preselect(&source.field_names, &ID_NAMES),
             name,
@@ -143,8 +161,11 @@ impl ImportDialog {
         if self.source.footprints.is_empty() {
             return Err(Problem::Nothing);
         }
-        if !matches!(self.chosen(), Some(Ok(_))) {
+        let Some(Ok(crs)) = self.chosen() else {
             return Err(Problem::Crs);
+        };
+        if self.unit_m.is_some() && !crs.is_projected_metric() {
+            return Err(Problem::DxfCrs);
         }
         self.height().map(|_| ()).ok_or(Problem::Height)
     }
@@ -164,6 +185,9 @@ impl ImportDialog {
             },
             None => HeightRule::Fixed(default),
         };
+        if let Some(unit) = self.unit_m {
+            self.source.scale(unit);
+        }
         let source = std::mem::replace(
             &mut self.source,
             Source {
@@ -172,6 +196,7 @@ impl ImportDialog {
                 footprints: Vec::new(),
                 skipped: Vec::new(),
                 field_names: Vec::new(),
+                unit_m: None,
             },
         );
         Ok(Job {
@@ -220,6 +245,19 @@ impl ImportDialog {
                 self.crs_picker(ui);
             }
         }
+        if let Some(unit) = &mut self.unit_m {
+            let shown = UNITS.iter().find(|u| u.1.to_bits() == unit.to_bits());
+            egui::ComboBox::from_label(t("footprint.unit"))
+                .selected_text(shown.map_or("", |u| u.0))
+                .show_ui(ui, |ui| {
+                    for (name, m) in UNITS {
+                        ui.selectable_value(unit, m, name);
+                    }
+                });
+            if self.unit_unknown {
+                ui.weak(t("footprint.unit_unknown"));
+            }
+        }
         ui.separator();
         egui::ComboBox::from_label(t("footprint.height"))
             .selected_text(
@@ -255,6 +293,9 @@ impl ImportDialog {
         let valid = self.validate();
         if valid == Err(Problem::Nothing) {
             red(ui, t("footprint.none").to_owned());
+        }
+        if valid == Err(Problem::DxfCrs) {
+            red(ui, t("footprint.dxf_crs").to_owned());
         }
         ui.separator();
         let mut answer = Answer::Open;
@@ -473,6 +514,7 @@ mod tests {
             }],
             skipped: vec![],
             field_names: names(field_names),
+            unit_m: None,
         }
     }
 
@@ -639,6 +681,30 @@ mod tests {
         let mut d = dialog(&[], Some(Crs::wgs84()), None);
         d.source.footprints[0].outer = vec![[f64::NAN, 0.0]];
         assert_eq!(d.take_job().unwrap().bbox(), None);
+    }
+
+    #[test]
+    fn a_dxf_asks_its_unit_and_scales_before_the_job() {
+        let mut s = source(&[], None);
+        s.unit_m = Some(0.001);
+        let mut d = ImportDialog::new("a.DXF".into(), s, None);
+        assert_eq!(d.unit_m, Some(0.001));
+        assert!(!d.unit_unknown);
+        d.set_query("32749");
+        let job = d.take_job().unwrap();
+        assert_eq!(job.source.footprints[0].outer[2], [0.01, 0.01]);
+        // A DXF that says nothing is read as meters, and the window says so.
+        let d = ImportDialog::new("a.dxf".into(), source(&[], None), None);
+        assert_eq!(d.unit_m, Some(1.0));
+        assert!(d.unit_unknown);
+        // Metres only: a geographic or feet CRS would be scaled twice or in degrees.
+        let mut d = ImportDialog::new("a.dxf".into(), source(&[], Some(Crs::wgs84())), None);
+        assert_eq!(d.validate().err(), Some(Problem::DxfCrs));
+        assert_eq!(d.take_job().err(), Some(Problem::DxfCrs));
+        d.source.crs = Crs::from_epsg(32749).ok();
+        assert_eq!(d.validate(), Ok(()));
+        // GeoJSON and Shapefile are not asked.
+        assert_eq!(dialog(&[], None, None).unit_m, None);
     }
 
     #[test]

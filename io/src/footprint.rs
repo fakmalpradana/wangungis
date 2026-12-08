@@ -1,4 +1,4 @@
-//! Building footprints from GeoJSON and Shapefile (ADR-012).
+//! Building footprints from GeoJSON, Shapefile and DXF (ADR-012).
 //!
 //! Two steps. The `read_*` functions give footprints exactly as the file has
 //! them, in the file's CRS, with the file's attributes. [`to_local`] then moves
@@ -11,6 +11,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+use dxf::Drawing;
+use dxf::entities::EntityType;
+use dxf::enums::Units;
 use geojson::{GeoJson, GeometryValue, JsonObject, JsonValue};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::float::simplify::SimplifyShape;
@@ -18,6 +21,8 @@ use shapefile::dbase::{self, FieldValue};
 use shapefile::{PolygonRing, Shape, ShapeReader};
 use wangungis_geo::{Crs, Transformer};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
+
+use crate::SEGMENTS_PER_TURN;
 
 /// Two consecutive vertices closer than this (m) are one vertex. Hew merges
 /// points within 1e-9 m (`scene` docs), which is below what a footprint can
@@ -30,6 +35,11 @@ pub const MIN_VERTEX_SPACING_M: f64 = 1e-3;
 /// that small is a building or a courtyard, and slivers like it are what a
 /// self-intersection cleanup leaves behind.
 pub const MIN_RING_AREA_M2: f64 = 0.01;
+
+/// An entity's extrusion direction counts as +Z or -Z when its x and y are
+/// below this. CAD writes exactly (0, 0, ±1); 1e-9 only absorbs a text round
+/// trip. A tilted plane is not a footprint and is skipped.
+pub const DXF_AXIS_TOL: f64 = 1e-9;
 
 /// An attribute value. A null or absent attribute is not stored at all.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +91,23 @@ pub struct Source {
     /// Every attribute name, in the order the file lists them (GeoJSON: the
     /// order of the property maps, which is alphabetical).
     pub field_names: Vec<String>,
+    /// Meters per drawing unit, when the file says it (DXF `$INSUNITS`: inch,
+    /// foot, mm, cm, m). `None` for the other formats and for a DXF that says
+    /// nothing or says a unit this crate does not list. Not applied: see
+    /// [`Source::scale`].
+    pub unit_m: Option<f64>,
+}
+
+impl Source {
+    /// Multiplies every coordinate by `factor` (a unit change, before [`to_local`]).
+    pub fn scale(&mut self, factor: f64) {
+        for f in &mut self.footprints {
+            for p in f.outer.iter_mut().chain(f.holes.iter_mut().flatten()) {
+                p[0] *= factor;
+                p[1] *= factor;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +152,7 @@ pub fn read_geojson(bytes: &[u8]) -> Result<Source, FootprintError> {
         footprints: Vec::new(),
         skipped: Vec::new(),
         field_names: Vec::new(),
+        unit_m: None,
     };
     let (crs, crs_error) = geojson_crs(match &parsed {
         GeoJson::Geometry(g) => g.foreign_members.as_ref(),
@@ -361,6 +389,7 @@ pub fn read_shapefile(shp: &Path) -> Result<Source, FootprintError> {
         footprints: Vec::new(),
         skipped: Vec::new(),
         field_names,
+        unit_m: None,
     };
     for (i, shape) in shapes.iter().enumerate() {
         let rings = match shape {
@@ -459,6 +488,196 @@ fn dbf_fields(record: &dbase::Record) -> Vec<(String, Field)> {
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+// ---------------------------------------------------------------------- DXF
+
+/// Reads a DXF (ASCII or binary). Model-space entities only; each closed
+/// `LWPOLYLINE`, closed 2D `POLYLINE` (closed flag, or last vertex on the
+/// first) and `CIRCLE` is one footprint with an outer ring and no holes:
+/// nested or overlapping closed polylines stay separate footprints. Bulges are
+/// flattened with the export's density (48 segments per turn). Everything else
+/// (lines, open polylines, arcs, splines, text, `INSERT`, hatches, 3D
+/// polylines, meshes) is skipped as `NotPolygon`; fewer than 3 vertices is
+/// `Degenerate`, none `Empty`. Coordinates are OCS: an extrusion of (0,0,-1)
+/// mirrors x, any other non-+Z extrusion is skipped as `NotPolygon`.
+/// Elevation is ignored. `feature` is the entity's index in the file's
+/// entity list; paper-space entities are not footprints and not counted as
+/// skipped. The one field is `layer`. A DXF has no CRS: `crs` and `crs_error`
+/// are `None`. `unit_m` comes from `$INSUNITS`.
+pub fn read_dxf(bytes: &[u8]) -> Result<Source, FootprintError> {
+    let drawing = Drawing::load(&mut &*bytes).map_err(|e| FootprintError::Parse(e.to_string()))?;
+    let mut src = Source {
+        crs: None,
+        crs_error: None,
+        footprints: Vec::new(),
+        skipped: Vec::new(),
+        field_names: Vec::new(),
+        unit_m: match drawing.header.default_drawing_units {
+            Units::Inches => Some(0.0254),
+            Units::Feet => Some(0.3048),
+            Units::Millimeters => Some(0.001),
+            Units::Centimeters => Some(0.01),
+            Units::Meters => Some(1.0),
+            _ => None,
+        },
+    };
+    for (i, e) in drawing.entities().enumerate() {
+        if e.common.is_in_paper_space {
+            continue;
+        }
+        match dxf_ring(&e.specific) {
+            Ok(outer) => {
+                if src.field_names.is_empty() {
+                    src.field_names.push("layer".to_string());
+                }
+                src.footprints.push(Footprint {
+                    outer,
+                    holes: Vec::new(),
+                    fields: vec![("layer".to_string(), Field::Text(e.common.layer.clone()))],
+                    feature: i,
+                });
+            }
+            Err(why) => src.skipped.push((i, why)),
+        }
+    }
+    Ok(src)
+}
+
+/// The ring of a closed polyline or circle, in WCS x/y.
+fn dxf_ring(e: &EntityType) -> Result<Vec<[f64; 2]>, SkipReason> {
+    // Polyline flags: 2 curve-fit, 4 spline-fit, 8 3D, 16 mesh, 32 mesh closed
+    // in N, 64 polyface.
+    const NOT_2D: i32 = 2 | 4 | 8 | 16 | 32 | 64;
+    let (normal, ring) = match e {
+        EntityType::LwPolyline(p) => {
+            let v: Vec<_> = p.vertices.iter().map(|v| ([v.x, v.y], v.bulge)).collect();
+            if !p.is_closed() && !dxf_last_on_first(&v) {
+                return Err(SkipReason::NotPolygon);
+            }
+            (&p.extrusion_direction, dxf_flatten(v))
+        }
+        EntityType::Polyline(p) => {
+            let v: Vec<_> = p
+                .vertices()
+                .map(|v| ([v.location.x, v.location.y], v.bulge))
+                .collect();
+            if p.flags & NOT_2D != 0 || (!p.is_closed() && !dxf_last_on_first(&v)) {
+                return Err(SkipReason::NotPolygon);
+            }
+            (&p.normal, dxf_flatten(v))
+        }
+        EntityType::Circle(c) => {
+            let n = SEGMENTS_PER_TURN as usize;
+            let ring: Vec<[f64; 2]> = (0..n)
+                .map(|k| {
+                    let a = std::f64::consts::TAU * k as f64 / n as f64;
+                    [
+                        c.center.x + c.radius * a.cos(),
+                        c.center.y + c.radius * a.sin(),
+                    ]
+                })
+                .collect();
+            let ok = c.center.x.is_finite()
+                && c.center.y.is_finite()
+                && c.radius.is_finite()
+                && c.radius > 0.0
+                && ring.iter().flatten().all(|v| v.is_finite());
+            (&c.normal, ok.then_some(ring).ok_or(SkipReason::Degenerate))
+        }
+        _ => return Err(SkipReason::NotPolygon),
+    };
+    // Written so that a NaN component fails every bound and is rejected.
+    let flat = normal.x.abs() <= DXF_AXIS_TOL
+        && normal.y.abs() <= DXF_AXIS_TOL
+        && (normal.z.abs() - 1.0).abs() <= DXF_AXIS_TOL;
+    if !flat {
+        return Err(SkipReason::NotPolygon);
+    }
+    let mut ring = ring?;
+    if normal.z < 0.0 {
+        // Arbitrary Axis Algorithm for (0,0,-1): Ax = (-1,0,0), Ay = (0,1,0).
+        for p in &mut ring {
+            p[0] = -p[0];
+        }
+    }
+    Ok(ring)
+}
+
+/// Whether the last vertex repeats the first. Exact up to [`DXF_AXIS_TOL`]:
+/// CAD writes the closing vertex as the same number, and a length in
+/// millimeters or degrees is not comparable to a meter threshold before the
+/// unit scale and the CRS change (`to_local` merges close vertices afterwards).
+fn dxf_last_on_first(v: &[([f64; 2], f64)]) -> bool {
+    match (v.first(), v.last()) {
+        (Some(a), Some(b)) if v.len() > 1 => {
+            (a.0[0] - b.0[0]).abs() <= DXF_AXIS_TOL && (a.0[1] - b.0[1]).abs() <= DXF_AXIS_TOL
+        }
+        _ => false,
+    }
+}
+
+/// Vertices with bulges (the bulge of vertex k bends the edge to k+1, the last
+/// one the closing edge) as a ring with every arc flattened. Closing
+/// duplicates at the end are dropped. Two vertices with bulges are enough (a
+/// donut is two half circles); fewer than 3 points after flattening is
+/// `Degenerate`.
+fn dxf_flatten(mut v: Vec<([f64; 2], f64)>) -> Result<Vec<[f64; 2]>, SkipReason> {
+    if v.is_empty() {
+        return Err(SkipReason::Empty);
+    }
+    if v.iter()
+        .any(|(p, b)| !(p[0].is_finite() && p[1].is_finite() && b.is_finite()))
+    {
+        return Err(SkipReason::Degenerate);
+    }
+    while dxf_last_on_first(&v) {
+        v.pop();
+    }
+    if v.len() < 2 {
+        return Err(SkipReason::Degenerate);
+    }
+    let mut ring = Vec::with_capacity(v.len());
+    for (k, &(a, bulge)) in v.iter().enumerate() {
+        ring.push(a);
+        let b = v[(k + 1) % v.len()].0;
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let chord = dx.hypot(dy);
+        if !chord.is_finite() {
+            return Err(SkipReason::Degenerate);
+        }
+        // Sweep, positive counter-clockwise.
+        let sweep = 4.0 * bulge.atan();
+        let n =
+            (f64::from(SEGMENTS_PER_TURN) * sweep.abs() / std::f64::consts::TAU).ceil() as usize;
+        // A straight edge, or no edge, has no arc points.
+        if chord <= 0.0 || n < 2 {
+            continue;
+        }
+        // The centre lies left of a counter-clockwise chord, (chord/2)/tan(sweep/2)
+        // = chord(1-b^2)/(4b) away; exactly 0 for a half circle.
+        let h = chord * (1.0 - bulge * bulge) / (4.0 * bulge);
+        let c = [
+            (a[0] + b[0]) / 2.0 - dy / chord * h,
+            (a[1] + b[1]) / 2.0 + dx / chord * h,
+        ];
+        if !(c[0].is_finite() && c[1].is_finite()) {
+            return Err(SkipReason::Degenerate);
+        }
+        for j in 1..n {
+            let (s, co) = (sweep * j as f64 / n as f64).sin_cos();
+            let (rx, ry) = (a[0] - c[0], a[1] - c[1]);
+            let p = [c[0] + rx * co - ry * s, c[1] + rx * s + ry * co];
+            if !(p[0].is_finite() && p[1].is_finite()) {
+                return Err(SkipReason::Degenerate);
+            }
+            ring.push(p);
+        }
+    }
+    if ring.len() < 3 {
+        return Err(SkipReason::Degenerate);
+    }
+    Ok(ring)
 }
 
 // ------------------------------------------------------------------ project

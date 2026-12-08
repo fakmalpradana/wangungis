@@ -3206,6 +3206,46 @@ fn a_shapefile_without_a_crs_waits_for_an_epsg() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A DXF in millimeters, without a CRS: the unit is prefilled from the file, the window
+/// waits for an EPSG, and the buildings come out scaled to meters.
+#[test]
+fn dxf_footprints_in_millimeters() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-dxf");
+    let file = dir.join("denah.dxf");
+    // One closed LWPOLYLINE of 20 m x 10 m, drawn in millimeters, and a LINE.
+    let text = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+        0\nLWPOLYLINE\n8\nGEDUNG\n90\n4\n70\n1\n10\n430000000\n20\n9137000000\n10\n430020000\n20\n9137000000\n\
+        10\n430020000\n20\n9137010000\n10\n430000000\n20\n9137010000\n\
+        0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&file, text).unwrap();
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(
+        d.text.contains("1 poligon bisa diimpor, 1 dilewati"),
+        "{}",
+        d.text
+    );
+    assert!(d.text.contains("Berkas tidak menyebut CRS"), "{}", d.text);
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    assert_eq!(dialog.unit_m, Some(0.001));
+    dialog.set_query("EPSG:32749");
+    d.app.footprint_ok();
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    assert_eq!(solids(&d), 1);
+    d.frame(vec![]);
+    let (lo, hi) = d.app.bounds().unwrap();
+    assert!((hi[0] - lo[0] - 20.0).abs() <= 1e-3, "{lo:?} {hi:?}");
+    assert!((hi[1] - lo[1] - 10.0).abs() <= 1e-3, "{lo:?} {hi:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Work but no CRS: refused with the reason, nothing added. The same file goes into an
 /// empty project. Cancel at the CRS window imports nothing.
 #[test]

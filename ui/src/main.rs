@@ -1961,6 +1961,7 @@ impl Dialog {
                     &["geojson", "json", "GEOJSON", "JSON"],
                 )
                 .add_filter("Shapefile (.shp)", &["shp", "SHP"])
+                .add_filter("DXF (.dxf)", &["dxf", "DXF"])
                 .pick_file(),
             Dialog::Export => window
                 .set_title(t("dialog.export_title"))
@@ -1982,7 +1983,11 @@ const FILE_FORMATS: [(&str, &str, &str); 9] = [
     ("format.action_export", ".3mf", "format.3mf"),
     ("format.action_export", ".city.json", "format.cityjson"),
     ("format.action_import", ".las", "format.las"),
-    ("format.action_import", ".geojson, .shp", "format.footprint"),
+    (
+        "format.action_import",
+        ".geojson, .shp, .dxf",
+        "format.footprint",
+    ),
 ];
 
 /// Where a sidecar goes: `.prj` replaces the export's last extension (`house.obj` -> `house.prj`);
@@ -2733,15 +2738,22 @@ impl App {
         }
         self.error = None;
         self.notice = None;
-        let is_shp = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("shp"));
-        let read = if is_shp {
+        let ext = |want| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(want))
+        };
+        let read = if ext("shp") {
             wangungis_io::read_shapefile(path)
         } else {
             std::fs::read(path)
                 .map_err(|e| wangungis_io::FootprintError::Unreadable(e.to_string()))
-                .and_then(|bytes| wangungis_io::read_geojson(&bytes))
+                .and_then(|bytes| {
+                    if ext("dxf") {
+                        wangungis_io::read_dxf(&bytes)
+                    } else {
+                        wangungis_io::read_geojson(&bytes)
+                    }
+                })
         };
         match read {
             Ok(source) => {
