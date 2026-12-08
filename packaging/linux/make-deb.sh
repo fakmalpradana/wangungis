@@ -9,8 +9,10 @@ bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
-version=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version[ ]*=/{gsub(/"/,"",$3);print $3;exit}' "$root/Cargo.toml")
+version=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version[ ]*=/{gsub(/["\r]/,"",$3);print $3;exit}' "$root/Cargo.toml")
 [ -n "$version" ] || { echo "cannot read version from Cargo.toml" >&2; exit 1; }
+# Debian sorts "-rc" after the release; "~" sorts before it.
+version=${version/-/\~}
 
 mkdir -p "$outdir"
 outdir=$(cd "$outdir" && pwd)
@@ -38,21 +40,23 @@ chmod 644 "$doc/copyright"
 # (dpkg-shlibdeps needs a debian/ source tree; this gives the same answer here).
 deps=""
 for soname in $(objdump -p "$bin" | awk '/NEEDED/{print $2}'); do
-  path=$(ldconfig -p | awk -v s="$soname" '$1==s{print $NF;exit}')
+  path=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | awk -v s="$soname" '$1==s && /x86-64/{print $NF;exit}')
   [ -n "$path" ] || { echo "cannot resolve $soname" >&2; exit 1; }
-  p=$(dpkg -S "$(readlink -f "$path")" | head -n1 | cut -d: -f1)
+  real=$(readlink -f "$path")
+  # usr-merge: dpkg may still list the file under /lib; skip diversion lines.
+  p=$( { dpkg -S "$real" 2>/dev/null || dpkg -S "${real#/usr}" 2>/dev/null || true; } | grep -v '^diversion ' | head -n1 | cut -d: -f1)
   [ -n "$p" ] || { echo "no package owns $path" >&2; exit 1; }
   deps="$deps $p"
 done
 # libc6 gets a version floor from the build host's glibc (Ubuntu 24.04 runner).
-glibc=$(dpkg-query -W -f='${Version}' libc6 | sed 's/-.*//')
+glibc=$(dpkg-query -W -f='${Version}' libc6:amd64 | sed 's/-.*//')
 depends="libc6 (>= $glibc)"
 for p in $(printf '%s\n' "$deps" | tr ' ' '\n' | sort -u | grep -v -x libc6 || true); do
   depends="$depends, $p"
 done
 # Part 2: libraries winit and wgpu dlopen at runtime, invisible to objdump:
 # Vulkan or GL for rendering; xkbcommon, Wayland and X11 for windowing and input.
-depends="$depends, libvulkan1 | libgl1, libxkbcommon0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2"
+depends="$depends, libvulkan1 | libgl1, libegl1, libwayland-egl1, libxkbcommon0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2"
 
 size=$(du -sk "$pkg" | cut -f1)
 mkdir "$pkg/DEBIAN"

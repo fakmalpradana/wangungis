@@ -96,7 +96,7 @@ jobs:
             choco install nsis -y --no-progress
             export PATH="$PATH:/c/Program Files (x86)/NSIS"
           fi
-          ver=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version[ ]*=/{gsub(/"/,"",$3);print $3;exit}' Cargo.toml)
+          ver=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version[ ]*=/{gsub(/["\r]/,"",$3);print $3;exit}' Cargo.toml)
           [ -n "$ver" ]
           src="$PWD/nsis-src"
           mkdir "$src" dist-installer
@@ -115,13 +115,15 @@ jobs:
           $setup = (Resolve-Path "dist-installer/$env:SETUP").Path
           $dir = Join-Path $env:RUNNER_TEMP 'wangungis-install'
           # NSIS: /D must be the last argument and must not be quoted.
-          Start-Process -FilePath $setup -ArgumentList '/S', "/D=$dir" -Wait
+          $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
           if (-not (Test-Path "$dir\wangungis.exe")) { throw 'install failed: wangungis.exe missing' }
           if (-not (Test-Path "$dir\uninstall.exe")) { throw 'install failed: uninstall.exe missing' }
           # Run a copy with _?= so the uninstaller is synchronous (it otherwise relaunches itself and returns early).
           $un = Join-Path $env:RUNNER_TEMP 'un.exe'
           Copy-Item "$dir\uninstall.exe" $un
-          Start-Process -FilePath $un -ArgumentList '/S', "_?=$dir" -Wait
+          $p = Start-Process -FilePath $un -ArgumentList '/S', "_?=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstaller exit code $($p.ExitCode)" }
           if (Test-Path "$dir\wangungis.exe") { throw 'uninstall failed: wangungis.exe still present' }
 
       - uses: actions/upload-artifact@v4

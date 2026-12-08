@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
 # Product version from the root Cargo.toml [workspace.package].
-version=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version[ ]*=/{gsub(/"/,"",$3);print $3;exit}' "$root/Cargo.toml")
+version=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version[ ]*=/{gsub(/["\r]/,"",$3);print $3;exit}' "$root/Cargo.toml")
 [ -n "$version" ] || { echo "cannot read version from Cargo.toml" >&2; exit 1; }
 
 mkdir -p "$outdir"
@@ -28,6 +28,8 @@ cp "$root/LICENSE" "$root"/ui/fonts/OFL-*.txt "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/g" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
+# Copied files may carry xattrs that make codesign fail.
+xattr -cr "$app"
 # Ad-hoc signature: no paid identity, but arm64 macOS refuses unsigned code.
 (cd "$stage" && codesign --force --deep --sign - WangunGIS.app)
 codesign --verify --strict --verbose=2 "$app"
