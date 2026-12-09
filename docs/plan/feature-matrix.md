@@ -76,7 +76,7 @@ Legenda:
 | 45 | Tags (visibilitas, warna) | ✓ | ✓ | M | S | 0.1 | — | U | T | parsial |
 | 46 | Outliner | ✓ | ✓ | M | M | 0.1 | — | U P E | T | parsial |
 | 47 | Scenes (kamera, tag, style tersimpan) | ✓ | ✓ | S | M | 0.5 | — | U | T | belum |
-| 48 | Entity Info / atribut objek | ✓ | ? | M | S | 0.2 | — | U | T | belum |
+| 48 | Entity Info / atribut objek | ✓ | ? | M | S | 0.2 | — | U | T | selesai (v0.2) |
 
 ## Material
 
@@ -100,11 +100,11 @@ Legenda:
 
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 57 | Proyek ber-CRS (EPSG) + origin `f64` | P | – | M | M | 0.2 | PROJ | U P | T+R | belum |
-| 58 | Reprojection saat impor | – | – | M | M | 0.2 | PROJ | U | R | belum |
-| 59 | Impor GeoJSON | – | – | M | S | 0.2 | geojson crate | U | R | belum |
-| 60 | Impor Shapefile | – | – | M | S | 0.2 | shapefile crate / GDAL | U | R | belum |
-| 61 | Impor GeoTIFF/DEM sebagai terrain | P | – | S | M | 0.2 | GDAL/tiff crate | U G | R | belum |
+| 57 | Proyek ber-CRS (EPSG) + origin `f64` | P | – | M | M | 0.2 | proj4rs | U P | T+R | selesai (v0.2) |
+| 58 | Reprojection saat impor | – | – | M | M | 0.2 | proj4rs | U | R | selesai (v0.2) |
+| 59 | Impor GeoJSON | – | – | M | S | 0.2 | geojson crate | U | R | selesai (v0.2) |
+| 60 | Impor Shapefile | – | – | M | S | 0.2 | shapefile crate | U | R | selesai (v0.2) |
+| 61 | Impor GeoTIFF/DEM sebagai terrain | P | – | S | M | 0.2 | tiff crate | U G | R | selesai (v0.2) |
 | 62 | Impor OSM | P | – | C | M | 0.2 | osmpbf crate (asumsi) | U | R | belum |
 | 63 | Basemap/ortofoto sebagai referensi | P | P | C | M | 0.3 | GDAL | G | R | belum |
 | 64 | Impor point cloud (LAS/LAZ) | P | – | C | L | 0.1 | las crate (ADR-009) | U B | R | parsial (LAS; LAZ, reproyeksi, dan warna per kelas belum) |
@@ -113,8 +113,8 @@ Legenda:
 
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 65 | LOD1 batch: extrude footprint dari atribut tinggi | – | – | M | M | 0.2 | i_overlay | U P V | T+R | belum |
-| 66 | Pembersihan footprint (self-intersection, hole) | – | – | M | M | 0.2 | i_overlay | U P | T+R | belum |
+| 65 | LOD1 batch: extrude footprint dari atribut tinggi | – | – | M | M | 0.2 | i_overlay | U P V | T+R | selesai (v0.2) |
+| 66 | Pembersihan footprint (self-intersection, hole) | – | – | M | M | 0.2 | i_overlay | U P | T+R | selesai (v0.2) |
 | 67 | Atap flat / shed | P | – | M | M | 0.3 | — | U P V | T | belum |
 | 68 | Atap gable / hip pada footprint persegi | P | – | M | L | 0.3 | straight skeleton (asumsi crate) | U P V | T | belum |
 | 69 | Atap hip/gable pada footprint L/T/U (straight skeleton) | – | – | S | XL | 0.3 | straight skeleton | U P V | T | belum |
@@ -130,21 +130,21 @@ Legenda:
 | 79 | Library komponen LOD3 | P | P | S | M | 0.4 | — | U | T | belum |
 | 80 | Multi-LOD per bangunan | – | – | M | L | 0.4 | — | U V | T | belum |
 | 81 | Generalisasi LOD3→LOD2→LOD1 | – | – | S | XL | 0.4 | — | U P V | T | belum |
-| 82 | Atribut bangunan (CityGML: fungsi, tahun, tinggi) | – | – | M | S | 0.2 | — | U V | T | belum |
+| 82 | Atribut bangunan (CityGML: fungsi, tahun, tinggi) | – | – | M | S | 0.2 | — | U V | T | selesai (v0.2) |
 
 ## I/O
 
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 83 | Save/load format native berversi | ✓ | ✓ | M | M | 0.1 | serde, zip | U P E | T+R | parsial |
-| 84 | Ekspor CityJSON 2.0 | – | – | M | M | 0.2 | serde, cjval | U V | T+R | belum |
+| 84 | Ekspor CityJSON 2.0 | – | – | M | M | 0.2 | serde, cjval | U V | T+R | selesai (v0.2) |
 | 85 | Impor CityJSON + round-trip tanpa kehilangan | – | – | M | M | 0.2 | serde_json (+ cjseq untuk CityJSONSeq) | U V | T+R | belum |
 | 86 | Ekspor CityGML 2.0 | P | – | M | M | 0.3 | citygml-tools (konversi; Java 17+) | U V | R | belum |
 | 87 | Ekspor CityGML 3.0 | – | – | C | M | 0.3 | citygml-tools | U V | R | belum |
 | 88 | Ekspor 3D Tiles 1.1 | – | – | S | M | 0.3 | tyler | U | R | belum |
 | 89 | glTF/GLB impor-ekspor | P | ✓ | M | S | 0.1 | gltf crate | U | R | parsial |
 | 90 | OBJ/STL ekspor | ✓ | P (STL saja) | S | S | 0.1 | — | U | R | parsial |
-| 91 | DXF impor (footprint dari CAD) | ✓ | – | S | M | 0.2 | dxf crate | U | R | belum |
+| 91 | DXF impor (footprint dari CAD) | ✓ | – | S | M | 0.2 | dxf crate | U | R | sebagian (v0.2, sisa GH #67) |
 | 92 | IFC ekspor dasar | ✓ | – | C | L | 0.5 | IfcOpenShell (Python) | U V | R | belum |
 | 93 | USD/USDZ ekspor | P | ✓ | W | M | — | — | — | R | belum |
 

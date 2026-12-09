@@ -19,13 +19,16 @@ Exit criteria still open:
 Deferred past v0.1: customizable shortcuts (#97), full parallel projection (#33).
 
 ### v0.2 — Geospatial + LOD1
-CRS-aware projects (EPSG + `f64` origin, PROJ), reprojection on import, GeoJSON / Shapefile / DXF / GeoTIFF import, batch LOD1 extrusion from footprint heights, footprint cleanup, building attributes, CityJSON 2.0 export and import, headless CLI, culling and instancing.
+CRS-aware projects (EPSG + `f64` origin) using the pure-Rust `proj4rs` engine through the `geo` crate ([ADR-012](docs/adr/ADR-012-crs.md)), reprojection on import (XY only, heights unchanged), GeoJSON / Shapefile / DXF / GeoTIFF DEM import, batch LOD1 extrusion from footprint heights, footprint cleanup, building attributes, read-only Entity Info, CityJSON 2.0 export, and georeference sidecars for mesh export. DXF import covers closed polylines and circles; open lines and blocks are tracked in #67.
+
+Moved out of v0.2 into GitHub issues: CityJSON import and round-trip (#74, needs a new Hew pin for per-face semantics), the headless CLI (#72) and OSM import (#75).
 
 Exit criteria:
-- Import 10,000 footprints with heights into LOD1 in ≤ 30 s on an Apple M4.
-- Projects in EPSG:32748/32749 (UTM, Indonesia) and EPSG:28992 (Netherlands) work without drift.
-- CityJSON export passes `cjval` and `val3dity` 100%.
-- Orbit at ≥ 60 FPS with 1M faces.
+- Met: 10,000 footprints with heights into LOD1 in ≤ 30 s on Apple Silicon. Measured 0.16 s in a release-mode test.
+- Met: projects in UTM, TM-3, EPSG:3857 and EPSG:28992 work without drift. Measured within 0.07 mm of PROJ for UTM/TM-3/3857 and within 6 mm for EPSG:28992 (tests in `geo`).
+- Met: CityJSON export passes `cjval` and `val3dity` (CI job `validate-lod`).
+- Open: orbit at ≥ 60 FPS with 1M faces. Not measured yet; depends on culling and instancing (#71).
+- Moved: 3D BAG round-trip goes with CityJSON import (#74).
 
 ### v0.3 — LOD2
 Roof templates (flat, shed, gable, hip; L/T/U footprints via straight skeleton; mansard; overhang), surface semantics (Ground/Wall/Roof) with automatic classification, live validation (watertight, planarity, orientation), boolean solids and Intersect Faces, CityGML 2.0 and 3D Tiles 1.1 export.
@@ -46,12 +49,12 @@ Open tasks are GitHub issues labelled [`help wanted`](https://github.com/fakmalp
 
 | Area | Crate | Examples |
 |---|---|---|
-| Rendering | `render` | Solid Push/Pull preview, wireframe and X-ray face styles (#35), culling and instancing (#37), section planes (#39) |
+| Rendering | `render` | Solid Push/Pull preview, wireframe and X-ray face styles (#35), culling and instancing (#71), section planes (#39) |
 | Tools and inference | `tools` | Drawing on planes across group boundaries, mirror (#18), customizable shortcuts (#97) |
 | Components | `tools`, `render` | Show other copies while one component is being edited |
 | Point clouds | `pointcloud` | Per-class filtering, cache cleanup, LAZ (needs an ADR) |
 | Packaging | `ui`, CI | macOS `.app` bundle with `icon.icns`, Linux `.desktop` file ([ADR-011](docs/adr/ADR-011-ikon-aplikasi.md)) |
 | Performance | all | Benchmark harness and a regression threshold (the project has none yet) |
-| Geospatial I/O (v0.2) | new `geo` crate | CityJSON 2.0 export (#84), CRS projects with PROJ (#57) |
+| Geospatial I/O | `io`, `geo` | CityJSON import (#74), OSM import (#75), DXF lines and blocks (#67), headless CLI (#72) |
 
 Geometry-heavy work (Hew wrappers, inference, tolerances) is reviewed with extra care: see [CONTRIBUTING.md](CONTRIBUTING.md).
