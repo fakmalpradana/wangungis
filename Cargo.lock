@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "wangungis"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "inference",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "wangungis-geo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crs-definitions",
  "proj4rs",
@@ -3217,14 +3217,14 @@ dependencies = [
 
 [[package]]
 name = "wangungis-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "wangungis-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dxf",
  "geojson",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "wangungis-pointcloud"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "las",
@@ -3257,7 +3257,7 @@ dependencies = [
 
 [[package]]
 name = "wangungis-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "kernel",
@@ -3270,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "wangungis-scene"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernel",
  "proptest",
@@ -3281,7 +3281,7 @@ dependencies = [
 
 [[package]]
 name = "wangungis-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inference",
  "kernel",
