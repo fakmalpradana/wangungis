@@ -3520,6 +3520,7 @@ dependencies = [
  "wangungis-geo",
  "wangungis-i18n",
  "wangungis-io",
+ "wangungis-lod",
  "wangungis-pointcloud",
  "wangungis-render",
  "wangungis-scene",
@@ -3578,6 +3579,7 @@ dependencies = [
  "tessellate",
  "tiff",
  "wangungis-geo",
+ "wangungis-lod",
  "wangungis-scene",
  "wangungis-tools",
 ]

@@ -10,6 +10,7 @@ use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId};
 use wangungis_geo::{Crs, CrsError};
 use wangungis_i18n::{t, tf};
 use wangungis_io::{Field, Footprint, HeightRule, SkipReason, Source, to_local};
+use wangungis_lod::Surface;
 use wangungis_scene::{NS, ProjectOrigin};
 use wangungis_tools::vcb::{self, Vcb};
 use wangungis_tools::{EditError, Prism};
@@ -468,7 +469,8 @@ pub fn report(added: usize, skipped: &[&'static str], defaulted: usize) -> Strin
 // ---------------------------------------------------------------- Entity Info
 
 /// The `wangungis` attributes of a top-level node as (key, value) lines, in key
-/// order. Nothing for a node that has none.
+/// order, then for a `Building` one more line: how many of its faces are
+/// ground, wall and roof (the rule of the CityJSON semantics). Nothing for a node that has none.
 pub fn entity_rows(doc: &Document, node: NodeId) -> Vec<(String, String)> {
     let entity = match node {
         NodeId::Object(o) => EntityRef::Object(o),
@@ -478,9 +480,42 @@ pub fn entity_rows(doc: &Document, node: NodeId) -> Vec<(String, String)> {
     let Ok(Some(dict)) = doc.attr_get(&AttrTarget::Entity(entity)) else {
         return Vec::new();
     };
-    dict.get(NS)
-        .map(|keys| keys.iter().map(|(k, v)| (k.clone(), show(v))).collect())
-        .unwrap_or_default()
+    let Some(keys) = dict.get(NS) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(String, String)> = keys.iter().map(|(k, v)| (k.clone(), show(v))).collect();
+    let building = matches!(keys.get("class"), Some(AttrValue::Text(c)) if c == "Building");
+    if let NodeId::Object(id) = node
+        && building
+        && let Some(obj) = doc.object(id)
+    {
+        let rings = obj.faces().values().map(|f| {
+            obj.loop_positions(f.outer_loop)
+                .map(|p| [p.x, p.y, p.z])
+                .collect::<Vec<_>>()
+        });
+        let [ground, wall, roof] = surface_counts(rings);
+        rows.push((
+            t("info.surfaces").to_owned(),
+            tf("info.surfaces_value", &[&ground, &wall, &roof]),
+        ));
+    }
+    rows
+}
+
+/// Faces that are ground, wall and roof, from their outer rings (counter-clockwise
+/// seen from outside). A face without a surface kind counts nowhere.
+fn surface_counts(rings: impl Iterator<Item = Vec<[f64; 3]>>) -> [usize; 3] {
+    let mut n = [0; 3];
+    for ring in rings {
+        match wangungis_lod::classify(wangungis_lod::newell_normal(&ring)) {
+            Some(Surface::Ground) => n[0] += 1,
+            Some(Surface::Wall) => n[1] += 1,
+            Some(Surface::Roof) => n[2] += 1,
+            None => {}
+        }
+    }
+    n
 }
 
 /// A value as one line of text.
@@ -497,6 +532,85 @@ fn show(value: &AttrValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_rows_count_surfaces_of_a_building_only() {
+        use wangungis_scene::project::Project;
+        use wangungis_tools::{RoofKind, Scene};
+        let origin = ProjectOrigin {
+            epsg: 32749,
+            origin: [430_000.0, 9_150_000.0, 0.0],
+        };
+        let prism = |x: f64, class: Option<&str>| Prism {
+            outer: vec![[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 6.0], [x, 6.0]],
+            holes: vec![],
+            height: 3.0,
+            attrs: class
+                .map(|c| vec![("class".to_owned(), AttrValue::Text(c.into()))])
+                .unwrap_or_default(),
+        };
+        let mut s = Scene::new(Project::new(Some(origin)).unwrap());
+        s.add_footprints(&[prism(0.0, Some("Building")), prism(30.0, None)])
+            .unwrap();
+        let key = *s.project().tiles.keys().next().unwrap();
+        let ids = s.project().tiles[&key].visible_object_ids();
+        let rows = |s: &Scene, o| {
+            entity_rows(&s.project().tiles[&key], NodeId::Object(o))
+                .into_iter()
+                .find(|r| r.0 == t("info.surfaces"))
+                .map(|r| r.1)
+        };
+        // Which of the two is the building: the one with a class.
+        let has_class = |s: &Scene, o| {
+            entity_rows(&s.project().tiles[&key], NodeId::Object(o))
+                .iter()
+                .any(|r| r.0 == "class")
+        };
+        let building = *ids.iter().find(|&&o| has_class(&s, o)).unwrap();
+        let plain = *ids.iter().find(|&&o| !has_class(&s, o)).unwrap();
+        // A box has 1 ground, 4 walls, 1 flat top.
+        assert_eq!(
+            rows(&s, building),
+            Some(tf("info.surfaces_value", &[&1, &4, &1]))
+        );
+        assert_eq!(rows(&s, plain), None);
+        // With a gable roof: 1 ground, 4 walls (two are gables), 2 roof planes.
+        let roofed = s.apply_roof(key, building, RoofKind::Gable, 2.5).unwrap();
+        assert_eq!(
+            rows(&s, roofed),
+            Some(tf("info.surfaces_value", &[&1, &4, &2]))
+        );
+        // A roofed solid that is not a building gets no row.
+        let roofed = s.apply_roof(key, plain, RoofKind::Gable, 2.5).unwrap();
+        assert_eq!(rows(&s, roofed), None);
+    }
+
+    #[test]
+    fn surfaces_are_counted_by_kind() {
+        let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]];
+        let rings = |kind, ridge| {
+            let p = wangungis_lod::roof_solid_polygon(
+                std::slice::from_ref(&rect),
+                0.0,
+                3.0,
+                kind,
+                ridge,
+            )
+            .unwrap();
+            p.faces
+                .iter()
+                .map(|f| f.iter().map(|&i| p.positions[i]).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        // Gable: bottom; two long walls and two gable walls; two roof planes.
+        let gable = rings(wangungis_lod::RoofKind::Gable, 2.5);
+        assert_eq!(surface_counts(gable.into_iter()), [1, 4, 2]);
+        let flat = rings(wangungis_lod::RoofKind::Flat, 0.0);
+        assert_eq!(surface_counts(flat.into_iter()), [1, 4, 1]);
+        // A ring with no area counts nowhere.
+        let line = vec![vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]];
+        assert_eq!(surface_counts(line.into_iter()), [0, 0, 0]);
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()

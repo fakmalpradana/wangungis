@@ -1,0 +1,173 @@
+//! Surface semantics of a LOD2 solid: which face is ground, wall or roof.
+//! One rule for the exporter, the Entity Info panel and the roof validator.
+
+use crate::RoofKind;
+
+/// A face looking down this close to vertical (cosine) is a ground surface.
+pub const GROUND_COS: f64 = 0.99;
+
+/// A face looking up with a unit normal z above this is a roof, sloped or
+/// flat; anything else not ground is a wall.
+pub const ROOF_MIN_Z: f64 = 0.1;
+
+/// The steepest roof the builders make: unit normal z of 80 degrees from
+/// the vertical (cos 80). It is a margin over [`ROOF_MIN_Z`], so rounding to
+/// the millimetre at export cannot turn a roof into a wall.
+pub const ROOF_BUILD_MIN_Z: f64 = 0.173_648_177_666_930_35;
+
+/// Largest |unit normal z| of a wall the builders make: they are vertical.
+pub const WALL_MAX_Z: f64 = 1e-6;
+
+/// CityGML surface class of a face. The order (ground, roof, wall) is the
+/// order of the surface list the exporter writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Surface {
+    Ground,
+    Roof,
+    Wall,
+}
+
+impl Surface {
+    /// The CityJSON semantic surface type.
+    pub fn cityjson_type(self) -> &'static str {
+        match self {
+            Surface::Ground => "GroundSurface",
+            Surface::Roof => "RoofSurface",
+            Surface::Wall => "WallSurface",
+        }
+    }
+}
+
+/// Newell normal of a ring (twice the area vector), summed relative to
+/// `ring[0]` so large coordinates lose no precision. The outer ring must run
+/// counter-clockwise seen from outside, so the normal points outward.
+pub fn newell_normal(ring: &[[f64; 3]]) -> [f64; 3] {
+    let mut n = [0.0; 3];
+    let Some(&c0) = ring.first() else {
+        return n;
+    };
+    for k in 0..ring.len() {
+        let (p, q) = (ring[k], ring[(k + 1) % ring.len()]);
+        let a = [p[0] - c0[0], p[1] - c0[1], p[2] - c0[2]];
+        let b = [q[0] - c0[0], q[1] - c0[1], q[2] - c0[2]];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    n
+}
+
+/// The surface kind of an outward (not necessarily unit) normal: ground when
+/// it points down within [`GROUND_COS`], roof when its unit z is above
+/// [`ROOF_MIN_Z`], wall otherwise. `None` for a zero or non-finite normal.
+///
+/// The underside of an overhang (downward, unit z under -0.99) reads as
+/// ground. Overhangs are not built yet (M8), so that is a non-goal.
+pub fn classify(normal: [f64; 3]) -> Option<Surface> {
+    if normal.iter().any(|c| !c.is_finite()) {
+        return None;
+    }
+    let m = normal.iter().fold(0.0_f64, |a, c| a.max(c.abs()));
+    if m == 0.0 {
+        return None;
+    }
+    // Scaled first, so squares neither overflow nor vanish.
+    let s = normal.map(|c| c / m);
+    let z = s[2] / (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    Some(if z < -GROUND_COS {
+        Surface::Ground
+    } else if z > ROOF_MIN_Z {
+        Surface::Roof
+    } else {
+        Surface::Wall
+    })
+}
+
+/// The LOD of a solid: 2 when it has a known roof kind (`wangungis.roof`),
+/// else the explicit `wangungis.lod` if it is 1 or 2, else 1.
+pub fn lod_of(explicit: Option<i64>, roof: Option<&str>) -> u8 {
+    if roof.and_then(RoofKind::parse).is_some() {
+        2
+    } else {
+        match explicit {
+            Some(2) => 2,
+            _ => 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_table() {
+        use Surface::*;
+        let cases: [([f64; 3], Option<Surface>); 14] = [
+            ([0.0, 0.0, -5.0], Some(Ground)),
+            ([0.0, 0.0, 5.0], Some(Roof)),
+            ([3.0, 0.0, 4.0], Some(Roof)),
+            ([99.0, 0.0, 11.0], Some(Roof)),
+            ([100.0, 0.0, 5.0], Some(Wall)),
+            ([5.0, 0.0, 0.0], Some(Wall)),
+            ([3.0, 0.0, -4.0], Some(Wall)),
+            ([0.0, 0.0, 1e200], Some(Roof)),
+            ([1e200, 0.0, 0.0], Some(Wall)),
+            ([0.0, 0.0, -1e-200], Some(Ground)),
+            ([1e-200, 1e-200, 1e-200], Some(Roof)),
+            ([0.0, 0.0, 0.0], None),
+            ([f64::NAN, 0.0, 1.0], None),
+            ([0.0, f64::INFINITY, 1.0], None),
+        ];
+        for (n, want) in cases {
+            assert_eq!(classify(n), want, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn newell_normal_of_a_ccw_square_points_up() {
+        let r = [
+            [1e6, 1e6, 5.0],
+            [1e6 + 2.0, 1e6, 5.0],
+            [1e6 + 2.0, 1e6 + 2.0, 5.0],
+            [1e6, 1e6 + 2.0, 5.0],
+        ];
+        assert_eq!(newell_normal(&r), [0.0, 0.0, 8.0]);
+        assert_eq!(newell_normal(&[]), [0.0; 3]);
+    }
+
+    #[test]
+    fn lod_table() {
+        assert_eq!(lod_of(None, None), 1);
+        assert_eq!(lod_of(Some(1), None), 1);
+        assert_eq!(lod_of(Some(2), None), 2);
+        assert_eq!(lod_of(Some(3), None), 1);
+        assert_eq!(lod_of(Some(-1), None), 1);
+        assert_eq!(lod_of(Some(1), Some("gable")), 2);
+        assert_eq!(lod_of(None, Some("flat")), 2);
+        assert_eq!(lod_of(Some(1), Some("mansard")), 1);
+        assert_eq!(lod_of(Some(2), Some("mansard")), 2);
+    }
+
+    #[test]
+    fn roof_kind_names_round_trip() {
+        for k in [
+            RoofKind::Flat,
+            RoofKind::Shed,
+            RoofKind::Gable,
+            RoofKind::Hip,
+        ] {
+            assert_eq!(RoofKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(RoofKind::parse("Flat"), None);
+        assert_eq!(RoofKind::parse(""), None);
+    }
+
+    #[test]
+    fn surface_order_and_names() {
+        assert!(Surface::Ground < Surface::Roof && Surface::Roof < Surface::Wall);
+        assert_eq!(Surface::Ground.cityjson_type(), "GroundSurface");
+        assert_eq!(Surface::Roof.cityjson_type(), "RoofSurface");
+        assert_eq!(Surface::Wall.cityjson_type(), "WallSurface");
+    }
+}

@@ -8,6 +8,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 use wangungis_geo::{Crs, Transformer};
 use wangungis_io::{ExportError, export, export_cityjson, export_cityjson_report};
+use wangungis_lod::{Surface, classify, newell_normal};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_tools::{Prism, RoofKind, Scene};
@@ -621,19 +622,23 @@ fn u_outline(x: f64) -> Vec<[f64; 2]> {
     ]
 }
 
-/// Eight buildings, 4 m to the eave, with a 2.5 m ridge (flat has none), side
+/// Eleven buildings, 4 m to the eave, with a 2.5 m ridge (flat has none), side
 /// by side in one tile: a 10 x 6 m rectangle with each roof kind, an L with a
 /// hip roof, a U with a gable roof, and a block with a courtyard with a flat
-/// roof and with a hip roof. Their `id` is the name used by the tests.
-fn roofed() -> Scene {
-    let mut s = Scene::new(project());
+/// roof and with a hip roof, and an L with a flat, a shed and a gable roof. Their `id` is the name used by the tests.
+type Plan = (&'static str, RoofKind, Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>);
+
+/// Eave height (m) and ridge height (m) of [`roofed`].
+const EAVE: f64 = 4.0;
+const RIDGE: f64 = 2.5;
+
+fn roof_plan() -> Vec<Plan> {
     let courtyard = |x: f64| {
         let mut hole = rect(x + 6.0, 5.0, 8.0, 6.0);
         hole.reverse();
         (rect(x, 0.0, 20.0, 16.0), vec![hole])
     };
-    type Plan = (&'static str, RoofKind, Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>);
-    let plan: Vec<Plan> = vec![
+    vec![
         ("flat", RoofKind::Flat, rect(0.0, 0.0, 10.0, 6.0), vec![]),
         ("shed", RoofKind::Shed, rect(20.0, 0.0, 10.0, 6.0), vec![]),
         ("gable", RoofKind::Gable, rect(40.0, 0.0, 10.0, 6.0), vec![]),
@@ -652,14 +657,22 @@ fn roofed() -> Scene {
             courtyard(160.0).0,
             courtyard(160.0).1,
         ),
-    ];
+        ("l-flat", RoofKind::Flat, l_outline(200.0), vec![]),
+        ("l-shed", RoofKind::Shed, l_outline(220.0), vec![]),
+        ("l-gable", RoofKind::Gable, l_outline(240.0), vec![]),
+    ]
+}
+
+fn roofed() -> Scene {
+    let mut s = Scene::new(project());
+    let plan = roof_plan();
     let prisms: Vec<Prism> = plan
         .iter()
         .map(|(id, _, outer, holes)| {
             building(
                 outer.clone(),
                 holes.clone(),
-                4.0,
+                EAVE,
                 &[("id", AttrValue::Text((*id).into()))],
             )
         })
@@ -686,7 +699,7 @@ fn roofed() -> Scene {
             other => panic!("{other:?}"),
         };
         let kind = plan.iter().find(|p| p.0 == id).unwrap().1;
-        s.apply_roof(key, o, kind, 2.5).unwrap();
+        s.apply_roof(key, o, kind, RIDGE).unwrap();
     }
     s
 }
@@ -695,7 +708,7 @@ fn roofed() -> Scene {
 fn roofed_buildings_get_roof_and_wall_semantics() {
     let s = roofed();
     let (bytes, report) = export_cityjson_report(s.project(), None).unwrap();
-    assert_eq!((report.objects, report.skipped), (8, 0));
+    assert_eq!((report.objects, report.skipped), (11, 0));
     let v = json(&bytes);
     assert_hygiene(&v);
     // (ground, roof, wall) per building: a gable end is one wall face.
@@ -710,6 +723,11 @@ fn roofed_buildings_get_roof_and_wall_semantics() {
         ("u-gable", (1, 6, 8)),
         ("courtyard-flat", (1, 1, 8)),
         ("courtyard-hip", (1, 8, 8)),
+        ("l-flat", (1, 1, 6)),
+        ("l-shed", (1, 1, 6)),
+        // Hip has 6 roof faces; the two arm ends become gable walls, which are
+        // the walls those edges already have.
+        ("l-gable", (1, 4, 6)),
     ] {
         let k = kinds(&v["CityObjects"][id]);
         assert_eq!(
@@ -722,6 +740,154 @@ fn roofed_buildings_get_roof_and_wall_semantics() {
             "{id}"
         );
     }
+}
+
+/// Area of a polyhedron face or CityJSON surface: its rings' Newell vectors
+/// (holes wind the other way) summed.
+fn area_of(rings: &[Vec<[f64; 3]>]) -> f64 {
+    let mut n = [0.0; 3];
+    for r in rings {
+        let m = newell_normal(r);
+        for k in 0..3 {
+            n[k] += m[k];
+        }
+    }
+    n.iter().map(|c| c * c).sum::<f64>().sqrt() / 2.0
+}
+
+type Areas = std::collections::BTreeMap<Surface, f64>;
+
+fn exported_areas(v: &Value, o: &Value) -> Areas {
+    let verts = real_vertices(v);
+    let sem = &o["geometry"][0]["semantics"];
+    let types: Vec<&str> = sem["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["type"].as_str().unwrap())
+        .collect();
+    let mut out = Areas::new();
+    for (face, val) in surfaces(o).iter().zip(sem["values"][0].as_array().unwrap()) {
+        let rings: Vec<Vec<[f64; 3]>> = face
+            .iter()
+            .map(|r| r.iter().map(|&i| verts[i]).collect())
+            .collect();
+        let name = types[val.as_u64().unwrap() as usize];
+        let kind = [Surface::Ground, Surface::Roof, Surface::Wall]
+            .into_iter()
+            .find(|k| k.cityjson_type() == name)
+            .unwrap();
+        *out.entry(kind).or_default() += area_of(&rings);
+    }
+    out
+}
+
+fn lod_areas(p: &wangungis_lod::Polyhedron) -> Areas {
+    let mut out = Areas::new();
+    for (f, holes) in p.faces.iter().zip(&p.face_holes) {
+        let ring =
+            |l: &Vec<usize>| -> Vec<[f64; 3]> { l.iter().map(|&i| p.positions[i]).collect() };
+        let kind = classify(newell_normal(&ring(f))).unwrap();
+        let rings: Vec<_> = std::iter::once(f).chain(holes).map(ring).collect();
+        *out.entry(kind).or_default() += area_of(&rings);
+    }
+    out
+}
+
+#[test]
+fn roofed_export_has_the_same_surface_areas_as_the_lod_solid() {
+    let s = roofed();
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    for (id, kind, outer, holes) in roof_plan() {
+        let rings: Vec<Vec<[f64; 2]>> = std::iter::once(outer).chain(holes).collect();
+        let want = wangungis_lod::roof_solid_polygon(&rings, 0.0, EAVE, kind, RIDGE).unwrap();
+        let (want, got) = (lod_areas(&want), exported_areas(&v, &v["CityObjects"][id]));
+        assert_eq!(
+            want.keys().collect::<Vec<_>>(),
+            got.keys().collect::<Vec<_>>(),
+            "{id}"
+        );
+        for (k, w) in &want {
+            let g = got[k];
+            // Vertices are rounded to the millimetre, which moves a face of a
+            // 100 m outline by up to centimetres squared; a face that changed
+            // kind would be off by whole square metres.
+            assert!((g - w).abs() <= 2e-2 + 1e-5 * w, "{id} {k:?}: {g} vs {w}");
+        }
+    }
+}
+
+#[test]
+fn lod_and_roof_type_follow_the_roof() {
+    let s = roofed();
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    for (id, kind, ..) in roof_plan() {
+        let o = &v["CityObjects"][id];
+        assert_eq!(o["geometry"][0]["lod"], "2", "{id}");
+        assert_eq!(
+            o["attributes"]["roofType"],
+            kind.citygml_roof_type(),
+            "{id}"
+        );
+    }
+    for (kind, code) in [
+        (RoofKind::Flat, "1000"),
+        (RoofKind::Shed, "1010"),
+        (RoofKind::Gable, "1030"),
+        (RoofKind::Hip, "1040"),
+    ] {
+        assert_eq!(kind.citygml_roof_type(), code);
+    }
+
+    // No roof: lod "1" and no roofType, for an imported building and a plain box.
+    let mut plain = Scene::new(project());
+    plain
+        .add_footprints(&[building(rect(0.0, 0.0, 10.0, 6.0), vec![], 3.0, &[])])
+        .unwrap();
+    let v = json(&export_cityjson(plain.project(), None).unwrap());
+    let o = objects(&v)[0];
+    assert_eq!(o["type"], "Building");
+    assert_eq!(o["geometry"][0]["lod"], "1");
+    assert!(
+        o.get("attributes")
+            .is_none_or(|a| a.get("roofType").is_none())
+    );
+
+    let mut boxed = project();
+    add_box(
+        boxed.tile_mut(TileKey::ORIGIN).unwrap(),
+        0.0,
+        0.0,
+        5.0,
+        4.0,
+        3.0,
+    );
+    let v = json(&export_cityjson(&boxed, None).unwrap());
+    assert_eq!(objects(&v)[0]["geometry"][0]["lod"], "1");
+}
+
+#[test]
+fn a_roofed_object_that_is_no_building_is_lod_2_without_semantics() {
+    let mut s = Scene::new(project());
+    let bare = Prism {
+        outer: rect(0.0, 0.0, 10.0, 6.0),
+        holes: vec![],
+        height: 3.0,
+        attrs: vec![],
+    };
+    s.add_footprints(&[bare]).unwrap();
+    let key = TileKey::ORIGIN;
+    let o = s.project().tiles[&key].visible_object_ids()[0];
+    s.apply_roof(key, o, RoofKind::Gable, 2.0).unwrap();
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    let o = objects(&v)[0];
+    assert_eq!(o["type"], "GenericCityObject");
+    assert_eq!(o["geometry"][0]["lod"], "2");
+    assert!(o["geometry"][0].get("semantics").is_none());
+    assert!(
+        o.get("attributes")
+            .is_none_or(|a| a.get("roofType").is_none())
+    );
 }
 
 /// Writes validation samples for `scripts/validate_lod.py --generated`.

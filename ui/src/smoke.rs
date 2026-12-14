@@ -3201,6 +3201,7 @@ fn shapefile_footprints_in_another_crs_and_entity_info() {
     assert_eq!(row("class"), Some("Building"));
     assert_eq!(row("lod"), Some("1"));
     assert_eq!(row("height_m"), Some("12"));
+    assert_eq!(row("Permukaan"), Some("1 alas, 4 dinding, 1 atap"));
     assert!(d.text.contains("attr.NAME") && d.text.contains("Balai"));
     // Read-only: looking at it changes nothing.
     assert!(!d.app.scene.can_redo());

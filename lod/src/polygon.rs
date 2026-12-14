@@ -10,7 +10,9 @@ use geo_straight_skeleton::{Skeleton, SkeletonError};
 
 use crate::{
     MIN_FACE_AREA_M2, MIN_SIDE_M, PLANE_TOL_M, Polyhedron, RECT_TOL_M, RoofError, RoofKind, V2,
-    cross, dot, heights_ok, len, rectangle_of, roof_solid, seg_dist, simplify_ring, sub,
+    cross, dot, heights_ok, len, rectangle_of, roof_solid, seg_dist,
+    semantics::{GROUND_COS, ROOF_BUILD_MIN_Z, WALL_MAX_Z},
+    simplify_ring, sub,
 };
 
 type P3 = [f64; 3];
@@ -447,9 +449,8 @@ pub fn roof_solid_polygon(
     if let [outer] = rings
         && let Some(rect) = rectangle_of(outer)
     {
-        let solid = roof_solid(rect, base_z, eave_z, kind, ridge_h)?;
-        validate(&solid)?;
-        return Ok(solid);
+        // `roof_solid` validates its result.
+        return roof_solid(rect, base_z, eave_z, kind, ridge_h);
     }
     let l = layout(rings)?;
     let cleaned: Vec<Vec<V2>> = (0..l.rings.len()).map(|r| l.ring(r)).collect();
@@ -530,7 +531,7 @@ fn cross3(a: P3, b: P3) -> P3 {
 /// The SPEC invariants: every loop has distinct points, every directed edge is
 /// used once and its reverse once, faces are planar (holes included) and not
 /// degenerate, no unused or duplicate points, positive volume.
-fn validate(p: &Polyhedron) -> Result<(), RoofError> {
+pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
     let np = p.positions.len();
     if p.faces.len() != p.face_holes.len()
         || np < 4
@@ -551,6 +552,7 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
     let mut used = vec![false; np];
     let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
     let mut six_volume = 0.0;
+    let (mut has_ground, mut has_roof) = (false, false);
     for (outer, holes) in p.faces.iter().zip(&p.face_holes) {
         let loops: Vec<&Vec<usize>> = std::iter::once(outer).chain(holes).collect();
         let mut normal = [0.0; 3];
@@ -598,6 +600,20 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         if !flat {
             return Err(RoofError::Invalid);
         }
+        // Semantics: ground, a vertical wall, or a roof not steeper than the
+        // builders allow. Between wall and roof is a roof that is too steep.
+        let z = unit[2];
+        // `z` is finite here: `twice_area` was.
+        let fine = !(-GROUND_COS..ROOF_BUILD_MIN_Z).contains(&z) || z.abs() <= WALL_MAX_Z;
+        has_ground |= z < -GROUND_COS;
+        has_roof |= z >= ROOF_BUILD_MIN_Z;
+        if !fine {
+            return Err(if z > 0.0 {
+                RoofError::TooSteep
+            } else {
+                RoofError::Invalid
+            });
+        }
     }
     if edges
         .iter()
@@ -607,6 +623,14 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         || six_volume <= 0.0
     {
         return Err(RoofError::Invalid);
+    }
+    // A ridge so high that every roof face is within `WALL_MAX_Z` of
+    // vertical passes the per-face check as "wall": no roof is left.
+    if !has_ground {
+        return Err(RoofError::Invalid);
+    }
+    if !has_roof {
+        return Err(RoofError::TooSteep);
     }
     let mut order: Vec<usize> = (0..np).collect();
     order.sort_by(|&a, &b| at(a)[0].total_cmp(&at(b)[0]));

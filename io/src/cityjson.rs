@@ -1,10 +1,11 @@
-//! CityJSON 2.0 export, LOD1. One `Solid` per visible Hew solid; see `io/SPEC.md`.
+//! CityJSON 2.0 export, LOD1 and LOD2. One `Solid` per visible Hew solid; see `io/SPEC.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Object, Transform};
 use serde_json::{Map, Value, json};
 use wangungis_geo::{Crs, Transformer};
+use wangungis_lod::{RoofKind, Surface, classify, lod_of};
 use wangungis_scene::NS;
 use wangungis_scene::project::{Project, TileKey, node_visible};
 
@@ -12,10 +13,6 @@ use crate::ExportError;
 
 /// Vertex grid of the file: 1 mm.
 const SCALE: f64 = 0.001;
-/// A face looking down this close to vertical (cosine) is a ground surface.
-const GROUND_COS: f64 = 0.99;
-/// A face looking up with a normal z above this is a roof, sloped or flat.
-const ROOF_MIN_Z: f64 = 0.1;
 /// Largest distance (grid units, so mm) of a face vertex from its outer ring's plane.
 /// val3dity's own limit is 1 cm.
 const PLANAR_TOL: f64 = 1.0;
@@ -272,24 +269,10 @@ fn volume6(faces: &[Vec<Vec<[i64; 3]>>]) -> i128 {
     v
 }
 
-fn surface_kind(ring: &[[i64; 3]]) -> usize {
-    classify(normal(ring))
+/// The surface kind of a ring from its exact normal; `None` for a zero normal.
+fn surface(ring: &[[i64; 3]]) -> Option<Surface> {
+    classify(normal(ring).map(|c| c as f64))
 }
-
-/// 0 ground, 1 roof, 2 wall, from an (unnormalized) outward normal.
-fn classify(n: [i128; 3]) -> usize {
-    let len = (n.iter().map(|&c| (c as f64) * (c as f64)).sum::<f64>()).sqrt();
-    let z = n[2] as f64 / len;
-    if z < -GROUND_COS {
-        0
-    } else if z > ROOF_MIN_Z {
-        1
-    } else {
-        2
-    }
-}
-
-const SURFACE_NAMES: [&str; 3] = ["GroundSurface", "RoofSurface", "WallSurface"];
 
 fn attr_json(v: &AttrValue) -> Value {
     match v {
@@ -427,10 +410,17 @@ pub fn export_cityjson_report(
             continue;
         };
         let building = is_building(&r.attrs);
+        let Some(kinds_of_faces) = q
+            .faces
+            .iter()
+            .map(|face| surface(&face[0]))
+            .collect::<Option<Vec<Surface>>>()
+        else {
+            skipped += 1;
+            continue;
+        };
         let mut boundaries = Vec::with_capacity(q.faces.len());
-        let mut values = Vec::with_capacity(q.faces.len());
         for face in &q.faces {
-            values.push(surface_kind(&face[0]));
             let rings: Vec<Vec<usize>> = face
                 .iter()
                 .map(|ring| {
@@ -446,15 +436,25 @@ pub fn export_cityjson_report(
                 .collect();
             boundaries.push(rings);
         }
-        let mut geometry = json!({"type": "Solid", "lod": "1", "boundaries": [boundaries]});
+        let roof = match r.attrs.get("roof") {
+            Some(AttrValue::Text(t)) => Some(t.as_str()),
+            _ => None,
+        };
+        let explicit = match r.attrs.get("lod") {
+            Some(AttrValue::Int(i)) => Some(*i),
+            _ => None,
+        };
+        let lod = lod_of(explicit, roof).to_string();
+        let mut geometry = json!({"type": "Solid", "lod": lod, "boundaries": [boundaries]});
         if building {
             // Only the kinds in use, in fixed order, so every listed surface is used.
-            let kinds: Vec<usize> = (0..3).filter(|k| values.contains(k)).collect();
+            let kinds: BTreeSet<Surface> = kinds_of_faces.iter().copied().collect();
+            let kinds: Vec<Surface> = kinds.into_iter().collect();
             let surfaces: Vec<Value> = kinds
                 .iter()
-                .map(|&k| json!({"type": SURFACE_NAMES[k]}))
+                .map(|k| json!({"type": k.cityjson_type()}))
                 .collect();
-            let values: Vec<usize> = values
+            let values: Vec<usize> = kinds_of_faces
                 .iter()
                 .map(|v| kinds.iter().position(|k| k == v).unwrap_or(0))
                 .collect();
@@ -469,7 +469,10 @@ pub fn export_cityjson_report(
             "type": if building { "Building" } else { "GenericCityObject" },
             "geometry": [geometry],
         });
-        let attrs = attributes(&r.attrs, building);
+        let mut attrs = attributes(&r.attrs, building);
+        if building && let Some(kind) = roof.and_then(RoofKind::parse) {
+            attrs.insert("roofType".to_owned(), json!(kind.citygml_roof_type()));
+        }
         if !attrs.is_empty() {
             object["attributes"] = Value::Object(attrs);
         }
@@ -521,14 +524,41 @@ pub fn export_cityjson_report(
 mod tests {
     use super::*;
 
+    fn kind(n: [i64; 3]) -> Option<Surface> {
+        classify(n.map(|c| c as f64))
+    }
+
+    #[test]
+    fn a_ring_without_area_has_no_surface() {
+        assert_eq!(surface(&[[0, 0, 0], [1000, 0, 0], [2000, 0, 0]]), None);
+        assert_eq!(surface(&[[5, 5, 5], [5, 5, 5], [5, 5, 5]]), None);
+        assert_eq!(
+            surface(&[[0, 0, 0], [1000, 0, 0], [1000, 1000, 0]]),
+            Some(Surface::Roof)
+        );
+    }
+
     #[test]
     fn classify_by_normal() {
-        assert_eq!(classify([0, 0, -5]), 0, "down: ground");
-        assert_eq!(classify([0, 0, 5]), 1, "flat roof");
-        assert_eq!(classify([3, 0, 4]), 1, "sloped roof, z = 0.8");
-        assert_eq!(classify([99, 0, 11]), 1, "shallow roof, z just above 0.1");
-        assert_eq!(classify([100, 0, 5]), 2, "almost vertical wall");
-        assert_eq!(classify([5, 0, 0]), 2, "wall");
-        assert_eq!(classify([3, 0, -4]), 2, "overhang is no ground");
+        assert_eq!(kind([0, 0, -5]), Some(Surface::Ground), "down: ground");
+        assert_eq!(kind([0, 0, 5]), Some(Surface::Roof), "flat roof");
+        assert_eq!(kind([3, 0, 4]), Some(Surface::Roof), "sloped roof, z = 0.8");
+        assert_eq!(
+            kind([99, 0, 11]),
+            Some(Surface::Roof),
+            "shallow, z just above 0.1"
+        );
+        assert_eq!(
+            kind([100, 0, 5]),
+            Some(Surface::Wall),
+            "almost vertical wall"
+        );
+        assert_eq!(kind([5, 0, 0]), Some(Surface::Wall), "wall");
+        assert_eq!(
+            kind([3, 0, -4]),
+            Some(Surface::Wall),
+            "overhang is no ground"
+        );
+        assert_eq!(kind([0, 0, 0]), None, "zero normal");
     }
 }
