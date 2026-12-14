@@ -797,7 +797,7 @@ proptest! {
     /// Moving the mouse never edits, whatever the tool and the ray.
     #[test]
     fn hovering_never_edits(
-        tool in 0..5,
+        tool in 0..6,
         x in -3_000.0f64..3_000.0,
         y in -3_000.0f64..3_000.0,
         z in -5.0f64..200.0,
@@ -812,6 +812,7 @@ proptest! {
             1 => Tool::line(APERTURE),
             2 => Tool::rectangle(APERTURE),
             3 => Tool::mirror(APERTURE),
+            4 => Tool::roof(APERTURE),
             _ => Tool::push_pull(APERTURE),
         };
         if tool == 3 {

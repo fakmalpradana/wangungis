@@ -386,12 +386,15 @@ fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)>
     let tol = kernel::tol::NORMAL_DIRECTION;
     let (mut top, mut bottom) = (None, None);
     for face in obj.faces().values() {
-        let nz = face.plane.normal().z;
-        let slot = if nz >= 1.0 - tol {
+        let n = face.plane.normal();
+        // Horizontal by the sideways part of the normal (linear in the tilt),
+        // not by 1 - z (quadratic, lets a visible tilt through).
+        let flat = n.x.hypot(n.y) <= tol;
+        let slot = if flat && n.z > 0.0 {
             &mut top
-        } else if nz <= tol - 1.0 {
+        } else if flat && n.z < 0.0 {
             &mut bottom
-        } else if nz.abs() <= tol {
+        } else if n.z.abs() <= tol {
             continue;
         } else {
             return None;
@@ -405,7 +408,17 @@ fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)>
         .loop_positions(top.outer_loop)
         .map(|p| [p.x, p.y])
         .collect();
-    let (z_top, z_bottom) = (top.plane.point().z, bottom.plane.point().z);
+    // Heights from the loops' own points, which must all agree.
+    let level = |outer| -> Option<f64> {
+        let zs: Vec<f64> = obj.loop_positions(outer).map(|p| p.z).collect();
+        let (lo, hi) = zs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
+                (a.min(z), b.max(z))
+            });
+        (hi - lo <= wangungis_lod::RECT_TOL_M).then_some((lo + hi) / 2.0)
+    };
+    let (z_top, z_bottom) = (level(top.outer_loop)?, level(bottom.outer_loop)?);
     (z_top > z_bottom).then_some(())?;
     Some((wangungis_lod::rectangle_of(&ring)?, z_bottom, z_top))
 }
@@ -2746,7 +2759,9 @@ impl Scene {
                     ));
                 }
             };
-            if name.is_some() {
+            // Hew names an imported object after its recipe; put the old name
+            // (or none) back.
+            if doc.object_name(made) != name.as_deref() {
                 doc.set_node_name(NodeId::Object(made), name)
                     .map_err(kernel_err)?;
             }
@@ -2761,12 +2776,13 @@ impl Scene {
             }
             Err(e) => {
                 let n = doc.undo_depth() - before;
+                if n > 0 {
+                    // The rollback leaves entries on the tile's redo stack;
+                    // cleared first so a failing undo cannot skip it.
+                    self.redo.clear();
+                }
                 for _ in 0..n {
                     doc.undo().map_err(kernel_err)?;
-                }
-                if n > 0 {
-                    // The rollback leaves entries on the tile's redo stack.
-                    self.redo.clear();
                 }
                 Err(e)
             }

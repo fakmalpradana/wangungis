@@ -105,14 +105,19 @@ fn frame(rect: [V2; 4]) -> Result<Frame, RoofError> {
     let e = sub(p[1], p[0]);
     let w = sub(p[3], p[0]);
     let l0 = len(e);
-    if l0 < MIN_SIDE_M {
+    // Positive guards: huge finite corners overflow to inf or NaN here.
+    if !(l0.is_finite() && l0 >= MIN_SIDE_M) {
         return Err(RoofError::NotRectangle);
     }
     let u = [e[0] / l0, e[1] / l0];
     let v = [-u[1], u[0]];
     let (along, w0) = (dot(w, u), dot(w, v));
     let far = sub(p[2], [p[1][0] + w[0], p[1][1] + w[1]]);
-    if along.abs() > RECT_TOL_M || w0 < MIN_SIDE_M || len(far) > RECT_TOL_M {
+    // Right angle bounded against both sides, so the corner order does not
+    // change the answer.
+    let square = dot(e, w).abs() <= RECT_TOL_M * l0.min(len(w));
+    let near = len(far) <= RECT_TOL_M;
+    if !(square && near && along.abs() <= RECT_TOL_M && w0.is_finite() && w0 >= MIN_SIDE_M) {
         return Err(RoofError::NotRectangle);
     }
     if l0 >= w0 {
@@ -167,14 +172,28 @@ pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
     }
     let rect: [V2; 4] = pts.try_into().ok()?;
     frame(rect).ok()?;
-    Some(rect)
+    // The greedy drop above can peel a spike or a bowed edge one point at a
+    // time; every original point must still lie on the rectangle's outline.
+    let on_outline = |p: V2| {
+        (0..4).any(|k| {
+            let (a, b) = (rect[k], rect[(k + 1) % 4]);
+            let ab = sub(b, a);
+            let l = len(ab);
+            dot(sub(p, a), ab) >= -RECT_TOL_M * l
+                && dot(sub(b, p), ab) >= -RECT_TOL_M * l
+                && (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+        })
+    };
+    ring.iter().all(|&p| on_outline(p)).then_some(rect)
 }
 
 fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
     base_z.is_finite()
         && eave_z.is_finite()
         && eave_z > base_z
-        && (kind == RoofKind::Flat || (ridge_h.is_finite() && ridge_h > 0.0))
+        // A rise under `MIN_SIDE_M` (or one lost to rounding over `eave_z`)
+        // would make near-horizontal roof faces and collinear gable points.
+        && (kind == RoofKind::Flat || (eave_z + ridge_h).is_finite() && ridge_h >= MIN_SIDE_M)
 }
 
 /// Walls from `base_z` to `eave_z` plus the roof on top, over `rect`: a
@@ -333,6 +352,54 @@ mod tests {
             roof_solid(thin, 0.0, 3.0, RoofKind::Flat, 0.0),
             Err(RoofError::NotRectangle)
         );
+    }
+
+    #[test]
+    fn review_cases_are_refused() {
+        let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+        // A rise below 1 cm, or one lost to rounding over the eave.
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 1e-20),
+            Err(RoofError::BadHeight)
+        );
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Hip, 0.005),
+            Err(RoofError::BadHeight)
+        );
+        // Finite corners whose side overflows.
+        let huge = [[-1e308, 0.0], [1e308, 0.0], [1e308, 5.0], [-1e308, 5.0]];
+        assert_eq!(
+            roof_solid(huge, 0.0, 3.0, RoofKind::Flat, 0.0),
+            Err(RoofError::NotRectangle)
+        );
+        // A spike out of an edge and a point backtracking past a corner.
+        let spike = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 100.0],
+            [5.0, 5.0],
+            [0.0, 5.0],
+        ];
+        assert_eq!(rectangle_of(&spike), None);
+        let back = [
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [0.0, 5.0],
+        ];
+        assert_eq!(rectangle_of(&back), None);
+        // A bowed edge split finely enough that each point alone looks straight.
+        let mut bowed: Vec<[f64; 2]> = (0..=1000)
+            .map(|k| {
+                let x = k as f64 / 100.0;
+                [x, 1e-3 * (x * (10.0 - x)) / 25.0]
+            })
+            .collect();
+        bowed.extend([[10.0, 5.0], [0.0, 5.0]]);
+        assert_eq!(rectangle_of(&bowed), None);
     }
 
     #[test]

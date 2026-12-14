@@ -1,10 +1,13 @@
 //! `Scene::apply_roof`: one undo step, exact undo, refusals that change
 //! nothing, attributes that survive.
 
+use inference::PickRay;
 use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, ObjectId};
+use kernel::{Point3, Vec3};
 use proptest::prelude::*;
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_scene::{NS, ProjectOrigin};
+use wangungis_tools::tool::{Input, Tool};
 use wangungis_tools::{EditError, Prism, RoofKind, Scene};
 
 const UTM49S: ProjectOrigin = ProjectOrigin {
@@ -259,4 +262,190 @@ fn a_group_member_and_an_open_group_are_refused() {
         .unwrap();
     s.enter(key, group).unwrap();
     refused(&mut s, key, a, RoofKind::Flat, 0.0, EditError::OutOfScope);
+}
+
+// Roof tool, driven the way the UI drives it.
+
+const APERTURE: f64 = 0.01;
+
+/// A ray straight down onto `(x, y)` from above.
+fn down(x: f64, y: f64) -> PickRay {
+    PickRay {
+        origin: Point3::new(x, y, 80.0),
+        direction: Vec3::new(0.0, 0.0, -1.0),
+    }
+}
+
+/// A ray along +X at height `z`, from the west, onto the wall at x = 0.
+fn at_wall(y: f64, z: f64) -> PickRay {
+    PickRay {
+        origin: Point3::new(-30.0, y, z),
+        direction: Vec3::new(1.0, 0.0, 0.0),
+    }
+}
+
+/// One 12 x 8 x 6 m box at the origin.
+fn boxed() -> Scene {
+    let mut s = scene();
+    s.add_footprints(&[prism(0.0, 0.0, 12.0, 8.0, 0.0, 6.0)])
+        .unwrap();
+    s
+}
+
+/// Undo steps on the stack, which is left as it was.
+fn depth(s: &mut Scene) -> usize {
+    let n = undo_depth(s);
+    for _ in 0..n {
+        s.redo().unwrap();
+    }
+    n
+}
+
+fn only_roof(s: &Scene) -> Option<AttrValue> {
+    let all = objects(s.project());
+    assert_eq!(all.len(), 1, "one solid expected");
+    attr(&s.project().tiles[&all[0].0], all[0].1, "roof")
+}
+
+fn roof_text(name: &str) -> Option<AttrValue> {
+    Some(AttrValue::Text(name.into()))
+}
+
+#[test]
+fn typed_letters_and_words_switch_the_kind() {
+    let mut s = boxed();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    assert_eq!(t.roof_kind(), Some(RoofKind::Gable));
+    for (text, kind) in [
+        ("f", RoofKind::Flat),
+        ("S", RoofKind::Shed),
+        ("hip", RoofKind::Hip),
+        ("G", RoofKind::Gable),
+        ("Flat", RoofKind::Flat),
+        ("shed", RoofKind::Shed),
+        ("h", RoofKind::Hip),
+        ("gable", RoofKind::Gable),
+    ] {
+        t.handle(&mut s, Input::Typed(text.into())).unwrap();
+        assert_eq!(t.roof_kind(), Some(kind), "{text}");
+    }
+    assert_eq!(depth(&mut s), base, "choosing a kind edits nothing");
+    // The kind survives Esc.
+    t.handle(&mut s, Input::Typed("h".into())).unwrap();
+    t.handle(&mut s, Input::Cancel).unwrap();
+    assert_eq!(t.roof_kind(), Some(RoofKind::Hip));
+}
+
+#[test]
+fn click_the_top_and_type_a_height_makes_a_gable() {
+    let mut s = boxed();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Hover(down(6.0, 4.0))).unwrap();
+    assert_eq!(t.preview().lines.len(), 4, "outline of the top face");
+    assert_eq!(depth(&mut s), base, "hover edits nothing");
+    t.handle(&mut s, Input::Click(down(6.0, 4.0))).unwrap();
+    assert!(t.busy());
+    t.handle(&mut s, Input::Typed("2.5".into())).unwrap();
+    assert!(!t.busy());
+    assert_eq!(only_roof(&s), roof_text("gable"));
+    assert_healthy(s.project());
+    assert_eq!(depth(&mut s), base + 1);
+    s.undo().unwrap();
+    assert_eq!(only_roof(&s), None);
+}
+
+#[test]
+fn a_second_click_sets_the_ridge_height() {
+    let mut s = boxed();
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Typed("h".into())).unwrap();
+    t.handle(&mut s, Input::Click(down(6.0, 4.0))).unwrap();
+    // A point 3 m over the top face, seen from the west.
+    let level = PickRay {
+        origin: Point3::new(-30.0, 4.0, 9.0),
+        direction: Vec3::new(1.0, 0.0, 0.0),
+    };
+    t.handle(&mut s, Input::Hover(level)).unwrap();
+    t.handle(&mut s, Input::Click(level)).unwrap();
+    assert_eq!(only_roof(&s), roof_text("hip"));
+    assert_healthy(s.project());
+}
+
+#[test]
+fn flat_applies_on_the_click() {
+    let mut s = boxed();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Typed("f".into())).unwrap();
+    t.handle(&mut s, Input::Click(down(6.0, 4.0))).unwrap();
+    assert!(!t.busy());
+    assert_eq!(only_roof(&s), roof_text("flat"));
+    assert_eq!(depth(&mut s), base + 1);
+}
+
+#[test]
+fn escape_disarms_without_a_step() {
+    let mut s = boxed();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Click(down(6.0, 4.0))).unwrap();
+    assert!(t.busy());
+    t.handle(&mut s, Input::Cancel).unwrap();
+    assert!(!t.busy() && t.preview().lines.is_empty());
+    assert_eq!(depth(&mut s), base);
+    assert_eq!(only_roof(&s), None);
+    // Nothing is armed, so a height has no face to go on.
+    assert!(t.handle(&mut s, Input::Typed("2".into())).is_err());
+}
+
+#[test]
+fn a_wall_is_not_a_roof_target() {
+    let mut s = boxed();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Hover(at_wall(4.0, 3.0))).unwrap();
+    assert!(t.preview().lines.is_empty());
+    t.handle(&mut s, Input::Click(at_wall(4.0, 3.0))).unwrap();
+    assert!(!t.busy(), "still waiting for the top face");
+    assert_eq!(depth(&mut s), base);
+}
+
+#[test]
+fn an_l_shaped_prism_is_refused_and_the_tool_stays() {
+    let mut s = scene();
+    s.add_footprints(&[Prism {
+        outer: vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ],
+        holes: vec![],
+        height: 5.0,
+        attrs: vec![],
+    }])
+    .unwrap();
+    let before = s.project().save();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Click(down(2.0, 2.0))).unwrap();
+    assert!(t.busy());
+    assert_eq!(
+        t.handle(&mut s, Input::Typed("2".into())),
+        Err(EditError::Unsupported("error.roof_not_box"))
+    );
+    assert!(t.busy(), "an error leaves the tool armed");
+    // So does a flat roof clicked at once.
+    t.handle(&mut s, Input::Cancel).unwrap();
+    t.handle(&mut s, Input::Typed("f".into())).unwrap();
+    assert_eq!(
+        t.handle(&mut s, Input::Click(down(2.0, 2.0))),
+        Err(EditError::Unsupported("error.roof_not_box"))
+    );
+    assert_eq!(s.project().save(), before);
+    assert_eq!(depth(&mut s), base);
 }

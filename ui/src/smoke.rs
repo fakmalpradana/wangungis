@@ -2181,6 +2181,47 @@ fn a_rod_out_of_a_wall() {
     assert_eq!(d.app.error, None);
 }
 
+/// The Roof tool through the app: the letters pick the kind instead of a tool,
+/// a click on the top and a typed height make a gable, one undo takes it back.
+#[test]
+fn roof_tool_makes_a_gable_and_undo_restores() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let roof = |d: &Driver| {
+        let doc = &d.app.scene.project().tiles[&TileKey::ORIGIN];
+        let o = doc.visible_object_ids()[0];
+        doc.attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(o)))
+            .ok()
+            .flatten()
+            .and_then(|dict| dict.get(wangungis_scene::NS)?.get("roof").cloned())
+    };
+    let before = d.counts();
+    d.app.switch_tool(Tool::roof);
+    d.letter(K::H, "h");
+    assert_eq!(d.app.tool.roof_kind(), Some(wangungis_tools::RoofKind::Hip));
+    d.letter(K::G, "g");
+    assert_eq!(
+        d.app.tool.roof_kind(),
+        Some(wangungis_tools::RoofKind::Gable)
+    );
+    assert!(
+        d.app.tool.hint().contains("Pelana"),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([4.5, 4.0, 3.0]);
+    assert!(d.app.tool.busy(), "the top is picked");
+    d.value("2");
+    assert_eq!(solids(&d), 1);
+    assert_eq!(roof(&d), Some(kernel::AttrValue::Text("gable".into())));
+    d.dump("roof-gable");
+    d.app.undo();
+    assert_eq!(roof(&d), None);
+    assert_eq!(d.counts(), before);
+}
+
 /// Uji asap step 20 without a big file: a long rectangle, and one past the border
 /// of its tile.
 #[test]

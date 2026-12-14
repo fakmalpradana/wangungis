@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Roof tool: flat, shed, gable and hip roofs on rectangular boxes (Atap in the toolbar and the Tools menu). Click the top face, type the ridge height (or click a height); type `f`, `s`, `g` or `h` to choose the kind. The new solid keeps the box's attributes and gets `wangungis.roof`. One undo step. Boxes that are not rectangular (L shapes, courtyards) are refused for now.
+
 ## [0.2.0] - unreleased
 
 ### Added
