@@ -2480,12 +2480,12 @@ impl Tool {
             Input::Click(ray) => match armed {
                 None => {
                     if let Some(a) = Self::roof_pick(scene, ray) {
-                        hover.clear();
                         if *kind == RoofKind::Flat {
                             Self::commit_roof(scene, &a, *kind, 0.0)?;
                         } else {
                             *armed = Some(a);
                         }
+                        hover.clear();
                     }
                 }
                 // The ridge height is how far the cursor stands over the top
@@ -2553,6 +2553,8 @@ impl Tool {
         let Target::Solid { tile, source } = top.target else {
             return Err(needs("error.roof_not_box"));
         };
+        // A flat roof has no ridge, whatever the cursor or the typed value says.
+        let ridge_h = if kind == RoofKind::Flat { 0.0 } else { ridge_h };
         scene.apply_roof(tile, source.object, kind, ridge_h)?;
         Ok(())
     }
