@@ -10,7 +10,7 @@ use geo_straight_skeleton::{Skeleton, SkeletonError};
 
 use crate::{
     MIN_FACE_AREA_M2, MIN_SIDE_M, PLANE_TOL_M, Polyhedron, RECT_TOL_M, RoofError, RoofKind, V2,
-    cross, dot, heights_ok, len, rectangle_of, roof_solid, sub,
+    cross, dot, heights_ok, len, rectangle_of, roof_solid, seg_dist, simplify_ring, sub,
 };
 
 type P3 = [f64; 3];
@@ -34,38 +34,17 @@ impl Layout {
     }
 }
 
-/// `ring` without a repeated closing point, repeated points, and points that
-/// lie on the segment between their neighbours. A point that is collinear but
-/// outside that segment (a spike) stays, so the skeleton rejects the ring.
+/// `ring` cleaned by [`simplify_ring`], or `NotSimple` if it is not finite or
+/// has under three points left.
 fn clean_ring(ring: &[V2]) -> Result<Vec<V2>, RoofError> {
     if ring.iter().flatten().any(|c| !c.is_finite()) {
         return Err(RoofError::NotSimple);
     }
-    let mut pts = ring.to_vec();
-    loop {
-        let n = pts.len();
-        if n < 3 {
-            return Err(RoofError::NotSimple);
-        }
-        let drop = (0..n).find(|&k| {
-            let (a, p, b) = (pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]);
-            if len(sub(p, a)) <= RECT_TOL_M {
-                return true;
-            }
-            let ab = sub(b, a);
-            let l = len(ab);
-            l > RECT_TOL_M
-                && (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
-                && dot(sub(p, a), ab) > 0.0
-                && dot(sub(b, p), ab) > 0.0
-        });
-        match drop {
-            Some(k) => {
-                pts.remove(k);
-            }
-            None => return Ok(pts),
-        }
+    let pts = simplify_ring(ring);
+    if pts.len() < 3 {
+        return Err(RoofError::NotSimple);
     }
+    Ok(pts)
 }
 
 fn layout(rings: &[Vec<V2>]) -> Result<Layout, RoofError> {
@@ -82,6 +61,9 @@ fn layout(rings: &[Vec<V2>]) -> Result<Layout, RoofError> {
         let area2: f64 = (0..c.len())
             .map(|k| cross(sub(c[k], c[0]), sub(c[(k + 1) % c.len()], c[0])))
             .sum();
+        if !area2.is_finite() {
+            return Err(RoofError::NotSimple);
+        }
         let ccw = if area2 > 0.0 {
             true
         } else if area2 < 0.0 {
@@ -94,7 +76,8 @@ fn layout(rings: &[Vec<V2>]) -> Result<Layout, RoofError> {
         }
         let n = c.len();
         if (0..n).any(|k| {
-            len(sub(c[(k + 1) % n], c[k])).is_nan() || len(sub(c[(k + 1) % n], c[k])) < MIN_SIDE_M
+            let e = len(sub(c[(k + 1) % n], c[k]));
+            !e.is_finite() || e < MIN_SIDE_M
         }) {
             return Err(RoofError::NotSimple);
         }
@@ -103,16 +86,15 @@ fn layout(rings: &[Vec<V2>]) -> Result<Layout, RoofError> {
         l.pts.extend(c);
         l.rings.push((s, s + n));
     }
-    // Rings that touch at a corner are weakly simple to the skeleton but would
-    // make duplicate solid points.
-    let mut order: Vec<usize> = (0..l.pts.len()).collect();
-    order.sort_by(|&a, &b| l.pts[a][0].total_cmp(&l.pts[b][0]));
-    for (w, &a) in order.iter().enumerate() {
-        for &b in &order[w + 1..] {
-            if l.pts[b][0] - l.pts[a][0] > RECT_TOL_M {
-                break;
-            }
-            if len(sub(l.pts[a], l.pts[b])) <= RECT_TOL_M {
+    // Rings that touch at a corner, or a corner on another edge, are weakly
+    // simple to the skeleton but would make duplicate points or T-junctions in
+    // the solid: refuse any corner within `RECT_TOL_M` of a non-incident edge.
+    // ponytail: all pairs, O(n^2); fine to a few thousand corners (about
+    // 25 million distance tests at 5,000), the ceiling for a building.
+    for i in 0..l.pts.len() {
+        for j in 0..l.pts.len() {
+            let k = l.next[j];
+            if j != i && k != i && seg_dist(l.pts[i], l.pts[j], l.pts[k]) <= RECT_TOL_M {
                 return Err(RoofError::NotSimple);
             }
         }
@@ -145,11 +127,31 @@ impl Solid {
         self.holes.push(h);
     }
 
+    /// The polyhedron without the points no face uses.
     fn finish(self) -> Polyhedron {
+        let mut used = vec![false; self.positions.len()];
+        for lp in self.faces.iter().chain(self.holes.iter().flatten()) {
+            for &i in lp {
+                used[i] = true;
+            }
+        }
+        let mut new_index = vec![usize::MAX; used.len()];
+        let mut positions = Vec::new();
+        for (i, p) in self.positions.iter().enumerate() {
+            if used[i] {
+                new_index[i] = positions.len();
+                positions.push(*p);
+            }
+        }
+        let map = |lp: &Vec<usize>| lp.iter().map(|&i| new_index[i]).collect::<Vec<_>>();
         Polyhedron {
-            positions: self.positions,
-            faces: self.faces,
-            face_holes: self.holes,
+            positions,
+            faces: self.faces.iter().map(map).collect(),
+            face_holes: self
+                .holes
+                .iter()
+                .map(|h| h.iter().map(map).collect())
+                .collect(),
         }
     }
 }
@@ -217,13 +219,16 @@ fn shed(l: &Layout, base_z: f64, eave_z: f64, ridge_h: f64) -> Result<Solid, Roo
     // Left of a counter-clockwise edge: into the footprint.
     let inward = [-u[1] / lu, u[0] / lu];
     let d: Vec<f64> = l.pts.iter().map(|&p| dot(sub(p, a), inward)).collect();
+    if d.iter().any(|v| !v.is_finite()) {
+        return Err(RoofError::Invalid);
+    }
     let (lo, hi) = d[..m]
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
             (lo.min(v), hi.max(v))
         });
     let span = hi - lo;
-    if span.is_nan() || span < MIN_SIDE_M {
+    if !span.is_finite() || span < MIN_SIDE_M {
         return Err(RoofError::Invalid);
     }
     let tops: Vec<f64> = d
@@ -249,9 +254,72 @@ struct Hip<'a> {
     eave_z: f64,
     ridge_h: f64,
     time_max: f64,
+    /// Roof face of every edge, in skeleton vertex numbers with welded
+    /// vertices replaced by their representative and repeats removed; empty
+    /// if the face collapsed.
+    roof: Vec<Vec<usize>>,
 }
 
-impl Hip<'_> {
+impl<'a> Hip<'a> {
+    fn new(
+        l: &'a Layout,
+        sk: &'a Skeleton,
+        base_z: f64,
+        eave_z: f64,
+        ridge_h: f64,
+        time_max: f64,
+    ) -> Self {
+        let mut hip = Hip {
+            l,
+            sk,
+            base_z,
+            eave_z,
+            ridge_h,
+            time_max,
+            roof: Vec::new(),
+        };
+        // Skeleton nodes that rounding left within `RECT_TOL_M` (in 3D) of an
+        // earlier one are one node: a near-symmetric footprint has them.
+        let (n, m) = (l.pts.len(), sk.vertices.len());
+        let at = |v: usize| -> P3 {
+            [
+                sk.vertices[v][0],
+                sk.vertices[v][1],
+                hip.z(sk.vertices[v][2]),
+            ]
+        };
+        let mut rep: Vec<usize> = (0..m).collect();
+        let mut order: Vec<usize> = (n..m).collect();
+        order.sort_by(|&a, &b| sk.vertices[a][0].total_cmp(&sk.vertices[b][0]));
+        for (w, &a) in order.iter().enumerate() {
+            if rep[a] != a {
+                continue;
+            }
+            for &b in &order[w + 1..] {
+                if sk.vertices[b][0] - sk.vertices[a][0] > RECT_TOL_M {
+                    break;
+                }
+                let d = sub3(at(a), at(b));
+                if rep[b] == b && dot3(d, d).sqrt() <= RECT_TOL_M {
+                    rep[b] = a;
+                }
+            }
+        }
+        hip.roof = sk
+            .faces
+            .iter()
+            .map(|f| {
+                let mut v: Vec<usize> = f.vertices.iter().map(|&v| rep[v]).collect();
+                v.dedup();
+                while v.len() > 1 && v[0] == v[v.len() - 1] {
+                    v.pop();
+                }
+                if v.len() < 3 { Vec::new() } else { v }
+            })
+            .collect();
+        hip
+    }
+
     fn z(&self, time: f64) -> f64 {
         self.eave_z + time / self.time_max * self.ridge_h
     }
@@ -262,7 +330,8 @@ impl Hip<'_> {
         let tops = vec![self.eave_z; n];
         let walls: HashMap<usize, usize> = gables.iter().map(|g| (g.tri, n + g.apex)).collect();
         let mut s = shell(self.l, self.base_z, &tops, &walls);
-        // Skeleton vertex `v` (input points first) is solid point `n + v`.
+        // Skeleton vertex `v` (input points first) is solid point `n + v`;
+        // vertices no face uses are dropped by `finish`.
         s.positions.extend(
             self.sk.vertices[n..]
                 .iter()
@@ -271,9 +340,9 @@ impl Hip<'_> {
         for g in gables {
             s.positions[n + g.apex] = g.peak;
         }
-        for (k, f) in self.sk.faces.iter().enumerate() {
-            if gables.iter().all(|g| g.tri != k) {
-                s.face(f.vertices.iter().map(|&v| n + v).collect());
+        for (k, f) in self.roof.iter().enumerate() {
+            if !f.is_empty() && gables.iter().all(|g| g.tri != k) {
+                s.face(f.iter().map(|&v| n + v).collect());
             }
         }
         s.finish()
@@ -293,8 +362,8 @@ impl Hip<'_> {
         let n = self.l.pts.len();
         let sk = self.sk;
         let mut owners = vec![0usize; sk.vertices.len()];
-        for f in &sk.faces {
-            for &v in &f.vertices {
+        for f in &self.roof {
+            for &v in f {
                 owners[v] += 1;
             }
         }
@@ -306,8 +375,8 @@ impl Hip<'_> {
             ]
         };
         let mut out = Vec::new();
-        for (k, f) in sk.faces.iter().enumerate() {
-            let [b, apex, a] = f.vertices[..] else {
+        for (k, f) in self.roof.iter().enumerate() {
+            let [b, apex, a] = f[..] else {
                 continue;
             };
             if apex < n || a >= n || b >= n || owners[apex] != 3 {
@@ -316,13 +385,13 @@ impl Hip<'_> {
             // The ridge end shared by the two neighbours.
             let mut ridge = None;
             let mut ok = true;
-            for (o, g) in sk.faces.iter().enumerate() {
-                if o == k || !g.vertices.contains(&apex) {
+            for (o, g) in self.roof.iter().enumerate() {
+                if o == k || !g.contains(&apex) {
                     continue;
                 }
-                let m = g.vertices.len();
-                let at = g.vertices.iter().position(|&v| v == apex).unwrap_or(0);
-                let around = [g.vertices[(at + m - 1) % m], g.vertices[(at + 1) % m]];
+                let m = g.len();
+                let at = g.iter().position(|&v| v == apex).unwrap_or(0);
+                let around = [g[(at + m - 1) % m], g[(at + 1) % m]];
                 let far: Vec<usize> = around.into_iter().filter(|&v| v != a && v != b).collect();
                 match far[..] {
                     [x] if m > 3 && (ridge.is_none() || ridge == Some(x)) => ridge = Some(x),
@@ -378,38 +447,29 @@ pub fn roof_solid_polygon(
     if let [outer] = rings
         && let Some(rect) = rectangle_of(outer)
     {
-        return roof_solid(rect, base_z, eave_z, kind, ridge_h);
+        let solid = roof_solid(rect, base_z, eave_z, kind, ridge_h)?;
+        validate(&solid)?;
+        return Ok(solid);
     }
     let l = layout(rings)?;
     let cleaned: Vec<Vec<V2>> = (0..l.rings.len()).map(|r| l.ring(r)).collect();
     // Also the simplicity check of every kind.
     let sk = Skeleton::build(&cleaned).map_err(skeleton_error)?;
     let n = l.pts.len();
-    if sk.faces.len() != n
-        || sk
-            .faces
-            .iter()
-            .enumerate()
-            .any(|(k, f)| f.edge != (k, l.next[k]) || f.vertices.len() < 3)
-    {
-        return Err(RoofError::Skeleton);
-    }
+    let faces: Vec<((usize, usize), &[usize])> = sk
+        .faces
+        .iter()
+        .map(|f| (f.edge, f.vertices.as_slice()))
+        .collect();
+    let time_max = skeleton_time_max(&l.next, &sk.vertices, &faces).ok_or(RoofError::Skeleton)?;
     let solid = match kind {
         RoofKind::Flat => capped(&l, shell(&l, base_z, &vec![eave_z; n], &HashMap::new())).finish(),
         RoofKind::Shed => shed(&l, base_z, eave_z, ridge_h)?.finish(),
         RoofKind::Hip | RoofKind::Gable => {
-            let time_max = sk.vertices.iter().map(|v| v[2]).fold(0.0, f64::max);
-            if time_max.is_nan() || time_max <= MIN_SIDE_M {
+            if time_max <= RECT_TOL_M {
                 return Err(RoofError::Skeleton);
             }
-            let hip = Hip {
-                l: &l,
-                sk: &sk,
-                base_z,
-                eave_z,
-                ridge_h,
-                time_max,
-            };
+            let hip = Hip::new(&l, &sk, base_z, eave_z, ridge_h, time_max);
             let plain = hip.build(&[]);
             validate(&plain)?;
             if kind == RoofKind::Hip {
@@ -430,6 +490,25 @@ pub fn roof_solid_polygon(
     };
     validate(&solid)?;
     Ok(solid)
+}
+
+/// The largest skeleton time, if the skeleton fits the footprint: one face
+/// per edge in the edge's own order, three or more corners per face, every
+/// index in range, at least the input points as vertices, and all times
+/// finite and not negative. `None` otherwise, so nothing indexes out of range.
+fn skeleton_time_max(
+    next: &[usize],
+    vertices: &[[f64; 3]],
+    faces: &[((usize, usize), &[usize])],
+) -> Option<f64> {
+    let n = next.len();
+    let fits = vertices.len() >= n
+        && faces.len() == n
+        && faces.iter().enumerate().all(|(k, (edge, f))| {
+            *edge == (k, next[k]) && f.len() >= 3 && f.iter().all(|&v| v < vertices.len())
+        })
+        && vertices.iter().all(|v| v[2].is_finite() && v[2] >= 0.0);
+    fits.then(|| vertices.iter().map(|v| v[2]).fold(0.0, f64::max))
 }
 
 fn sub3(a: P3, b: P3) -> P3 {
@@ -459,6 +538,14 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
     {
         return Err(RoofError::Invalid);
     }
+    // Indices in range before anything indexes with them.
+    if p.faces
+        .iter()
+        .chain(p.face_holes.iter().flatten())
+        .any(|lp| lp.is_empty() || lp.iter().any(|&i| i >= np))
+    {
+        return Err(RoofError::Invalid);
+    }
     let at = |i: usize| p.positions[i];
     let origin = at(0);
     let mut used = vec![false; np];
@@ -467,6 +554,8 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
     for (outer, holes) in p.faces.iter().zip(&p.face_holes) {
         let loops: Vec<&Vec<usize>> = std::iter::once(outer).chain(holes).collect();
         let mut normal = [0.0; 3];
+        // Sums relative to a point of the face, not to the world origin.
+        let c0 = at(outer[0]);
         for lp in &loops {
             let m = lp.len();
             let mut sorted = (*lp).clone();
@@ -479,7 +568,7 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
                 used[lp[k]] = true;
                 *edges.entry((lp[k], lp[(k + 1) % m])).or_default() += 1;
                 // Newell's vector: twice the area, signed by the winding.
-                let (a, b) = (at(lp[k]), at(lp[(k + 1) % m]));
+                let (a, b) = (sub3(at(lp[k]), c0), sub3(at(lp[(k + 1) % m]), c0));
                 normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
                 normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
                 normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
@@ -493,8 +582,8 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
                 six_volume += dot3(a, cross3(b, c));
             }
         }
-        let twice_area = dot3(normal, normal).sqrt();
-        if twice_area.is_nan() || twice_area < 2.0 * MIN_FACE_AREA_M2 {
+        let twice_area = normal[0].hypot(normal[1]).hypot(normal[2]);
+        if !twice_area.is_finite() || twice_area < 2.0 * MIN_FACE_AREA_M2 {
             return Err(RoofError::Invalid);
         }
         let unit = [
@@ -502,7 +591,6 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
             normal[1] / twice_area,
             normal[2] / twice_area,
         ];
-        let c0 = at(outer[0]);
         let flat = loops
             .iter()
             .flat_map(|lp| lp.iter())
@@ -515,7 +603,7 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         .iter()
         .any(|(&(a, b), &c)| c != 1 || edges.get(&(b, a)) != Some(&1))
         || used.contains(&false)
-        || six_volume.is_nan()
+        || !six_volume.is_finite()
         || six_volume <= 0.0
     {
         return Err(RoofError::Invalid);
@@ -534,4 +622,113 @@ fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cube of side `side`, outward, from `Polyhedron` faces.
+    fn cube(side: f64, lift: f64) -> Polyhedron {
+        let s = side;
+        let mut positions = vec![
+            [0.0, 0.0, 0.0],
+            [s, 0.0, 0.0],
+            [s, s, 0.0],
+            [0.0, s, 0.0],
+            [0.0, 0.0, s],
+            [s, 0.0, s],
+            [s, s, s],
+            [0.0, s, s],
+        ];
+        positions[6][2] += lift;
+        let faces = vec![
+            vec![0, 3, 2, 1],
+            vec![4, 5, 6, 7],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+        ];
+        let face_holes = vec![Vec::new(); 6];
+        Polyhedron {
+            positions,
+            faces,
+            face_holes,
+        }
+    }
+
+    #[test]
+    fn validate_checks_planarity_at_huge_scale() {
+        // 4: |normal|^2 overflows to infinity at 1e90; the check must still run.
+        assert_eq!(validate(&cube(1e90, 0.0)), Ok(()));
+        assert_eq!(validate(&cube(1e90, 1e88)), Err(RoofError::Invalid));
+        // Not finite volume.
+        assert_eq!(validate(&cube(1e110, 0.0)), Err(RoofError::Invalid));
+        assert_eq!(validate(&cube(2.0, 0.0)), Ok(()));
+        assert_eq!(validate(&cube(2.0, 1e-3)), Err(RoofError::Invalid));
+    }
+
+    #[test]
+    fn a_skeleton_that_does_not_fit_is_refused_without_panic() {
+        // 8: too few vertices, a face index out of range, a wrong edge, a bad time.
+        let next = [1usize, 2, 0];
+        let good_v = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.3, 0.3, 0.2],
+        ];
+        let f0: &[usize] = &[1, 3, 0];
+        let f1: &[usize] = &[2, 3, 1];
+        let f2: &[usize] = &[0, 3, 2];
+        let faces = [((0, 1), f0), ((1, 2), f1), ((2, 0), f2)];
+        assert_eq!(skeleton_time_max(&next, &good_v, &faces), Some(0.2));
+        assert_eq!(skeleton_time_max(&next, &good_v[..2], &faces), None);
+        let far: &[usize] = &[1, 9, 0];
+        let bad = [((0, 1), far), ((1, 2), f1), ((2, 0), f2)];
+        assert_eq!(skeleton_time_max(&next, &good_v, &bad), None);
+        let wrong = [((0, 2), f0), ((1, 2), f1), ((2, 0), f2)];
+        assert_eq!(skeleton_time_max(&next, &good_v, &wrong), None);
+        assert_eq!(skeleton_time_max(&next, &good_v, &faces[..2]), None);
+        // 6: NaN, infinite and negative times.
+        for t in [f64::NAN, f64::INFINITY, -0.1] {
+            let mut v = good_v;
+            v[3][2] = t;
+            assert_eq!(skeleton_time_max(&next, &v, &faces), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn cleaning_a_finely_split_bowed_edge_does_not_drift() {
+        // 12: 1000 points on an edge with 1 mm of sag. Dropping them one by one
+        // would walk the edge away; every original point must stay within
+        // RECT_TOL_M of the cleaned ring.
+        let mut ring: Vec<V2> = (0..=1000)
+            .map(|k| {
+                let x = k as f64 / 100.0;
+                [x, 1e-3 * (x * (10.0 - x)) / 25.0]
+            })
+            .collect();
+        ring.extend([[10.0, 5.0], [0.0, 5.0]]);
+        let cleaned = clean_ring(&ring).unwrap();
+        assert!(cleaned.len() > 6, "the bow is kept: {}", cleaned.len());
+        let near = |p: V2| {
+            (0..cleaned.len())
+                .map(|k| seg_dist(p, cleaned[k], cleaned[(k + 1) % cleaned.len()]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(ring.iter().all(|&p| near(p) <= RECT_TOL_M));
+        // A straight edge with a point on it still loses the point.
+        let straight = [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+        assert_eq!(clean_ring(&straight).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn point_zero_keeps_its_place() {
+        // 11: a repeated closing point is dropped, not point 0.
+        let closed = [[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        assert_eq!(clean_ring(&closed).unwrap()[0], [0.0, 0.0]);
+        assert_eq!(clean_ring(&closed).unwrap().len(), 4);
+    }
 }

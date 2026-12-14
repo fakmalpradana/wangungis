@@ -174,36 +174,82 @@ fn frame(rect: [V2; 4]) -> Result<Frame, RoofError> {
     }
 }
 
-/// `ring` (closed polygon, last point not repeated) as a rectangle: exactly
-/// four corners once repeated and collinear points are dropped, right angles
-/// and equal opposite sides within [`RECT_TOL_M`]. The corners come back in
-/// the ring's own order and direction.
-pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
+/// Distance from `p` to the segment `a`..`b`.
+pub(crate) fn seg_dist(p: V2, a: V2, b: V2) -> f64 {
+    let ab = sub(b, a);
+    let q = dot(ab, ab);
+    let t = if q > 0.0 {
+        (dot(sub(p, a), ab) / q).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    len(sub(p, [a[0] + t * ab[0], a[1] + t * ab[1]]))
+}
+
+/// `ring` without trailing points that repeat point 0 (so point 0 keeps its
+/// place), repeated points, and points strictly between their neighbours on
+/// a straight line. A point is dropped only if every original point skipped
+/// between the surviving neighbours stays within [`RECT_TOL_M`] of the new
+/// segment, so a finely split bowed edge does not drift. A spike (collinear
+/// but outside the neighbours' segment) stays.
+pub(crate) fn simplify_ring(ring: &[V2]) -> Vec<V2> {
     let mut pts: Vec<V2> = ring.to_vec();
+    while pts.len() >= 2 && len(sub(pts[0], pts[pts.len() - 1])) <= RECT_TOL_M {
+        pts.pop();
+    }
+    let total = pts.len();
+    let original = pts.clone();
+    let mut orig: Vec<usize> = (0..total).collect();
     loop {
         let n = pts.len();
-        if n < 4 {
-            return None;
+        if n < 3 {
+            return pts;
         }
         let drop = (0..n).find(|&k| {
-            let (a, p, b) = (pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]);
+            let (pk, nk) = ((k + n - 1) % n, (k + 1) % n);
+            let (a, p, b) = (pts[pk], pts[k], pts[nk]);
+            if len(sub(p, a)) <= RECT_TOL_M {
+                return true;
+            }
             let ab = sub(b, a);
             let l = len(ab);
-            // `p` repeats a neighbour, or lies on the line through them.
-            len(sub(p, a)) <= RECT_TOL_M
-                || if l <= RECT_TOL_M {
-                    true
-                } else {
-                    (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+            if !(l > RECT_TOL_M
+                && (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+                && dot(sub(p, a), ab) > 0.0
+                && dot(sub(b, p), ab) > 0.0)
+            {
+                return false;
+            }
+            // Original points the new segment a..b would stand in for.
+            let mut j = (orig[pk] + 1) % total;
+            while j != orig[nk] {
+                if seg_dist(original[j], a, b) > RECT_TOL_M {
+                    return false;
                 }
+                j = (j + 1) % total;
+            }
+            true
         });
         match drop {
             Some(k) => {
                 pts.remove(k);
+                orig.remove(k);
             }
-            None => break,
+            None => return pts,
         }
     }
+}
+
+/// `ring` (closed polygon, last point not repeated) as a rectangle: exactly
+/// four corners once repeated and collinear points are dropped, right angles
+/// and equal opposite sides within [`RECT_TOL_M`]. The corners come back in
+/// the ring's own order and direction. A ring that backtracks along an edge
+/// or has a spike is not a rectangle.
+pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
+    if ring.iter().flatten().any(|c| !c.is_finite()) {
+        return None;
+    }
+    let pts = simplify_ring(ring);
     let rect: [V2; 4] = pts.try_into().ok()?;
     frame(rect).ok()?;
     // The greedy drop above can peel a spike or a bowed edge one point at a
@@ -222,12 +268,16 @@ pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
 }
 
 fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
-    base_z.is_finite()
-        && eave_z.is_finite()
-        && eave_z > base_z
+    // Walls under `MIN_SIDE_M` high would make duplicate points and slivers.
+    let wall = eave_z - base_z;
+    wall.is_finite()
+        && wall >= MIN_SIDE_M
         // A rise under `MIN_SIDE_M` (or one lost to rounding over `eave_z`)
         // would make near-horizontal roof faces and collinear gable points.
-        && (kind == RoofKind::Flat || (eave_z + ridge_h).is_finite() && ridge_h >= MIN_SIDE_M)
+        && (kind == RoofKind::Flat || {
+            let top = eave_z + ridge_h;
+            top.is_finite() && ridge_h >= MIN_SIDE_M && top - eave_z >= MIN_SIDE_M
+        })
 }
 
 /// Walls from `base_z` to `eave_z` plus the roof on top, over `rect`: a

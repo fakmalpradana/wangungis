@@ -379,6 +379,57 @@ fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
 /// top heights. `None` unless the object is one closed shell with exactly one
 /// horizontal bottom face and one horizontal top face, both with the same
 /// outline (outer ring and holes), and all else vertical.
+/// The common height of all `loops`' points: `None` if one is not finite or
+/// they differ by more than `RECT_TOL_M`.
+fn level(loops: &[Vec<kernel::Point3>]) -> Option<f64> {
+    let zs: Vec<f64> = loops.iter().flatten().map(|p| p.z).collect();
+    if zs.is_empty() || zs.iter().any(|z| !z.is_finite()) {
+        return None;
+    }
+    let (lo, hi) = zs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
+            (a.min(z), b.max(z))
+        });
+    (hi - lo <= wangungis_lod::RECT_TOL_M).then_some(lo + (hi - lo) / 2.0)
+}
+
+/// Whether `bottom` is `top` seen from below: as many loops, the outer one
+/// (first) with the outer one and the holes one to one, each pair the same
+/// corners in the same cyclic order (either direction), all within
+/// `RECT_TOL_M` in plan.
+fn same_outline(top: &[Vec<kernel::Point3>], bottom: &[Vec<kernel::Point3>]) -> bool {
+    let near = |a: &kernel::Point3, b: &kernel::Point3| {
+        (a.x - b.x).hypot(a.y - b.y) <= wangungis_lod::RECT_TOL_M
+    };
+    let same_loop = |t: &Vec<kernel::Point3>, b: &Vec<kernel::Point3>| {
+        let m = t.len();
+        m == b.len()
+            && [true, false].into_iter().any(|forward| {
+                (0..m).any(|shift| {
+                    (0..m).all(|i| {
+                        let j = if forward { shift + i } else { shift + m - i } % m;
+                        near(&t[i], &b[j])
+                    })
+                })
+            })
+    };
+    if top.len() != bottom.len() || top.is_empty() {
+        return false;
+    }
+    if !same_loop(&top[0], &bottom[0]) {
+        return false;
+    }
+    // Holes in any order, but one to one.
+    let mut free: Vec<&Vec<kernel::Point3>> = bottom[1..].iter().collect();
+    top[1..].iter().all(|t| {
+        free.iter()
+            .position(|b| same_loop(t, b))
+            .map(|at| free.swap_remove(at))
+            .is_some()
+    })
+}
+
 /// Rings (outer first), bottom height, top height of an upright prism.
 type PrismRings = (Vec<Vec<[f64; 2]>>, f64, f64);
 
@@ -415,30 +466,9 @@ fn prism_of(doc: &Document, object: ObjectId) -> Option<PrismRings> {
             .collect()
     };
     let (top_loops, bottom_loops) = (loops(top), loops(bottom));
-    // Heights from the loops' own points, which must all agree.
-    let level = |loops: &[Vec<kernel::Point3>]| -> Option<f64> {
-        let (lo, hi) = loops
-            .iter()
-            .flatten()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-                (a.min(p.z), b.max(p.z))
-            });
-        (hi - lo <= wangungis_lod::RECT_TOL_M).then_some((lo + hi) / 2.0)
-    };
     let (z_top, z_bottom) = (level(&top_loops)?, level(&bottom_loops)?);
     (z_top > z_bottom).then_some(())?;
-    // Same outline above and below: every top loop has a bottom loop of the
-    // same length whose corners all lie under its corners.
-    let near = |a: &kernel::Point3, b: &kernel::Point3| {
-        (a.x - b.x).hypot(a.y - b.y) <= wangungis_lod::RECT_TOL_M
-    };
-    let mut free: Vec<&Vec<kernel::Point3>> = bottom_loops.iter().collect();
-    for t in &top_loops {
-        let at = free
-            .iter()
-            .position(|b| b.len() == t.len() && t.iter().all(|p| b.iter().any(|q| near(p, q))))?;
-        free.swap_remove(at);
-    }
+    same_outline(&top_loops, &bottom_loops).then_some(())?;
     let rings = top_loops
         .iter()
         .map(|l| l.iter().map(|p| [p.x, p.y]).collect())
@@ -3087,5 +3117,97 @@ impl Scene {
             self.touch(key);
         }
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod prism_tests {
+    use super::{level, same_outline};
+    use kernel::Point3;
+
+    fn ring(pts: &[[f64; 2]], z: f64) -> Vec<Point3> {
+        pts.iter().map(|p| Point3::new(p[0], p[1], z)).collect()
+    }
+
+    const BOX: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+    const HOLE: [[f64; 2]; 4] = [[2.0, 1.0], [2.0, 3.0], [4.0, 3.0], [4.0, 1.0]];
+
+    #[test]
+    fn level_refuses_nan_and_infinite_heights() {
+        let mut top = ring(&BOX, 5.0);
+        assert_eq!(level(&[top.clone()]), Some(5.0));
+        top[3].z = f64::NAN;
+        assert_eq!(level(&[top.clone()]), None);
+        top[3].z = f64::INFINITY;
+        assert_eq!(level(&[top]), None);
+        assert_eq!(level(&[]), None);
+        // Midpoint without overflow, and a spread over the tolerance.
+        let wide = ring(&BOX, 5.0);
+        assert!((level(&[wide]).unwrap() - 5.0).abs() < 1e-12);
+        let mut tilted = ring(&BOX, 5.0);
+        tilted[0].z = 5.1;
+        assert_eq!(level(&[tilted]), None);
+        let huge = vec![
+            Point3::new(0.0, 0.0, 1.7e308),
+            Point3::new(1.0, 0.0, 1.7e308),
+            Point3::new(1.0, 1.0, 1.7e308),
+        ];
+        assert_eq!(level(&[huge]), Some(1.7e308));
+    }
+
+    #[test]
+    fn the_same_outline_matches_in_any_rotation_and_direction() {
+        let top = vec![ring(&BOX, 10.0), ring(&HOLE, 10.0)];
+        assert!(same_outline(&top, &[ring(&BOX, 0.0), ring(&HOLE, 0.0)]));
+        let mut turned = BOX;
+        turned.rotate_left(2);
+        let mut back = HOLE;
+        back.reverse();
+        assert!(same_outline(&top, &[ring(&turned, 0.0), ring(&back, 0.0)]));
+    }
+
+    #[test]
+    fn a_different_outline_is_not_the_same() {
+        let top = vec![ring(&BOX, 10.0), ring(&HOLE, 10.0)];
+        // Fewer or more loops below, with or without matching ones.
+        assert!(!same_outline(&top, &[ring(&BOX, 0.0)]));
+        let extra = [[6.0, 1.0], [6.0, 3.0], [8.0, 3.0], [8.0, 1.0]];
+        assert!(!same_outline(
+            &top,
+            &[ring(&BOX, 0.0), ring(&HOLE, 0.0), ring(&extra, 0.0)]
+        ));
+        assert!(!same_outline(
+            &[ring(&BOX, 10.0)],
+            &[ring(&BOX, 0.0), ring(&HOLE, 0.0)]
+        ));
+        // A hole where the outer ring should be.
+        assert!(!same_outline(&top, &[ring(&HOLE, 0.0), ring(&BOX, 0.0)]));
+        // The same corners in another cyclic order.
+        let crossed = [BOX[0], BOX[2], BOX[1], BOX[3]];
+        assert!(!same_outline(&[ring(&BOX, 10.0)], &[ring(&crossed, 0.0)]));
+        // A bowed bottom edge: a corner of the top near two bottom corners,
+        // one bottom corner 2 cm off every top corner.
+        let top5 = ring(
+            &[
+                [0.0, 0.0],
+                [0.0, 5e-7],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [0.0, 5.0],
+            ],
+            10.0,
+        );
+        let bottom5 = ring(
+            &[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [5.0, 5.02],
+                [0.0, 5.0],
+            ],
+            0.0,
+        );
+        assert!(!same_outline(&[top5], &[bottom5]));
+        assert!(!same_outline(&[], &[]));
     }
 }
