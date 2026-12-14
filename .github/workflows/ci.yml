@@ -105,6 +105,22 @@ jobs:
       - name: Validate CityJSON exports
         run: python scripts/validate_lod.py --generated "${{ runner.temp }}/lod"
 
+  secrets:
+    # No credentials in the client repository: the account server's keys live only on the server (ADR-015).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan history for secrets (gitleaks)
+        run: |
+          curl -sSfL -o gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "$GL_SHA256  gl.tgz" | sha256sum -c -
+          tar xzf gl.tgz gitleaks
+          ./gitleaks git . --no-banner --redact
+        env:
+          GL_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
+
   rust:
     name: rust (${{ matrix.os }})
     env:
