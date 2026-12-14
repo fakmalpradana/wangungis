@@ -13,6 +13,8 @@ use crate::menu::Action;
 
 /// Seconds between refreshes while the app stays open.
 const REFRESH_EVERY: f64 = 24.0 * 3600.0;
+/// Seconds between refresh tries while the licence has run out.
+const RETRY_LOCKED: f64 = 300.0;
 /// The warning starts when less than this is left of the licence.
 const WARN_SECS: u64 = 2 * 86400;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -303,7 +305,13 @@ impl Account {
         let now = ctx.input(|i| i.time);
         let due = self.next_refresh.is_none_or(|at| now >= at);
         if due && !self.refreshing && self.logging_in.is_none() && self.store.is_some() {
-            self.next_refresh = Some(now + REFRESH_EVERY);
+            // Locked after the offline week: retry soon, so coming back online unlocks without a new sign-in.
+            let every = if matches!(self.status, Status::Expired) {
+                RETRY_LOCKED
+            } else {
+                REFRESH_EVERY
+            };
+            self.next_refresh = Some(now + every);
             self.start_refresh(ctx);
         }
         // The timer and the expiry warning need frames while the app sits idle.
