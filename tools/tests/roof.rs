@@ -167,64 +167,57 @@ fn refused(s: &mut Scene, key: TileKey, o: ObjectId, kind: RoofKind, r: f64, wan
     }
 }
 
+/// An L-shaped prism `h` high at `(x, y)`, arms 4 m wide.
+fn l_prism(x: f64, y: f64, h: f64) -> Prism {
+    Prism {
+        outer: vec![
+            [x, y],
+            [x + 10.0, y],
+            [x + 10.0, y + 4.0],
+            [x + 4.0, y + 4.0],
+            [x + 4.0, y + 10.0],
+            [x, y + 10.0],
+        ],
+        holes: vec![],
+        height: h,
+        attrs: vec![("class".into(), AttrValue::Text("Building".into()))],
+    }
+}
+
+/// A 20 x 16 prism with a 8 x 6 courtyard.
+fn courtyard_prism(x: f64, y: f64, h: f64) -> Prism {
+    Prism {
+        outer: vec![[x, y], [x + 20.0, y], [x + 20.0, y + 16.0], [x, y + 16.0]],
+        holes: vec![vec![
+            [x + 6.0, y + 5.0],
+            [x + 6.0, y + 11.0],
+            [x + 14.0, y + 11.0],
+            [x + 14.0, y + 5.0],
+        ]],
+        height: h,
+        attrs: vec![("class".into(), AttrValue::Text("Building".into()))],
+    }
+}
+
 #[test]
 fn refusals_change_nothing() {
     let mut s = scene();
-    let l_shape = Prism {
-        outer: vec![
-            [0.0, 0.0],
-            [10.0, 0.0],
-            [10.0, 4.0],
-            [4.0, 4.0],
-            [4.0, 8.0],
-            [0.0, 8.0],
-        ],
-        holes: vec![],
-        height: 5.0,
-        attrs: vec![],
-    };
-    let mut ringed = prism(100.0, 0.0, 20.0, 15.0, 0.0, 5.0);
-    ringed.holes = vec![vec![[105.0, 4.0], [110.0, 4.0], [110.0, 9.0], [105.0, 9.0]]];
-    let tri = Prism {
-        outer: vec![[200.0, 0.0], [210.0, 0.0], [205.0, 8.0]],
-        holes: vec![],
-        height: 5.0,
-        attrs: vec![],
-    };
-    s.add_footprints(&[
-        prism(-100.0, 0.0, 10.0, 8.0, 0.4, 5.0),
-        l_shape,
-        ringed,
-        tri,
-        prism(300.0, 0.0, 10.0, 8.0, 0.0, 5.0),
-    ])
-    .unwrap();
-    let all = objects(s.project());
-    assert_eq!(all.len(), 5);
-    let by_x = |s: &Scene, x: f64| {
-        all.iter()
-            .copied()
-            .find(|(k, o)| {
-                let doc = &s.project().tiles[k];
-                let c = k.center()[0];
-                wangungis_scene::project::node_points(doc, NodeId::Object(*o))
-                    .iter()
-                    .any(|p| (p.x + c - x).abs() < 30.0)
-            })
-            .unwrap()
-    };
-    let (kb, ob) = by_x(&s, -100.0);
-    for x in [0.0, 100.0, 200.0] {
-        let (k, o) = by_x(&s, x);
+    s.add_footprints(&[prism(-100.0, 0.0, 10.0, 8.0, 0.4, 5.0)])
+        .unwrap();
+    let (kb, ob) = objects(s.project())[0];
+    // A solid that already has a roof is not an upright prism.
+    let roofed = s.apply_roof(kb, ob, RoofKind::Gable, 2.0).unwrap();
+    for kind in KINDS {
         refused(
             &mut s,
-            k,
-            o,
-            RoofKind::Gable,
+            kb,
+            roofed,
+            kind,
             2.0,
             EditError::Unsupported("error.roof_not_box"),
         );
     }
+    s.undo().unwrap();
     for r in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         refused(
             &mut s,
@@ -237,6 +230,131 @@ fn refusals_change_nothing() {
     }
     // A flat roof needs no ridge.
     assert!(s.apply_roof(kb, ob, RoofKind::Flat, f64::NAN).is_ok());
+}
+
+#[test]
+fn an_outline_the_roof_cannot_follow_is_refused() {
+    // A corner 5 mm long: a prism, but not a footprint with a roof.
+    let mut s = scene();
+    let short = Prism {
+        outer: vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 8.0],
+            [9.995, 8.0],
+            [0.0, 6.0],
+        ],
+        holes: vec![],
+        height: 5.0,
+        attrs: vec![],
+    };
+    let added = s.add_footprints(&[short]).unwrap();
+    assert_eq!(added.added, 1, "{:?}", added.failed);
+    let (key, o) = objects(s.project())[0];
+    for kind in KINDS {
+        refused(
+            &mut s,
+            key,
+            o,
+            kind,
+            2.0,
+            EditError::Unsupported("error.roof_footprint"),
+        );
+    }
+}
+
+/// One undo step, exact undo and redo, save and open, a healthy solid with
+/// the roof attribute. The scene is left as it was.
+fn roof_round_trip(s: &mut Scene, kind: RoofKind, ridge: f64) {
+    let (key, old) = objects(s.project())[0];
+    let before = s.project().save();
+    let made = s.apply_roof(key, old, kind, ridge).unwrap();
+    assert_healthy(s.project());
+    assert_eq!(objects(s.project()), vec![(key, made)]);
+    let doc = &s.project().tiles[&key];
+    assert_eq!(attr(doc, made, "roof"), roof_text(kind.as_str()));
+    assert_eq!(attr(doc, made, "class"), roof_text("Building"));
+    let after = s.project().save();
+    s.undo().unwrap();
+    assert_eq!(s.project().save(), before, "{kind:?}: one undo");
+    assert!(s.can_redo());
+    s.redo().unwrap();
+    assert_eq!(s.project().save(), after, "{kind:?}: redo");
+    let back = Project::open(&after).unwrap();
+    assert_healthy(&back);
+    let o = objects(&back);
+    assert_eq!(o.len(), 1);
+    assert_eq!(
+        attr(&back.tiles[&o[0].0], o[0].1, "roof"),
+        roof_text(kind.as_str())
+    );
+    // Leave the scene as it was.
+    s.undo().unwrap();
+}
+
+#[test]
+fn l_shaped_and_courtyard_prisms_get_every_kind_of_roof() {
+    for shape in [l_prism(30.0, -20.0, 5.0), courtyard_prism(-40.0, 12.0, 6.0)] {
+        let mut s = scene();
+        s.add_footprints(&[shape]).unwrap();
+        for kind in KINDS {
+            let ridge = if kind == RoofKind::Flat { 0.0 } else { 2.0 };
+            roof_round_trip(&mut s, kind, ridge);
+        }
+    }
+}
+
+#[test]
+fn an_l_shaped_prism_with_a_hip_roof_has_the_expected_shape() {
+    let mut s = scene();
+    s.add_footprints(&[l_prism(0.0, 0.0, 4.0)]).unwrap();
+    let (key, old) = objects(s.project())[0];
+    let made = s.apply_roof(key, old, RoofKind::Hip, 3.0).unwrap();
+    let doc = &s.project().tiles[&key];
+    let obj = doc.object(made).unwrap();
+    // 1 bottom + 6 walls + 6 roof faces.
+    assert_eq!(obj.faces().len(), 13);
+    let top = obj
+        .faces()
+        .values()
+        .flat_map(|f| obj.loop_positions(f.outer_loop))
+        .map(|p| p.z)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!((top - 7.0).abs() < 1e-9, "ridge at 4 + 3: {top}");
+    assert_healthy(s.project());
+}
+
+proptest! {
+    #[test]
+    fn roofed_l_shapes_are_solid_and_undo_exactly(
+        cx in -3000.0..3000.0f64,
+        cy in -3000.0..3000.0f64,
+        a in 2.0..10.0f64,
+        b in 2.0..10.0f64,
+        dw in 2.0..30.0f64,
+        dh in 2.0..30.0f64,
+        angle in 0.0..std::f64::consts::TAU,
+        h in 2.0..30.0f64,
+        ridge in 0.5..12.0f64,
+        kind in 0usize..4,
+    ) {
+        let (s_, c_) = angle.sin_cos();
+        let (w, hh) = (b + dw, a + dh);
+        let outer = [[0.0, 0.0], [w, 0.0], [w, a], [b, a], [b, hh], [0.0, hh]]
+            .iter()
+            .map(|p| [cx + p[0] * c_ - p[1] * s_, cy + p[0] * s_ + p[1] * c_])
+            .collect();
+        let mut s = scene();
+        let shape = Prism {
+            outer,
+            holes: vec![],
+            height: h,
+            attrs: vec![("class".into(), AttrValue::Text("Building".into()))],
+        };
+        prop_assert_eq!(s.add_footprints(&[shape]).unwrap().added, 1);
+        let kind = KINDS[kind];
+        roof_round_trip(&mut s, kind, ridge);
+    }
 }
 
 #[test]
@@ -413,16 +531,31 @@ fn a_wall_is_not_a_roof_target() {
 }
 
 #[test]
-fn an_l_shaped_prism_is_refused_and_the_tool_stays() {
+fn the_tool_roofs_an_l_shaped_prism() {
+    let mut s = scene();
+    s.add_footprints(&[l_prism(0.0, 0.0, 5.0)]).unwrap();
+    let base = depth(&mut s);
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Typed("h".into())).unwrap();
+    t.handle(&mut s, Input::Hover(down(2.0, 2.0))).unwrap();
+    assert_eq!(t.preview().lines.len(), 6, "outline of the L");
+    t.handle(&mut s, Input::Click(down(2.0, 2.0))).unwrap();
+    t.handle(&mut s, Input::Typed("2".into())).unwrap();
+    assert_eq!(only_roof(&s), roof_text("hip"));
+    assert_healthy(s.project());
+    assert_eq!(depth(&mut s), base + 1);
+}
+
+#[test]
+fn an_outline_that_cannot_be_roofed_is_refused_and_the_tool_stays() {
     let mut s = scene();
     s.add_footprints(&[Prism {
         outer: vec![
             [0.0, 0.0],
             [10.0, 0.0],
-            [10.0, 4.0],
-            [4.0, 4.0],
-            [4.0, 10.0],
-            [0.0, 10.0],
+            [10.0, 8.0],
+            [9.995, 8.0],
+            [0.0, 6.0],
         ],
         holes: vec![],
         height: 5.0,
@@ -436,7 +569,7 @@ fn an_l_shaped_prism_is_refused_and_the_tool_stays() {
     assert!(t.busy());
     assert_eq!(
         t.handle(&mut s, Input::Typed("2".into())),
-        Err(EditError::Unsupported("error.roof_not_box"))
+        Err(EditError::Unsupported("error.roof_footprint"))
     );
     assert!(t.busy(), "an error leaves the tool armed");
     // So does a flat roof clicked at once.
@@ -444,7 +577,7 @@ fn an_l_shaped_prism_is_refused_and_the_tool_stays() {
     t.handle(&mut s, Input::Typed("f".into())).unwrap();
     assert_eq!(
         t.handle(&mut s, Input::Click(down(2.0, 2.0))),
-        Err(EditError::Unsupported("error.roof_not_box"))
+        Err(EditError::Unsupported("error.roof_footprint"))
     );
     assert_eq!(s.project().save(), before);
     assert_eq!(depth(&mut s), base);

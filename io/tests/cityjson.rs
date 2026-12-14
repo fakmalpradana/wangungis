@@ -595,28 +595,77 @@ proptest! {
     }
 }
 
-/// Four 10 x 6 m buildings, 4 m to the eave, one of each roof kind with a
-/// 2.5 m ridge (flat has none), side by side in one tile.
+/// Footprints for [`roofed`], from `(x, 0)`: 10 x 6 rectangle, L, U and a
+/// 20 x 16 block with a courtyard.
+fn l_outline(x: f64) -> Vec<[f64; 2]> {
+    vec![
+        [x, 0.0],
+        [x + 12.0, 0.0],
+        [x + 12.0, 5.0],
+        [x + 5.0, 5.0],
+        [x + 5.0, 12.0],
+        [x, 12.0],
+    ]
+}
+
+fn u_outline(x: f64) -> Vec<[f64; 2]> {
+    vec![
+        [x, 0.0],
+        [x + 16.0, 0.0],
+        [x + 16.0, 10.0],
+        [x + 11.0, 10.0],
+        [x + 11.0, 4.0],
+        [x + 5.0, 4.0],
+        [x + 5.0, 10.0],
+        [x, 10.0],
+    ]
+}
+
+/// Eight buildings, 4 m to the eave, with a 2.5 m ridge (flat has none), side
+/// by side in one tile: a 10 x 6 m rectangle with each roof kind, an L with a
+/// hip roof, a U with a gable roof, and a block with a courtyard with a flat
+/// roof and with a hip roof. Their `id` is the name used by the tests.
 fn roofed() -> Scene {
     let mut s = Scene::new(project());
-    let kinds = [
-        RoofKind::Flat,
-        RoofKind::Shed,
-        RoofKind::Gable,
-        RoofKind::Hip,
+    let courtyard = |x: f64| {
+        let mut hole = rect(x + 6.0, 5.0, 8.0, 6.0);
+        hole.reverse();
+        (rect(x, 0.0, 20.0, 16.0), vec![hole])
+    };
+    type Plan = (&'static str, RoofKind, Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>);
+    let plan: Vec<Plan> = vec![
+        ("flat", RoofKind::Flat, rect(0.0, 0.0, 10.0, 6.0), vec![]),
+        ("shed", RoofKind::Shed, rect(20.0, 0.0, 10.0, 6.0), vec![]),
+        ("gable", RoofKind::Gable, rect(40.0, 0.0, 10.0, 6.0), vec![]),
+        ("hip", RoofKind::Hip, rect(60.0, 0.0, 10.0, 6.0), vec![]),
+        ("l-hip", RoofKind::Hip, l_outline(80.0), vec![]),
+        ("u-gable", RoofKind::Gable, u_outline(100.0), vec![]),
+        (
+            "courtyard-flat",
+            RoofKind::Flat,
+            courtyard(130.0).0,
+            courtyard(130.0).1,
+        ),
+        (
+            "courtyard-hip",
+            RoofKind::Hip,
+            courtyard(160.0).0,
+            courtyard(160.0).1,
+        ),
     ];
-    let prisms: Vec<Prism> = (0..kinds.len())
-        .map(|i| {
-            let id = AttrValue::Text(kinds[i].as_str().into());
+    let prisms: Vec<Prism> = plan
+        .iter()
+        .map(|(id, _, outer, holes)| {
             building(
-                rect(i as f64 * 20.0, 0.0, 10.0, 6.0),
-                vec![],
+                outer.clone(),
+                holes.clone(),
                 4.0,
-                &[("id", id)],
+                &[("id", AttrValue::Text((*id).into()))],
             )
         })
         .collect();
-    assert_eq!(s.add_footprints(&prisms).unwrap().added, kinds.len());
+    let r = s.add_footprints(&prisms).unwrap();
+    assert_eq!((r.added, r.failed.len()), (plan.len(), 0), "{:?}", r.failed);
     let key = TileKey::ORIGIN;
     let objs: Vec<_> = s.project().tiles[&key]
         .top_level_nodes()
@@ -636,7 +685,7 @@ fn roofed() -> Scene {
             AttrValue::Text(t) => t,
             other => panic!("{other:?}"),
         };
-        let kind = kinds.into_iter().find(|k| k.as_str() == id).unwrap();
+        let kind = plan.iter().find(|p| p.0 == id).unwrap().1;
         s.apply_roof(key, o, kind, 2.5).unwrap();
     }
     s
@@ -646,15 +695,21 @@ fn roofed() -> Scene {
 fn roofed_buildings_get_roof_and_wall_semantics() {
     let s = roofed();
     let (bytes, report) = export_cityjson_report(s.project(), None).unwrap();
-    assert_eq!((report.objects, report.skipped), (4, 0));
+    assert_eq!((report.objects, report.skipped), (8, 0));
     let v = json(&bytes);
     assert_hygiene(&v);
-    // (ground, roof, wall) per kind: a gable end is one wall face.
+    // (ground, roof, wall) per building: a gable end is one wall face.
     for (id, want) in [
         ("flat", (1, 1, 4)),
         ("shed", (1, 1, 4)),
         ("gable", (1, 2, 4)),
         ("hip", (1, 4, 4)),
+        // One roof face per edge, and one wall per edge.
+        ("l-hip", (1, 6, 6)),
+        // The two prong ends are gables: their roof faces become wall.
+        ("u-gable", (1, 6, 8)),
+        ("courtyard-flat", (1, 1, 8)),
+        ("courtyard-hip", (1, 8, 8)),
     ] {
         let k = kinds(&v["CityObjects"][id]);
         assert_eq!(

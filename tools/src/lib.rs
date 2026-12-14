@@ -374,11 +374,15 @@ fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
     Ok(scene)
 }
 
-/// A vertical prism read from `object`: its rectangular top as four
-/// tile-local corners, and the bottom and top heights. `None` unless the
-/// object is one closed shell with exactly one horizontal bottom face and one
-/// horizontal top face (no holes, the top a rectangle) and all else vertical.
-fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)> {
+/// An upright prism read from `object`: the rings of its top face (the outer
+/// ring first, then the courtyards) as tile-local corners, and the bottom and
+/// top heights. `None` unless the object is one closed shell with exactly one
+/// horizontal bottom face and one horizontal top face, both with the same
+/// outline (outer ring and holes), and all else vertical.
+/// Rings (outer first), bottom height, top height of an upright prism.
+type PrismRings = (Vec<Vec<[f64; 2]>>, f64, f64);
+
+fn prism_of(doc: &Document, object: ObjectId) -> Option<PrismRings> {
     let obj = doc.object(object)?;
     if obj.watertight() != kernel::WatertightState::Watertight || obj.shells().len() != 1 {
         return None;
@@ -399,28 +403,47 @@ fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)>
         } else {
             return None;
         };
-        if slot.replace(face).is_some() || !face.inner_loops.is_empty() {
+        if slot.replace(face).is_some() {
             return None;
         }
     }
     let (top, bottom) = (top?, bottom?);
-    let ring: Vec<[f64; 2]> = obj
-        .loop_positions(top.outer_loop)
-        .map(|p| [p.x, p.y])
-        .collect();
+    let loops = |face: &kernel::topo::Face| -> Vec<Vec<kernel::Point3>> {
+        std::iter::once(face.outer_loop)
+            .chain(face.inner_loops.iter().copied())
+            .map(|l| obj.loop_positions(l).collect())
+            .collect()
+    };
+    let (top_loops, bottom_loops) = (loops(top), loops(bottom));
     // Heights from the loops' own points, which must all agree.
-    let level = |outer| -> Option<f64> {
-        let zs: Vec<f64> = obj.loop_positions(outer).map(|p| p.z).collect();
-        let (lo, hi) = zs
+    let level = |loops: &[Vec<kernel::Point3>]| -> Option<f64> {
+        let (lo, hi) = loops
             .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
-                (a.min(z), b.max(z))
+            .flatten()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p.z), b.max(p.z))
             });
         (hi - lo <= wangungis_lod::RECT_TOL_M).then_some((lo + hi) / 2.0)
     };
-    let (z_top, z_bottom) = (level(top.outer_loop)?, level(bottom.outer_loop)?);
+    let (z_top, z_bottom) = (level(&top_loops)?, level(&bottom_loops)?);
     (z_top > z_bottom).then_some(())?;
-    Some((wangungis_lod::rectangle_of(&ring)?, z_bottom, z_top))
+    // Same outline above and below: every top loop has a bottom loop of the
+    // same length whose corners all lie under its corners.
+    let near = |a: &kernel::Point3, b: &kernel::Point3| {
+        (a.x - b.x).hypot(a.y - b.y) <= wangungis_lod::RECT_TOL_M
+    };
+    let mut free: Vec<&Vec<kernel::Point3>> = bottom_loops.iter().collect();
+    for t in &top_loops {
+        let at = free
+            .iter()
+            .position(|b| b.len() == t.len() && t.iter().all(|p| b.iter().any(|q| near(p, q))))?;
+        free.swap_remove(at);
+    }
+    let rings = top_loops
+        .iter()
+        .map(|l| l.iter().map(|p| [p.x, p.y]).collect())
+        .collect();
+    Some((rings, z_bottom, z_top))
 }
 
 /// Hew's import recipe for one roofed solid: `poly` as one mesh object, with
@@ -442,7 +465,7 @@ fn roof_scene(
         faces: poly.faces.clone(),
         face_materials: vec![NO_MATERIAL; n],
         face_uv_frames: vec![None; n],
-        face_holes: vec![Vec::new(); n],
+        face_holes: poly.face_holes.clone(),
         base_material: NO_MATERIAL,
         tags,
         extra: MeshExtra {
@@ -2681,10 +2704,11 @@ impl Scene {
         Ok(report)
     }
 
-    /// Replaces the vertical box `object` (a top-level solid of `key`: one
-    /// horizontal top face that is a rectangle, one horizontal bottom face, all
-    /// else vertical) by a solid with the same walls up to the top face and a
-    /// roof of `kind` on it. `ridge_h` is the height of the highest point over
+    /// Replaces the upright prism `object` (a top-level solid of `key`: one
+    /// horizontal top face and one horizontal bottom face with the same outline,
+    /// courtyards included, all else vertical) by a solid with the same walls up
+    /// to the top face and a roof of `kind` on it. Any simple outline works
+    /// (L, T, U, courtyards): see `wangungis_lod::roof_solid_polygon`. `ridge_h` is the height of the highest point over
     /// the old top (ignored for a flat roof). The new solid keeps the old
     /// object's `wangungis` attributes, tags and name, and gets `wangungis.roof`
     /// = the kind; face paint is not kept. ONE undo step; a refusal changes
@@ -2708,13 +2732,13 @@ impl Scene {
         if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
             return Err(EditError::OutOfScope);
         }
-        let (rect, z_bottom, z_top) =
-            box_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
-        let poly =
-            wangungis_lod::roof_solid(rect, z_bottom, z_top, kind, ridge_h).map_err(|e| {
+        let (rings, z_bottom, z_top) =
+            prism_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
+        let poly = wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h)
+            .map_err(|e| {
                 EditError::Unsupported(match e {
                     wangungis_lod::RoofError::BadHeight => "error.roof_height",
-                    wangungis_lod::RoofError::NotRectangle => "error.roof_not_box",
+                    _ => "error.roof_footprint",
                 })
             })?;
         let c = key.center();
