@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::client::{accept, unix_now};
+use crate::client::{check, persist, unix_now};
 use crate::config::Config;
 use crate::error::Error;
 use crate::http::{Verb, call, json, ok_body};
@@ -32,6 +32,10 @@ impl Provider {
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>WangunGIS</title>\
 <p>Selesai. Kamu bisa menutup tab ini dan kembali ke WangunGIS.</p>\
 <p>Done. You can close this tab and return to WangunGIS.</p>";
+
+const ERROR_PAGE: &str = "<!doctype html><meta charset=utf-8><title>WangunGIS</title>\
+<p>Masuk dibatalkan atau gagal. Kembali ke WangunGIS.</p>\
+<p>Sign-in was cancelled or failed. Return to WangunGIS.</p>";
 
 fn random_b64(uuids: usize) -> String {
     let mut bytes = Vec::with_capacity(16 * uuids);
@@ -80,17 +84,27 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Longest a single connection may take to send its request head.
+const CONN_READ: Duration = Duration::from_secs(5);
+
 /// Reads the request head and returns `(path, query)` of a GET, or `None`.
-fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
+/// The whole read is bounded by `deadline`, not each `read`.
+fn read_request(stream: &mut TcpStream, deadline: Instant) -> Option<(String, String)> {
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     // Read the whole head so closing the socket does not reset the browser's connection.
     while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        stream.set_read_timeout(Some(left)).ok()?;
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => return None,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
         }
     }
     let head = String::from_utf8_lossy(&buf);
@@ -109,27 +123,50 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     let _ = stream.write_all(msg.as_bytes());
 }
 
-/// Waits for `GET /callback`; other requests get 404. Returns the raw query.
-fn wait_callback(listener: &TcpListener, deadline: Instant) -> Result<String, Error> {
+fn param(query: &str, name: &str) -> Option<String> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| pct_decode(v))
+}
+
+/// Waits for `GET /callback` carrying our `state`. Other paths get 404 and a wrong or
+/// missing `state` gets 400; both keep waiting. Returns the raw query.
+fn wait_callback(listener: &TcpListener, deadline: Instant, state: &str) -> Result<String, Error> {
     listener.set_nonblocking(true)?;
     loop {
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
         match listener.accept() {
-            Ok((mut stream, _)) => match read_request(&mut stream) {
-                Some((path, query)) if path == "/callback" => {
-                    respond(&mut stream, "200 OK", PAGE);
-                    return Ok(query);
+            Ok((mut stream, _)) => {
+                let conn_deadline = deadline.min(Instant::now() + CONN_READ);
+                match read_request(&mut stream, conn_deadline) {
+                    Some((path, query)) if path == "/callback" => {
+                        if param(&query, "state").as_deref() != Some(state) {
+                            respond(&mut stream, "400 Bad Request", "");
+                            continue;
+                        }
+                        let page = if param(&query, "error").is_some() {
+                            ERROR_PAGE
+                        } else {
+                            PAGE
+                        };
+                        respond(&mut stream, "200 OK", page);
+                        return Ok(query);
+                    }
+                    _ => respond(&mut stream, "404 Not Found", ""),
                 }
-                _ => respond(&mut stream, "404 Not Found", ""),
-            },
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return Err(Error::Timeout);
-                }
                 std::thread::sleep(Duration::from_millis(25));
             }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.into()),
         }
     }
@@ -163,25 +200,15 @@ pub fn login(
     );
     open(&url)?;
 
-    let query = wait_callback(&listener, deadline)?;
-    let param = |name: &str| {
-        query
-            .split('&')
-            .filter_map(|kv| kv.split_once('='))
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| pct_decode(v))
-    };
-    if param("state").as_deref() != Some(state.as_str()) {
-        return Err(Error::StateMismatch);
-    }
-    if let Some(e) = param("error") {
+    let query = wait_callback(&listener, deadline, &state)?;
+    if let Some(e) = param(&query, "error") {
         return Err(if e == "access_denied" {
             Error::Denied
         } else {
             Error::Server(e)
         });
     }
-    let code = param("code").ok_or_else(|| Error::Server("missing_code".into()))?;
+    let code = param(&query, "code").ok_or_else(|| Error::Server("missing_code".into()))?;
 
     let body = serde_json::json!({
         "code": code,
@@ -204,10 +231,18 @@ pub fn login(
         email: Option<String>,
     }
     let r: R = json(&ok_body(status, text)?)?;
-    let licence = accept(cfg, store, &r.licence, unix_now())?;
+    let now = unix_now();
+    let licence = check(cfg, store, &r.licence, now)?;
+    // Refresh token first: a licence without one would read as signed in but never refresh.
     store.set_refresh_token(&r.refresh_token)?;
+    if let Err(e) = persist(store, &r.licence, now) {
+        let _ = store.clear_refresh_token();
+        let _ = store.clear_licence();
+        return Err(e);
+    }
     if let Some(email) = &r.email {
-        store.set_email(email)?;
+        // Display only: a failure here must not undo a good sign-in.
+        let _ = store.set_email(email);
     }
     Ok(licence)
 }

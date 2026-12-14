@@ -22,6 +22,12 @@ pub use token::{Licence, verify};
 // ponytail: no WSL handling (xdg-open may be missing there); no browser choice.
 pub fn open_browser(url: &str) -> std::io::Result<()> {
     use std::process::Command;
+    if !config::safe_url(url) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "url must be http(s) without whitespace, quotes or control characters",
+        ));
+    }
     let mut cmd;
     if cfg!(target_os = "macos") {
         cmd = Command::new("open");

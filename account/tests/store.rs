@@ -80,3 +80,84 @@ fn status_offline() {
     s.set_licence(&token("other", 100, u64::MAX / 2)).unwrap();
     assert_eq!(status(&cfg, &s, 2000), Status::SignedOut);
 }
+
+#[test]
+fn device_id_is_normalised_and_damaged_file_is_not_replaced() {
+    let d = tmp_dir("devnorm");
+    let s = Store::open_with_file_secrets(d.clone()).unwrap();
+    std::fs::write(
+        d.join("device_id"),
+        "URN:UUID:6F1C1E0A-1111-4222-8333-444455556666\n",
+    )
+    .unwrap();
+    assert_eq!(s.device_id().unwrap(), DEV);
+    std::fs::write(d.join("device_id"), "6F1C1E0A111142228333444455556666").unwrap();
+    assert_eq!(s.device_id().unwrap(), DEV);
+
+    std::fs::write(d.join("device_id"), "garbage").unwrap();
+    assert!(matches!(s.device_id(), Err(wangungis_account::Error::Io(m)) if m.contains("damaged")));
+    assert_eq!(
+        std::fs::read_to_string(d.join("device_id")).unwrap(),
+        "garbage"
+    );
+    std::fs::write(d.join("device_id"), "").unwrap();
+    assert!(s.device_id().is_err());
+}
+
+#[test]
+fn concurrent_device_id_agree() {
+    let d = tmp_dir("devrace");
+    let ids: Vec<String> = (0..8)
+        .map(|_| {
+            let d = d.clone();
+            std::thread::spawn(move || {
+                Store::open_with_file_secrets(d)
+                    .unwrap()
+                    .device_id()
+                    .unwrap()
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    assert!(ids.iter().all(|i| *i == ids[0]));
+}
+
+#[test]
+fn writes_are_atomic_and_leave_no_temp_files() {
+    let d = tmp_dir("atomic");
+    let s = Store::open_with_file_secrets(d.clone()).unwrap();
+    s.set_licence("one").unwrap();
+    s.set_licence("two").unwrap();
+    s.set_refresh_token("rt").unwrap();
+    s.guarded_now(1000);
+    assert_eq!(s.licence().unwrap().as_deref(), Some("two"));
+    let names: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    // A failed write (target is a non-empty dir) removes its temp file.
+    let d2 = tmp_dir("atomic2");
+    let s2 = Store::open_with_file_secrets(d2.clone()).unwrap();
+    std::fs::create_dir_all(d2.join("licence")).unwrap();
+    std::fs::write(d2.join("licence").join("x"), "x").unwrap();
+    assert!(s2.set_licence("t").is_err());
+    let n = std::fs::read_dir(&d2).unwrap().count();
+    assert_eq!(n, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn licence_and_clock_files_are_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp_dir("perm2");
+    let s = Store::open_with_file_secrets(d.clone()).unwrap();
+    s.set_licence("t").unwrap();
+    s.guarded_now(10);
+    for f in ["licence", "clock"] {
+        let m = std::fs::metadata(d.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(m, 0o600, "{f}");
+    }
+}

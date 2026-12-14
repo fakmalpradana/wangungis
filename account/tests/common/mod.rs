@@ -49,6 +49,8 @@ pub struct Mock {
     pub revoked: Mutex<bool>,
     pub device: Mutex<String>,
     pub token_bodies: Mutex<Vec<String>>,
+    /// When set, `/licence/refresh` answers this `(status, body)`.
+    pub refresh_reply: Mutex<Option<(u16, String)>>,
 }
 
 /// Plain-HTTP stand-in for the Worker. Serves `/auth/token`, `/licence/refresh`, `/devices`.
@@ -108,7 +110,10 @@ pub fn spawn_mock() -> (Config, Arc<Mock>) {
                     }
                 }
                 "POST /licence/refresh" => {
-                    if revoked || !body.contains("rt-1") {
+                    let forced = m.refresh_reply.lock().unwrap().clone();
+                    if let Some(f) = forced {
+                        f
+                    } else if revoked || !body.contains("rt-1") {
                         (401, r#"{"error":"revoked"}"#.to_string())
                     } else {
                         let dev = m.device.lock().unwrap().clone();

@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::config::Config;
 use crate::error::{Error, VerifyError};
-use crate::http::{Verb, call, json, ok_body};
+use crate::http::{Verb, call, is_revoked, json, ok_body};
 use crate::store::Store;
 use crate::token::{Licence, verify};
 
@@ -42,17 +42,32 @@ pub fn status(cfg: &Config, store: &Store, sys_now: u64) -> Status {
     }
 }
 
-/// Verifies a licence from the server and stores it. The expiry check uses the raw
-/// system clock: a fresh token is the way out of a guarded clock.
+/// Verifies a licence from the server in memory. Uses the raw system clock: a fresh
+/// token is the way out of a guarded clock.
+pub(crate) fn check(
+    cfg: &Config,
+    store: &Store,
+    token: &str,
+    sys_now: u64,
+) -> Result<Licence, Error> {
+    Ok(verify(token, &cfg.keys, &store.device_id()?, sys_now)?)
+}
+
+/// Stores a verified licence and anchors the clock guard on local time (not `iat`, so a
+/// steady client/server skew cannot lock the user out).
+pub(crate) fn persist(store: &Store, token: &str, sys_now: u64) -> Result<(), Error> {
+    store.set_licence(token)?;
+    store.reset_clock(sys_now)
+}
+
 pub(crate) fn accept(
     cfg: &Config,
     store: &Store,
     token: &str,
     sys_now: u64,
 ) -> Result<Licence, Error> {
-    let l = verify(token, &cfg.keys, &store.device_id()?, sys_now)?;
-    store.set_licence(token)?;
-    store.reset_clock(l.iat)?;
+    let l = check(cfg, store, token, sys_now)?;
+    persist(store, token, sys_now)?;
     Ok(l)
 }
 
@@ -73,7 +88,7 @@ pub fn refresh(cfg: &Config, store: &Store, sys_now: u64) -> Result<Status, Erro
         Verb::Post(Some(body)),
         None,
     )?;
-    if code == 401 {
+    if is_revoked(code, &text) {
         logout(store)?;
         return Ok(Status::Revoked);
     }
@@ -128,7 +143,8 @@ pub fn delete_account(cfg: &Config, store: &Store) -> Result<(), Error> {
 
 /// Clears the local refresh token and licence only. The device stays registered server-side.
 pub fn logout(store: &Store) -> Result<(), Error> {
-    store.clear_refresh_token()?;
-    store.clear_email()?;
-    store.clear_licence()
+    let a = store.clear_refresh_token();
+    let b = store.clear_licence();
+    let c = store.clear_email();
+    a.and(b).and(c)
 }

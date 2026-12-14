@@ -55,18 +55,37 @@ impl Store {
         })
     }
 
-    /// Random v4 UUID, created once.
+    /// Random v4 UUID (lowercase, hyphenated), created once. A file that exists but does
+    /// not hold a UUID is never replaced: that would orphan the licence and keychain entry.
     pub fn device_id(&self) -> Result<String, Error> {
         let path = self.dir.join("device_id");
-        if let Some(s) = read_opt(&path)?
-            && uuid::Uuid::parse_str(&s).is_ok()
-        {
-            return Ok(s);
-        }
         let id = uuid::Uuid::new_v4().to_string();
-        // Overwrites an empty or corrupt file.
-        fs::write(&path, &id)?;
-        Ok(id)
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        match opts.open(&path) {
+            Ok(mut f) => {
+                f.write_all(id.as_bytes())?;
+                f.sync_all()?;
+                return Ok(id);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        // Another process may have created the file and not written it yet.
+        for _ in 0..10 {
+            let text = fs::read_to_string(&path)?;
+            if let Ok(u) = uuid::Uuid::parse_str(text.trim()) {
+                return Ok(u.hyphenated().to_string());
+            }
+            if !text.trim().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err(Error::Io(format!(
+            "device_id file is damaged: {}",
+            path.display()
+        )))
     }
 
     pub fn licence(&self) -> Result<Option<String>, Error> {
@@ -74,8 +93,7 @@ impl Store {
     }
 
     pub fn set_licence(&self, token: &str) -> Result<(), Error> {
-        fs::write(self.dir.join("licence"), token)?;
-        Ok(())
+        write_atomic(&self.dir.join("licence"), token)
     }
 
     pub fn clear_licence(&self) -> Result<(), Error> {
@@ -88,8 +106,7 @@ impl Store {
     }
 
     pub fn set_email(&self, email: &str) -> Result<(), Error> {
-        fs::write(self.dir.join("email"), email)?;
-        Ok(())
+        write_atomic(&self.dir.join("email"), email)
     }
 
     pub(crate) fn clear_email(&self) -> Result<(), Error> {
@@ -112,16 +129,15 @@ impl Store {
             return u64::MAX;
         }
         if sys_now > max {
-            let _ = fs::write(self.dir.join("clock"), sys_now.to_string());
+            let _ = write_atomic(&self.dir.join("clock"), &sys_now.to_string());
         }
         sys_now
     }
 
-    /// Sets the largest time seen to a server-signed time (`iat` of a fresh licence).
+    /// Sets the largest time seen to the local time of a successful online check.
     /// Lets the guard recover after the clock was once set too far ahead.
-    pub(crate) fn reset_clock(&self, server_now: u64) -> Result<(), Error> {
-        fs::write(self.dir.join("clock"), server_now.to_string())?;
-        Ok(())
+    pub(crate) fn reset_clock(&self, sys_now: u64) -> Result<(), Error> {
+        write_atomic(&self.dir.join("clock"), &sys_now.to_string())
     }
 
     pub fn refresh_token(&self) -> Result<Option<String>, Error> {
@@ -143,7 +159,7 @@ impl Store {
                 .entry()?
                 .set_password(token)
                 .map_err(|e| Error::Io(e.to_string())),
-            Secrets::File => write_secret_file(&self.dir.join("session"), token),
+            Secrets::File => write_atomic(&self.dir.join("session"), token),
         }
     }
 
@@ -164,21 +180,25 @@ impl Store {
     }
 }
 
-fn write_secret_file(path: &Path, data: &str) -> Result<(), Error> {
+/// Temp file in the same directory (mode 0600 on unix), `sync_all`, then rename over `path`.
+fn write_atomic(path: &Path, data: &str) -> Result<(), Error> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("f");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(path)?;
-    // `mode` only applies on creation; fix a file that already existed.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let res = (|| -> io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    f.write_all(data.as_bytes())?;
-    Ok(())
+    Ok(res?)
 }
