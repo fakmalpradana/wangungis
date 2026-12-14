@@ -110,3 +110,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and workflow, and [ROADMAP.md](
 ## License
 
 [AGPL-3.0-only](LICENSE). The bundled Noto fonts are licensed under the SIL Open Font License 1.1 (see `ui/fonts/OFL-*.txt`).
+
+The name WangunGIS and its logo are not covered by the AGPL: see [TRADEMARK.md](TRADEMARK.md). Forks are welcome under their own name. Anyone who distributes a modified build, or runs it as a network service, must give its users the complete source (AGPL sections 6 and 13). Download official builds only from [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases) and check the `.sha256`.
