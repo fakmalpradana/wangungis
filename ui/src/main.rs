@@ -108,7 +108,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 17] = [
+const TOOLS: [(&str, Icon, ToolMaker); 18] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -118,6 +118,7 @@ const TOOLS: [(&str, Icon, ToolMaker); 17] = [
     ("toolbar.push_pull", Icon::PushPull, Tool::push_pull),
     ("toolbar.offset", Icon::Offset, Tool::offset),
     ("toolbar.follow_me", Icon::FollowMe, Tool::follow_me),
+    ("toolbar.roof", Icon::Roof, Tool::roof),
     ("toolbar.tape", Icon::Tape, Tool::tape),
     ("toolbar.move", Icon::Move, Tool::move_tool),
     ("toolbar.rotate", Icon::Rotate, Tool::rotate),
@@ -1815,6 +1816,18 @@ impl App {
             K::ArrowLeft => self.feed(Input::LockAxis(Axis::Y)),
             K::ArrowUp => self.feed(Input::LockAxis(Axis::Z)),
             K::ArrowDown => self.feed(Input::LockNormal),
+            // The Roof tool reads these letters as the roof kind.
+            K::F | K::S | K::G | K::H
+                if self.typed.is_empty() && self.tool.roof_kind().is_some() =>
+            {
+                let kind = match key {
+                    K::F => "f",
+                    K::S => "s",
+                    K::G => "g",
+                    _ => "h",
+                };
+                self.feed(Input::Typed(kind.into()));
+            }
             // Letters that are units only count as tools with nothing typed.
             K::Space if self.typed.is_empty() => self.switch_tool(Tool::select),
             K::L if self.typed.is_empty() => self.switch_tool(Tool::line),

@@ -1,0 +1,412 @@
+//! Pure geometry of LOD2 roofs: a rectangle becomes a closed solid of walls
+//! plus a flat, shed, gable or hip roof. No kernel, no UI, no dependencies.
+
+use std::fmt;
+
+/// Largest mismatch (m) of a corner, or of a point from a line, that still
+/// counts as "the same": used to accept a rectangle and to drop collinear
+/// points. One value for the whole crate.
+pub const RECT_TOL_M: f64 = 1e-6;
+
+/// Shortest side (m) of a rectangle that gets a roof. It is also the length
+/// under which a hip ridge collapses to a point (square footprint: pyramid).
+pub const MIN_SIDE_M: f64 = 0.01;
+
+/// Kind of roof over a rectangular footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoofKind {
+    Flat,
+    Shed,
+    Gable,
+    Hip,
+}
+
+impl RoofKind {
+    /// Stable name, stored as the `wangungis.roof` attribute.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RoofKind::Flat => "flat",
+            RoofKind::Shed => "shed",
+            RoofKind::Gable => "gable",
+            RoofKind::Hip => "hip",
+        }
+    }
+}
+
+/// A closed 2-manifold of planar polygon faces, counter-clockwise seen from
+/// outside, with no duplicate positions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polyhedron {
+    pub positions: Vec<[f64; 3]>,
+    pub faces: Vec<Vec<usize>>,
+}
+
+/// Why a roof cannot be built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoofError {
+    /// Not finite, not a rectangle within [`RECT_TOL_M`], or a side shorter
+    /// than [`MIN_SIDE_M`].
+    NotRectangle,
+    /// A height that is not finite, an eave not above the base, or a ridge
+    /// height not above zero on a non-flat roof.
+    BadHeight,
+}
+
+impl fmt::Display for RoofError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RoofError::NotRectangle => "footprint is not a rectangle",
+            RoofError::BadHeight => "roof height is not valid",
+        })
+    }
+}
+
+impl std::error::Error for RoofError {}
+
+type V2 = [f64; 2];
+
+fn sub(a: V2, b: V2) -> V2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn dot(a: V2, b: V2) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn cross(a: V2, b: V2) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn len(a: V2) -> f64 {
+    a[0].hypot(a[1])
+}
+
+/// A checked rectangle in a frame whose first axis is the long side:
+/// `origin + a * u + b * v` for `a` in `0..=l`, `b` in `0..=w`, `l >= w`,
+/// `v` the left turn of `u` (so the corners run counter-clockwise).
+struct Frame {
+    origin: V2,
+    u: V2,
+    v: V2,
+    l: f64,
+    w: f64,
+}
+
+fn frame(rect: [V2; 4]) -> Result<Frame, RoofError> {
+    if rect.iter().flatten().any(|c| !c.is_finite()) {
+        return Err(RoofError::NotRectangle);
+    }
+    // Twice the signed area, relative to the first corner.
+    let r = |k: usize| sub(rect[k], rect[0]);
+    let mut p = rect;
+    if cross(r(1), r(2)) + cross(r(2), r(3)) < 0.0 {
+        p = [rect[0], rect[3], rect[2], rect[1]];
+    }
+    let e = sub(p[1], p[0]);
+    let w = sub(p[3], p[0]);
+    let l0 = len(e);
+    // Positive guards: huge finite corners overflow to inf or NaN here.
+    if !(l0.is_finite() && l0 >= MIN_SIDE_M) {
+        return Err(RoofError::NotRectangle);
+    }
+    let u = [e[0] / l0, e[1] / l0];
+    let v = [-u[1], u[0]];
+    let (along, w0) = (dot(w, u), dot(w, v));
+    let far = sub(p[2], [p[1][0] + w[0], p[1][1] + w[1]]);
+    // Right angle bounded against both sides, so the corner order does not
+    // change the answer.
+    let square = dot(e, w).abs() <= RECT_TOL_M * l0.min(len(w));
+    let near = len(far) <= RECT_TOL_M;
+    if !(square && near && along.abs() <= RECT_TOL_M && w0.is_finite() && w0 >= MIN_SIDE_M) {
+        return Err(RoofError::NotRectangle);
+    }
+    if l0 >= w0 {
+        Ok(Frame {
+            origin: p[0],
+            u,
+            v,
+            l: l0,
+            w: w0,
+        })
+    } else {
+        // Turn the frame a quarter so that the long side comes first.
+        Ok(Frame {
+            origin: p[1],
+            u: v,
+            v: [-u[0], -u[1]],
+            l: w0,
+            w: l0,
+        })
+    }
+}
+
+/// `ring` (closed polygon, last point not repeated) as a rectangle: exactly
+/// four corners once repeated and collinear points are dropped, right angles
+/// and equal opposite sides within [`RECT_TOL_M`]. The corners come back in
+/// the ring's own order and direction.
+pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
+    let mut pts: Vec<V2> = ring.to_vec();
+    loop {
+        let n = pts.len();
+        if n < 4 {
+            return None;
+        }
+        let drop = (0..n).find(|&k| {
+            let (a, p, b) = (pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]);
+            let ab = sub(b, a);
+            let l = len(ab);
+            // `p` repeats a neighbour, or lies on the line through them.
+            len(sub(p, a)) <= RECT_TOL_M
+                || if l <= RECT_TOL_M {
+                    true
+                } else {
+                    (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+                }
+        });
+        match drop {
+            Some(k) => {
+                pts.remove(k);
+            }
+            None => break,
+        }
+    }
+    let rect: [V2; 4] = pts.try_into().ok()?;
+    frame(rect).ok()?;
+    // The greedy drop above can peel a spike or a bowed edge one point at a
+    // time; every original point must still lie on the rectangle's outline.
+    let on_outline = |p: V2| {
+        (0..4).any(|k| {
+            let (a, b) = (rect[k], rect[(k + 1) % 4]);
+            let ab = sub(b, a);
+            let l = len(ab);
+            dot(sub(p, a), ab) >= -RECT_TOL_M * l
+                && dot(sub(b, p), ab) >= -RECT_TOL_M * l
+                && (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+        })
+    };
+    ring.iter().all(|&p| on_outline(p)).then_some(rect)
+}
+
+fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
+    base_z.is_finite()
+        && eave_z.is_finite()
+        && eave_z > base_z
+        // A rise under `MIN_SIDE_M` (or one lost to rounding over `eave_z`)
+        // would make near-horizontal roof faces and collinear gable points.
+        && (kind == RoofKind::Flat || (eave_z + ridge_h).is_finite() && ridge_h >= MIN_SIDE_M)
+}
+
+/// Walls from `base_z` to `eave_z` plus the roof on top, over `rect`: a
+/// rectangle in XY, any rotation and any winding. `ridge_h` is the height of
+/// the roof's highest point over the eave and is ignored for a flat roof.
+///
+/// - Shed: slopes across the short side; the low edge stays at `eave_z`, the
+///   other long side rises by `ridge_h`.
+/// - Gable: ridge along the long side, over the centre line; the two short
+///   walls end in the gable.
+/// - Hip: ridge along the long side, pulled in by half the short side from
+///   each end. A square becomes a pyramid (no zero-length ridge).
+///
+/// When both sides are equal the first edge of `rect` (after the winding is
+/// made counter-clockwise) is the long one.
+pub fn roof_solid(
+    rect: [[f64; 2]; 4],
+    base_z: f64,
+    eave_z: f64,
+    kind: RoofKind,
+    ridge_h: f64,
+) -> Result<Polyhedron, RoofError> {
+    let fr = frame(rect)?;
+    if !heights_ok(base_z, eave_z, kind, ridge_h) {
+        return Err(RoofError::BadHeight);
+    }
+    let (l, w) = (fr.l, fr.w);
+    let top = eave_z + ridge_h;
+    let at = |a: f64, b: f64, z: f64| -> [f64; 3] {
+        [
+            fr.origin[0] + a * fr.u[0] + b * fr.v[0],
+            fr.origin[1] + a * fr.u[1] + b * fr.v[1],
+            z,
+        ]
+    };
+    // 0..4 base corners A B C D, 4..8 the same at the eave.
+    let corners = [(0.0, 0.0), (l, 0.0), (l, w), (0.0, w)];
+    let mut positions: Vec<[f64; 3]> = corners.iter().map(|&(a, b)| at(a, b, base_z)).collect();
+    positions.extend(corners.iter().map(|&(a, b)| at(a, b, eave_z)));
+    let (a0, b0, c0, d0) = (0, 1, 2, 3);
+    let (a1, b1, c1, d1) = (4, 5, 6, 7);
+    let mut faces = vec![vec![a0, d0, c0, b0]];
+    let walls = |faces: &mut Vec<Vec<usize>>| {
+        faces.push(vec![a0, b0, b1, a1]);
+        faces.push(vec![b0, c0, c1, b1]);
+        faces.push(vec![c0, d0, d1, c1]);
+        faces.push(vec![d0, a0, a1, d1]);
+    };
+    let mut push = |p: [f64; 3]| {
+        positions.push(p);
+        positions.len() - 1
+    };
+    match kind {
+        RoofKind::Flat => {
+            walls(&mut faces);
+            faces.push(vec![a1, b1, c1, d1]);
+        }
+        RoofKind::Shed => {
+            // The high long side: eave corners C and D rise to the top.
+            positions[c1][2] = top;
+            positions[d1][2] = top;
+            walls(&mut faces);
+            faces.push(vec![a1, b1, c1, d1]);
+        }
+        RoofKind::Gable => {
+            let e = push(at(0.0, w / 2.0, top));
+            let f = push(at(l, w / 2.0, top));
+            faces.push(vec![a0, b0, b1, a1]);
+            faces.push(vec![c0, d0, d1, c1]);
+            faces.push(vec![b0, c0, c1, f, b1]);
+            faces.push(vec![d0, a0, a1, e, d1]);
+            faces.push(vec![a1, b1, f, e]);
+            faces.push(vec![c1, d1, e, f]);
+        }
+        RoofKind::Hip => {
+            walls(&mut faces);
+            if l - w <= MIN_SIDE_M {
+                let p = push(at(l / 2.0, w / 2.0, top));
+                faces.push(vec![a1, b1, p]);
+                faces.push(vec![b1, c1, p]);
+                faces.push(vec![c1, d1, p]);
+                faces.push(vec![d1, a1, p]);
+            } else {
+                let e = push(at(w / 2.0, w / 2.0, top));
+                let f = push(at(l - w / 2.0, w / 2.0, top));
+                faces.push(vec![a1, b1, f, e]);
+                faces.push(vec![c1, d1, e, f]);
+                faces.push(vec![b1, c1, f]);
+                faces.push(vec![d1, a1, e]);
+            }
+        }
+    }
+    Ok(Polyhedron { positions, faces })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rotated(angle: f64, c: V2, l: f64, w: f64) -> Vec<V2> {
+        let (s, k) = angle.sin_cos();
+        [[0.0, 0.0], [l, 0.0], [l, w], [0.0, w]]
+            .iter()
+            .map(|p| [c[0] + p[0] * k - p[1] * s, c[1] + p[0] * s + p[1] * k])
+            .collect()
+    }
+
+    #[test]
+    fn accepts_a_rotated_rectangle_with_extra_collinear_points() {
+        let mut ring = rotated(0.7, [500.0, -300.0], 12.0, 5.0);
+        let mid = [
+            (ring[0][0] + ring[1][0]) / 2.0,
+            (ring[0][1] + ring[1][1]) / 2.0,
+        ];
+        ring.insert(1, mid);
+        let rect = rectangle_of(&ring).expect("rectangle");
+        assert_eq!(rect.to_vec(), vec![ring[0], ring[2], ring[3], ring[4]]);
+    }
+
+    #[test]
+    fn rejects_trapezoid_l_shape_and_near_rectangle() {
+        let trapezoid = [[0.0, 0.0], [10.0, 0.0], [8.0, 5.0], [2.0, 5.0]];
+        assert!(rectangle_of(&trapezoid).is_none());
+        let l_shape = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 8.0],
+            [0.0, 8.0],
+        ];
+        assert!(rectangle_of(&l_shape).is_none());
+        let off = [[0.0, 0.0], [10.0, 0.0], [10.001, 5.0], [0.0, 5.0]];
+        assert!(rectangle_of(&off).is_none());
+        assert!(rectangle_of(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]).is_none());
+    }
+
+    #[test]
+    fn bad_input_is_refused() {
+        let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 0.0),
+            Err(RoofError::BadHeight)
+        );
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, f64::NAN),
+            Err(RoofError::BadHeight)
+        );
+        assert_eq!(
+            roof_solid(r, 3.0, 3.0, RoofKind::Flat, 0.0),
+            Err(RoofError::BadHeight)
+        );
+        assert!(roof_solid(r, 0.0, 3.0, RoofKind::Flat, 0.0).is_ok());
+        let thin = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.005], [0.0, 0.005]];
+        assert_eq!(
+            roof_solid(thin, 0.0, 3.0, RoofKind::Flat, 0.0),
+            Err(RoofError::NotRectangle)
+        );
+    }
+
+    #[test]
+    fn review_cases_are_refused() {
+        let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+        // A rise below 1 cm, or one lost to rounding over the eave.
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 1e-20),
+            Err(RoofError::BadHeight)
+        );
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Hip, 0.005),
+            Err(RoofError::BadHeight)
+        );
+        // Finite corners whose side overflows.
+        let huge = [[-1e308, 0.0], [1e308, 0.0], [1e308, 5.0], [-1e308, 5.0]];
+        assert_eq!(
+            roof_solid(huge, 0.0, 3.0, RoofKind::Flat, 0.0),
+            Err(RoofError::NotRectangle)
+        );
+        // A spike out of an edge and a point backtracking past a corner.
+        let spike = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 100.0],
+            [5.0, 5.0],
+            [0.0, 5.0],
+        ];
+        assert_eq!(rectangle_of(&spike), None);
+        let back = [
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [0.0, 5.0],
+        ];
+        assert_eq!(rectangle_of(&back), None);
+        // A bowed edge split finely enough that each point alone looks straight.
+        let mut bowed: Vec<[f64; 2]> = (0..=1000)
+            .map(|k| {
+                let x = k as f64 / 100.0;
+                [x, 1e-3 * (x * (10.0 - x)) / 25.0]
+            })
+            .collect();
+        bowed.extend([[10.0, 5.0], [0.0, 5.0]]);
+        assert_eq!(rectangle_of(&bowed), None);
+    }
+
+    #[test]
+    fn hip_over_a_square_is_a_pyramid() {
+        let r = [[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]];
+        let p = roof_solid(r, 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+        assert_eq!(p.positions.len(), 9);
+        assert_eq!(p.faces.len(), 1 + 4 + 4);
+    }
+}

@@ -3577,6 +3577,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wangungis-lod"
+version = "0.2.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "wangungis-pointcloud"
 version = "0.2.0"
 dependencies = [
@@ -3625,6 +3632,7 @@ dependencies = [
  "wangungis-geo",
  "wangungis-i18n",
  "wangungis-io",
+ "wangungis-lod",
  "wangungis-pointcloud",
  "wangungis-render",
  "wangungis-scene",

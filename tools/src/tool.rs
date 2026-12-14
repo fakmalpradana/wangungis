@@ -13,7 +13,7 @@ use wangungis_pointcloud::Slice;
 use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
-use crate::{EditError, GUIDE_REACH_M, Hit, Movable, Paint, Scene, mirroring_about};
+use crate::{EditError, GUIDE_REACH_M, Hit, Movable, Paint, RoofKind, Scene, mirroring_about};
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
 const MIN_LEN: f64 = 1e-4;
@@ -274,6 +274,13 @@ enum State {
     Follow {
         profile: Option<Target>,
         outline: Vec<(Point3, Point3)>,
+    },
+    Roof {
+        kind: RoofKind,
+        /// The top face clicked, whose object gets the roof.
+        armed: Option<Armed>,
+        /// Outline of the top face a click would pick.
+        hover: Vec<(Point3, Point3)>,
     },
 }
 
@@ -1045,6 +1052,27 @@ fn spans(a: Point3, b: Point3, plane: &Plane) -> (f64, f64) {
     ((b - a).dot(u), (b - a).dot(v))
 }
 
+/// `f`, `s`, `g`, `h` or the English word, any case.
+fn roof_kind_named(text: &str) -> Option<RoofKind> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "f" | "flat" => Some(RoofKind::Flat),
+        "s" | "shed" => Some(RoofKind::Shed),
+        "g" | "gable" => Some(RoofKind::Gable),
+        "h" | "hip" => Some(RoofKind::Hip),
+        _ => None,
+    }
+}
+
+fn roof_name(kind: RoofKind) -> String {
+    t(match kind {
+        RoofKind::Flat => "roof.flat",
+        RoofKind::Shed => "roof.shed",
+        RoofKind::Gable => "roof.gable",
+        RoofKind::Hip => "roof.hip",
+    })
+    .into()
+}
+
 fn needs(what: &'static str) -> EditError {
     EditError::Unsupported(what)
 }
@@ -1243,6 +1271,30 @@ impl Tool {
         )
     }
 
+    /// The Roof tool, gable until a typed `f`, `s`, `g` or `h` says otherwise.
+    pub fn roof(aperture: f64) -> Self {
+        Self::roof_of(RoofKind::Gable, aperture)
+    }
+
+    fn roof_of(kind: RoofKind, aperture: f64) -> Self {
+        Self::with(
+            State::Roof {
+                kind,
+                armed: None,
+                hover: Vec::new(),
+            },
+            aperture,
+        )
+    }
+
+    /// The roof kind the Roof tool will make; `None` for any other tool.
+    pub fn roof_kind(&self) -> Option<RoofKind> {
+        match self.state {
+            State::Roof { kind, .. } => Some(kind),
+            _ => None,
+        }
+    }
+
     /// What the Tape reads now, in meters.
     pub fn measure(&self) -> Option<f64> {
         match &self.state {
@@ -1256,6 +1308,14 @@ impl Tool {
 
     /// What the tool waits for now, in words for the status bar.
     pub fn hint(&self) -> String {
+        if let State::Roof { kind, armed, .. } = &self.state {
+            let key = if armed.is_none() {
+                "tool.hint.roof_pick"
+            } else {
+                "tool.hint.roof_height"
+            };
+            return tf(key, &[&roof_name(*kind)]);
+        }
         let s = match &self.state {
             State::Select { .. } => t("tool.hint.select"),
             State::Line { chain: None } => t("tool.hint.line_start"),
@@ -1322,6 +1382,7 @@ impl Tool {
             State::Tape { .. } => t("tool.hint.tape_move"),
             State::Follow { profile: None, .. } => t("tool.hint.follow_profile"),
             State::Follow { .. } => t("tool.hint.follow_path"),
+            State::Roof { .. } => "",
         };
         s.into()
     }
@@ -1401,6 +1462,7 @@ impl Tool {
             State::Offset { armed, .. } => armed.is_some(),
             State::Tape { from, .. } => from.is_some(),
             State::Follow { profile, .. } => profile.is_some(),
+            State::Roof { armed, .. } => armed.is_some(),
         }
     }
 
@@ -1439,6 +1501,7 @@ impl Tool {
             State::Tape { .. } => Self::tape(aperture),
             State::Paint { .. } => Self::paint(aperture),
             State::Follow { .. } => Self::follow_me(aperture),
+            State::Roof { kind, .. } => Self::roof_of(kind, aperture),
         };
         self.unit = unit;
         self.paint = paint;
@@ -1535,6 +1598,7 @@ impl Tool {
             State::Offset { .. } => self.handle_offset(scene, input),
             State::Tape { .. } => self.handle_tape(scene, input),
             State::Follow { .. } => self.handle_follow(scene, input),
+            State::Roof { .. } => self.handle_roof(scene, input),
         }?;
         if !hovering {
             // A click or typed value ends what the marker described.
@@ -2398,6 +2462,103 @@ impl Tool {
         Ok(())
     }
 
+    fn handle_roof(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let unit = self.unit;
+        let State::Roof { kind, armed, hover } = &mut self.state else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => match armed {
+                Some(a) => self.preview.snap = pull_to(scene, ray, aperture, a),
+                None => {
+                    self.preview.snap = scene.snap(&query(ray, aperture));
+                    *hover =
+                        Self::roof_pick(scene, ray).map_or_else(Vec::new, |a| ring(&a.outline));
+                }
+            },
+            Input::Click(ray) => match armed {
+                None => {
+                    if let Some(a) = Self::roof_pick(scene, ray) {
+                        if *kind == RoofKind::Flat {
+                            Self::commit_roof(scene, &a, *kind, 0.0)?;
+                        } else {
+                            *armed = Some(a);
+                        }
+                        hover.clear();
+                    }
+                }
+                // The ridge height is how far the cursor stands over the top
+                // face, as in Push/Pull's free pull.
+                Some(a) => {
+                    pull_to(scene, ray, aperture, a);
+                    if *kind == RoofKind::Flat || a.distance >= MIN_LEN {
+                        Self::commit_roof(scene, a, *kind, a.distance)?;
+                        *armed = None;
+                    }
+                }
+            },
+            Input::Typed(text) => {
+                if let Some(k) = roof_kind_named(&text) {
+                    *kind = k;
+                    return Ok(());
+                }
+                let Some(a) = armed else {
+                    return Err(needs("error.click_face_first"));
+                };
+                let Some(Vcb::One(h)) = vcb::parse_in(&text, unit) else {
+                    return Err(needs("error.roof_needs_height"));
+                };
+                Self::commit_roof(scene, a, *kind, h)?;
+                *armed = None;
+            }
+            Input::ClickAdd(_)
+            | Input::LockAxis(_)
+            | Input::LockNormal
+            | Input::Cancel
+            | Input::ToggleCopy => {}
+        }
+        Ok(())
+    }
+
+    /// The top face (normal +Z) of a solid under the ray, ready to be roofed.
+    fn roof_pick(scene: &mut Scene, ray: PickRay) -> Option<Armed> {
+        let dir = ray.direction.normalized().ok()?;
+        let f = scene.editable_face(&ray)?;
+        let (plane, outline) = scene.face_shape(f.tile, f.source)?;
+        let n = plane.normal();
+        if n.z <= 0.0 || n.cross(Vec3::new(0.0, 0.0, 1.0)).length() >= kernel::tol::NORMAL_DIRECTION
+        {
+            return None;
+        }
+        Some(Armed {
+            target: Target::Solid {
+                tile: f.tile,
+                source: f.source,
+            },
+            anchor: ray.origin + dir * f.depth,
+            normal: n,
+            outline,
+            distance: 0.0,
+            base: 0.0,
+        })
+    }
+
+    fn commit_roof(
+        scene: &mut Scene,
+        top: &Armed,
+        kind: RoofKind,
+        ridge_h: f64,
+    ) -> Result<(), EditError> {
+        let Target::Solid { tile, source } = top.target else {
+            return Err(needs("error.roof_not_box"));
+        };
+        // A flat roof has no ridge, whatever the cursor or the typed value says.
+        let ridge_h = if kind == RoofKind::Flat { 0.0 } else { ridge_h };
+        scene.apply_roof(tile, source.object, kind, ridge_h)?;
+        Ok(())
+    }
+
     fn handle_erase(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
         let aperture = self.aperture;
         let State::Erase { hover } = &mut self.state else {
@@ -3004,6 +3165,8 @@ impl Tool {
                 _ => Vec::new(),
             },
             State::Follow { outline, .. } => outline.clone(),
+            State::Roof { armed: Some(a), .. } => ring(&a.outline),
+            State::Roof { hover, .. } => hover.clone(),
             State::Round {
                 sides,
                 center,

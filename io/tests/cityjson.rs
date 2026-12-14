@@ -10,7 +10,7 @@ use wangungis_geo::{Crs, Transformer};
 use wangungis_io::{ExportError, export, export_cityjson, export_cityjson_report};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{Prism, Scene};
+use wangungis_tools::{Prism, RoofKind, Scene};
 
 const ORIGIN: ProjectOrigin = ProjectOrigin {
     epsg: 32749,
@@ -595,6 +595,80 @@ proptest! {
     }
 }
 
+/// Four 10 x 6 m buildings, 4 m to the eave, one of each roof kind with a
+/// 2.5 m ridge (flat has none), side by side in one tile.
+fn roofed() -> Scene {
+    let mut s = Scene::new(project());
+    let kinds = [
+        RoofKind::Flat,
+        RoofKind::Shed,
+        RoofKind::Gable,
+        RoofKind::Hip,
+    ];
+    let prisms: Vec<Prism> = (0..kinds.len())
+        .map(|i| {
+            let id = AttrValue::Text(kinds[i].as_str().into());
+            building(
+                rect(i as f64 * 20.0, 0.0, 10.0, 6.0),
+                vec![],
+                4.0,
+                &[("id", id)],
+            )
+        })
+        .collect();
+    assert_eq!(s.add_footprints(&prisms).unwrap().added, kinds.len());
+    let key = TileKey::ORIGIN;
+    let objs: Vec<_> = s.project().tiles[&key]
+        .top_level_nodes()
+        .into_iter()
+        .filter_map(|n| match n {
+            NodeId::Object(o) => Some(o),
+            _ => None,
+        })
+        .collect();
+    for o in objs {
+        let id = match s.project().tiles[&key]
+            .attr_get(&AttrTarget::Entity(EntityRef::Object(o)))
+            .unwrap()
+            .unwrap()["wangungis"]["id"]
+            .clone()
+        {
+            AttrValue::Text(t) => t,
+            other => panic!("{other:?}"),
+        };
+        let kind = kinds.into_iter().find(|k| k.as_str() == id).unwrap();
+        s.apply_roof(key, o, kind, 2.5).unwrap();
+    }
+    s
+}
+
+#[test]
+fn roofed_buildings_get_roof_and_wall_semantics() {
+    let s = roofed();
+    let (bytes, report) = export_cityjson_report(s.project(), None).unwrap();
+    assert_eq!((report.objects, report.skipped), (4, 0));
+    let v = json(&bytes);
+    assert_hygiene(&v);
+    // (ground, roof, wall) per kind: a gable end is one wall face.
+    for (id, want) in [
+        ("flat", (1, 1, 4)),
+        ("shed", (1, 1, 4)),
+        ("gable", (1, 2, 4)),
+        ("hip", (1, 4, 4)),
+    ] {
+        let k = kinds(&v["CityObjects"][id]);
+        assert_eq!(
+            (
+                count(&k, "GroundSurface"),
+                count(&k, "RoofSurface"),
+                count(&k, "WallSurface")
+            ),
+            want,
+            "{id}"
+        );
+    }
+}
+
 /// Writes validation samples for `scripts/validate_lod.py --generated`.
 #[test]
 fn writes_samples_when_asked() {
@@ -666,6 +740,7 @@ fn writes_samples_when_asked() {
     doc.place_instance(def, Transform::scale(Vec3::new(-1.0, 1.0, 1.0)))
         .unwrap();
     write("instance", &inst);
+    write("roofs", roofed().project());
 
     let target = Crs::from_epsg(32748).unwrap();
     let bytes = export_cityjson(&cube, Some(&target)).unwrap();

@@ -10,6 +10,8 @@
 pub mod tool;
 pub mod vcb;
 
+pub use wangungis_lod::RoofKind;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU32;
@@ -370,6 +372,103 @@ fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
             .collect(),
     ));
     Ok(scene)
+}
+
+/// A vertical prism read from `object`: its rectangular top as four
+/// tile-local corners, and the bottom and top heights. `None` unless the
+/// object is one closed shell with exactly one horizontal bottom face and one
+/// horizontal top face (no holes, the top a rectangle) and all else vertical.
+fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)> {
+    let obj = doc.object(object)?;
+    if obj.watertight() != kernel::WatertightState::Watertight || obj.shells().len() != 1 {
+        return None;
+    }
+    let tol = kernel::tol::NORMAL_DIRECTION;
+    let (mut top, mut bottom) = (None, None);
+    for face in obj.faces().values() {
+        let n = face.plane.normal();
+        // Horizontal by the sideways part of the normal (linear in the tilt),
+        // not by 1 - z (quadratic, lets a visible tilt through).
+        let flat = n.x.hypot(n.y) <= tol;
+        let slot = if flat && n.z > 0.0 {
+            &mut top
+        } else if flat && n.z < 0.0 {
+            &mut bottom
+        } else if n.z.abs() <= tol {
+            continue;
+        } else {
+            return None;
+        };
+        if slot.replace(face).is_some() || !face.inner_loops.is_empty() {
+            return None;
+        }
+    }
+    let (top, bottom) = (top?, bottom?);
+    let ring: Vec<[f64; 2]> = obj
+        .loop_positions(top.outer_loop)
+        .map(|p| [p.x, p.y])
+        .collect();
+    // Heights from the loops' own points, which must all agree.
+    let level = |outer| -> Option<f64> {
+        let zs: Vec<f64> = obj.loop_positions(outer).map(|p| p.z).collect();
+        let (lo, hi) = zs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
+                (a.min(z), b.max(z))
+            });
+        (hi - lo <= wangungis_lod::RECT_TOL_M).then_some((lo + hi) / 2.0)
+    };
+    let (z_top, z_bottom) = (level(top.outer_loop)?, level(bottom.outer_loop)?);
+    (z_top > z_bottom).then_some(())?;
+    Some((wangungis_lod::rectangle_of(&ring)?, z_bottom, z_top))
+}
+
+/// Hew's import recipe for one roofed solid: `poly` as one mesh object, with
+/// the old object's attributes (plus `wangungis.roof`), tags and name.
+fn roof_scene(
+    poly: &wangungis_lod::Polyhedron,
+    kind: RoofKind,
+    attrs: kernel::AttrDict,
+    tags: Vec<Vec<String>>,
+) -> ImportScene {
+    let n = poly.faces.len();
+    let recipe = MeshRecipe {
+        name: "Roof".into(),
+        positions: poly
+            .positions
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect(),
+        faces: poly.faces.clone(),
+        face_materials: vec![NO_MATERIAL; n],
+        face_uv_frames: vec![None; n],
+        face_holes: vec![Vec::new(); n],
+        base_material: NO_MATERIAL,
+        tags,
+        extra: MeshExtra {
+            key: Some(0),
+            ..MeshExtra::default()
+        },
+    };
+    let mut attrs = attrs;
+    attrs
+        .entry(wangungis_scene::NS.to_string())
+        .or_default()
+        .insert("roof".into(), AttrValue::Text(kind.as_str().into()));
+    let mut scene = ImportScene {
+        materials: Vec::new(),
+        defs: Vec::new(),
+        roots: vec![ImportNode::Mesh(recipe)],
+        guides: Vec::new(),
+        tags: Vec::new(),
+        camera: None,
+        scenes: Vec::new(),
+        section: None,
+        view_style: None,
+        extra: Default::default(),
+    };
+    scene.extra.attrs.push((ImportAttrTarget::Node(0), attrs));
+    scene
 }
 
 /// One entry of the project's undo history.
@@ -2580,6 +2679,114 @@ impl Scene {
         self.undo.push(Step::Batch(steps));
         self.redo.clear();
         Ok(report)
+    }
+
+    /// Replaces the vertical box `object` (a top-level solid of `key`: one
+    /// horizontal top face that is a rectangle, one horizontal bottom face, all
+    /// else vertical) by a solid with the same walls up to the top face and a
+    /// roof of `kind` on it. `ridge_h` is the height of the highest point over
+    /// the old top (ignored for a flat roof). The new solid keeps the old
+    /// object's `wangungis` attributes, tags and name, and gets `wangungis.roof`
+    /// = the kind; face paint is not kept. ONE undo step; a refusal changes
+    /// nothing and records nothing. Refused while a group or component is open.
+    pub fn apply_roof(
+        &mut self,
+        key: TileKey,
+        object: ObjectId,
+        kind: RoofKind,
+        ridge_h: f64,
+    ) -> Result<ObjectId, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        if kind != RoofKind::Flat && !(ridge_h.is_finite() && ridge_h > 0.0) {
+            return Err(EditError::Unsupported("error.roof_height"));
+        }
+        let node = NodeId::Object(object);
+        self.check_nodes(key, &[node])?;
+        let doc = self.project.tiles.get(&key).ok_or(EditError::OutOfScope)?;
+        if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
+            return Err(EditError::OutOfScope);
+        }
+        let (rect, z_bottom, z_top) =
+            box_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
+        let poly =
+            wangungis_lod::roof_solid(rect, z_bottom, z_top, kind, ridge_h).map_err(|e| {
+                EditError::Unsupported(match e {
+                    wangungis_lod::RoofError::BadHeight => "error.roof_height",
+                    wangungis_lod::RoofError::NotRectangle => "error.roof_not_box",
+                })
+            })?;
+        let c = key.center();
+        for p in &poly.positions {
+            check_local([p[0] + c[0], p[1] + c[1], p[2] + c[2]])
+                .map_err(|_| EditError::OutOfProject)?;
+            // Reach in 3D, as for a footprint prism.
+            let reach_m = p[0].hypot(p[1]).hypot(p[2]);
+            if reach_m > KERNEL_FRAME_BOUND_M {
+                return Err(EditError::OutOfTile { tile: key, reach_m });
+            }
+        }
+        let attrs = doc
+            .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(
+                object,
+            )))
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
+        let name = doc.object_name(object).map(str::to_owned);
+        let scene = roof_scene(&poly, kind, attrs, doc.node_tags(node).to_vec());
+
+        let doc = self.project.tile_mut(key)?;
+        let before = doc.undo_depth();
+        let built = (|| -> Result<ObjectId, EditError> {
+            let (report, _) = doc.ingest(scene, Vec::new()).map_err(kernel_err)?;
+            let made = match report.keys.get(&0).map(Vec::as_slice) {
+                Some([NodeId::Object(id)])
+                    if report.objects_created == 1 && report.watertight == 1 =>
+                {
+                    *id
+                }
+                _ => {
+                    return Err(EditError::Kernel(
+                        report
+                            .skipped
+                            .first()
+                            .map_or("roof was not built as one closed solid".into(), |s| {
+                                s.reason.clone()
+                            }),
+                    ));
+                }
+            };
+            // Hew names an imported object after its recipe; put the old name
+            // (or none) back.
+            if doc.object_name(made) != name.as_deref() {
+                doc.set_node_name(NodeId::Object(made), name)
+                    .map_err(kernel_err)?;
+            }
+            doc.delete_selection(&[node]).map_err(kernel_err)?;
+            Ok(made)
+        })();
+        match built {
+            Ok(made) => {
+                let steps = (doc.undo_depth() - before) as u32;
+                self.record_steps(key, steps);
+                Ok(made)
+            }
+            Err(e) => {
+                let n = doc.undo_depth() - before;
+                if n > 0 {
+                    // The rollback leaves entries on the tile's redo stack;
+                    // cleared first so a failing undo cannot skip it.
+                    self.redo.clear();
+                }
+                for _ in 0..n {
+                    doc.undo().map_err(kernel_err)?;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Pushes or pulls a solid's face. A push past the far wall cuts through.
