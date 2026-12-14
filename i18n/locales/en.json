@@ -43,7 +43,7 @@
   "tool.hint.tape_move": "Move the cursor away, then click or type a distance.",
   "tool.hint.follow_profile": "Click a region or face as the profile.",
   "tool.hint.follow_path": "Click a line as the path.",
-  "tool.hint.roof_pick": "Click the top of a box. Type f, s, g, h to pick the roof type: {0}.",
+  "tool.hint.roof_pick": "Click the top of a building (an upright prism). Type f, s, g, h for the roof kind: {0}.",
   "tool.hint.roof_height": "Type the roof height ({0}) or click a height.",
   "error.out_of_tile": "Refused: the result is {0} m from the tile center (limit {1} m)",
   "error.out_of_project": "Refused: outside the project bounds (±{0} m from the origin)",
