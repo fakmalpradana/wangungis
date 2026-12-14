@@ -80,13 +80,13 @@ Fakta yang mengikat:
 ## Dependensi baru (klien, crate `account`)
 | Crate | Versi | Lisensi | Alasan |
 |---|---|---|---|
-| `ureq` (rustls) | 3 | MIT OR Apache-2.0 | HTTP sinkron kecil tanpa Tokio |
+| `ureq` (`rustls-no-provider`, tanpa gzip) | 3 | MIT OR Apache-2.0 | HTTP sinkron kecil tanpa Tokio |
+| `rustls` (`ring`, `std`, `tls12`) | 0.23 | Apache-2.0 OR ISC OR MIT | TLS dengan provider `ring`; `aws-lc-rs` bawaan `ureq` butuh cmake/C dan berisiko di runner Windows |
 | `ed25519-dalek` | 3 | BSD-3-Clause | verifikasi token luring |
 | `base64` | 0.22+ | MIT OR Apache-2.0 | format token |
-| `webbrowser` | 1 | MIT OR Apache-2.0 | membuka browser sistem |
 | `keyring` | 3 (`apple-native`, `windows-native`) | MIT OR Apache-2.0 | keychain OS, hanya macOS/Windows |
 
-`uuid` dan `serde_json` sudah ada di pohon dependensi. `reqwest` ditolak karena menarik `hyper` dan `tokio`. `keyring` 4 ditolak karena backend-nya dipecah ke crate store terpisah, sedangkan versi 3 cukup untuk dua OS.
+Browser sistem dibuka lewat `std::process::Command` (`open`, `rundll32 url.dll,FileProtocolHandler`, `xdg-open`); crate `webbrowser` ditolak karena menarik `url` dan seluruh ICU. `sha2` untuk PKCE adalah paket yang sama yang sudah ditarik `ed25519-dalek`. `uuid` dan `serde_json` sudah ada di pohon dependensi. `reqwest` ditolak karena menarik `hyper` dan `tokio`. `keyring` 4 ditolak karena backend-nya dipecah ke crate store terpisah, sedangkan versi 3 cukup untuk dua OS.
 
 ## Konsekuensi
 - **Batas jujur:** login hanya menghalangi pengguna biasa. Fork boleh membuangnya secara legal, dan itu tidak dicegah. Yang dilindungi adalah merek, build resmi, dan layanan server.
