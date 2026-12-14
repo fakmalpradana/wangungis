@@ -71,9 +71,16 @@ struct Driver {
 impl Driver {
     /// `None` without a GPU.
     fn start() -> Option<Self> {
+        Self::start_with(account::Account::off())
+    }
+
+    /// With the account gate `account` stands for.
+    fn start_with(account: account::Account) -> Option<Self> {
+        let mut app = App::with_render_state(render_state()?);
+        app.account = account;
         let mut d = Driver {
             ctx: egui::Context::default(),
-            app: App::with_render_state(render_state()?),
+            app,
             time: 0.0,
             text: String::new(),
             commands: Vec::new(),
@@ -3917,4 +3924,175 @@ fn copy_and_paste_reach_the_focused_text_box() {
         "{:?}",
         d.commands
     );
+}
+
+/// A gate with the test key and a store in a temp dir. `left`: seconds the stored
+/// licence still has (negative: it ran out); `None`: nobody signed in.
+fn gated_account(name: &str, left: Option<i64>) -> account::Account {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    use ed25519_dalek::{Signer, SigningKey};
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let pubkey = B64.encode(sk.verifying_key().to_bytes());
+    // Nothing listens on port 9: no test reaches a real server.
+    let cfg =
+        wangungis_account::Config::parse("http://127.0.0.1:9", &format!("k1:{pubkey}")).unwrap();
+    let store = wangungis_account::Store::open_with_file_secrets(temp_dir(name)).unwrap();
+    if let Some(left) = left {
+        let now = wangungis_account::unix_now() as i64;
+        let payload = format!(
+            r#"{{"v":1,"kid":"k1","sub":"acc1","dev":"{}","plan":"free","iat":{},"exp":{}}}"#,
+            store.device_id().unwrap(),
+            now - 60,
+            now + left
+        );
+        let sig = sk.sign(payload.as_bytes()).to_bytes();
+        let token = format!("{}.{}", B64.encode(&payload), B64.encode(sig));
+        store.set_licence(&token).unwrap();
+    }
+    account::Account::new(Some(cfg), Ok(store))
+}
+
+#[test]
+fn without_account_settings_the_app_runs_as_before() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    assert!(!d.text.contains(t("account.lock_title")));
+    draw_a_box(&mut d);
+    assert_eq!(
+        d.app.scene.project().occupied().count(),
+        1,
+        "modelling works"
+    );
+    // Help > Account says there is no service.
+    d.app.apply(&ctx, Action::Account);
+    // A new window shows itself on the second frame.
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.window_open());
+    assert!(d.text.contains(t("account.not_configured")), "{}", d.text);
+    assert!(!d.text.contains(t("account.lock_title")));
+}
+
+#[test]
+fn a_missing_or_expired_licence_locks_but_the_project_can_be_saved() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, left) in [("lock-none", None), ("lock-expired", Some(-10))] {
+        let Some(mut d) = Driver::start_with(gated_account(name, left)) else {
+            return;
+        };
+        let ctx = d.ctx.clone();
+        assert!(d.app.account.locked(), "{name}");
+        assert!(
+            d.text.contains(t("account.lock_title")),
+            "{name}: {}",
+            d.text
+        );
+        assert!(d.text.contains(t("account.consent")), "{name}");
+        assert!(d.text.contains(t("account.sign_google")), "{name}");
+        assert!(d.text.contains(t("account.sign_github")), "{name}");
+        assert!(d.text.contains(t("account.keep_data")), "{name}");
+        // Modelling is blocked: the tool key and the clicks do nothing.
+        d.letter(egui::Key::R, "r");
+        d.click([2.0, 2.0, 0.0]);
+        assert!(!d.app.tool.busy(), "{name}: no drawing while locked");
+        d.app.apply(&ctx, Action::Tool(2));
+        assert!(!d.app.tool.same_kind(&Tool::rectangle(0.0)), "{name}");
+        d.app.apply(&ctx, Action::Account);
+        assert!(!d.app.account.window_open(), "{name}");
+        // Saving and exporting still go through, the same way as from the File menu.
+        d.app.apply(&ctx, Action::Save);
+        assert_eq!(d.app.dialog.take(), Some(Dialog::SaveAs), "{name}");
+        d.app.apply(&ctx, Action::Export);
+        assert_eq!(d.app.dialog.take(), Some(Dialog::Export), "{name}");
+        // And the account window stays closed under the lock.
+        assert!(!d.app.account.window_open(), "{name}");
+    }
+}
+
+#[test]
+fn a_device_signed_out_elsewhere_sees_why() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("lock-revoked", Some(7 * 86400))) else {
+        return;
+    };
+    assert!(!d.app.account.locked());
+    d.app.account.set_status(wangungis_account::Status::Revoked);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.locked());
+    assert!(d.text.contains(t("account.lock_revoked")), "{}", d.text);
+}
+
+#[test]
+fn a_valid_licence_shows_no_lock_and_the_account_window_has_its_rows() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("valid", Some(7 * 86400))) else {
+        return;
+    };
+    let ctx = d.ctx.clone();
+    assert_eq!(d.app.account.gate(), account::Gate::Open);
+    assert!(!d.text.contains(t("account.lock_title")));
+    assert!(!d.text.contains("2 hari"), "no warning");
+    draw_a_box(&mut d);
+    assert_eq!(d.app.scene.project().occupied().count(), 1);
+    d.app.apply(&ctx, Action::Account);
+    // A new window shows itself on the second frame.
+    d.frame(vec![]);
+    d.frame(vec![]);
+    for key in [
+        "account.plan",
+        "account.valid_until",
+        "account.devices",
+        "account.signout",
+    ] {
+        assert!(d.text.contains(t(key)), "{key}: {}", d.text);
+    }
+    assert!(d.text.contains(t("account.export")));
+    assert!(d.text.contains(t("account.delete_confirm")));
+    // Sign out: the lock screen comes, the window goes.
+    d.app.account.sign_out();
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.locked());
+    assert!(d.text.contains(t("account.lock_title")));
+    assert!(!d.app.account.window_open());
+}
+
+#[test]
+fn under_two_days_left_warns_in_the_status_bar() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("warn", Some(86400 + 3600))) else {
+        return;
+    };
+    assert_eq!(d.app.account.gate(), account::Gate::Warn(2));
+    assert!(!d.app.account.locked());
+    d.frame(vec![]);
+    assert!(
+        d.text.contains(&tf("account.expiry_warning", &[&2])),
+        "{}",
+        d.text
+    );
+    assert!(!d.text.contains(t("account.lock_title")));
+}
+
+#[test]
+fn account_data_goes_to_the_file_the_user_picked() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("account-data");
+    d.app.account_data = Some(r#"{"email":"a@b.c"}"#.into());
+    d.app.dialog = Some(Dialog::AccountData);
+    d.answer_dialog(Some(&dir.join("data.json")));
+    assert_eq!(d.app.error, None);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("data.json")).unwrap(),
+        r#"{"email":"a@b.c"}"#
+    );
+    // Cancelled: nothing is kept.
+    d.app.account_data = Some("x".into());
+    d.app.dialog = Some(Dialog::AccountData);
+    d.answer_dialog(None);
+    assert_eq!(d.app.account_data, None);
 }

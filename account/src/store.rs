@@ -82,6 +82,20 @@ impl Store {
         remove_opt(&self.dir.join("licence"))
     }
 
+    /// The account email the server returned at login; shown in the UI only.
+    pub fn email(&self) -> Result<Option<String>, Error> {
+        read_opt(&self.dir.join("email"))
+    }
+
+    pub fn set_email(&self, email: &str) -> Result<(), Error> {
+        fs::write(self.dir.join("email"), email)?;
+        Ok(())
+    }
+
+    pub(crate) fn clear_email(&self) -> Result<(), Error> {
+        remove_opt(&self.dir.join("email"))
+    }
+
     fn max_seen(&self) -> u64 {
         read_opt(&self.dir.join("clock"))
             .ok()

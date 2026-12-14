@@ -200,9 +200,14 @@ pub fn login(
     struct R {
         refresh_token: String,
         licence: String,
+        #[serde(default)]
+        email: Option<String>,
     }
     let r: R = json(&ok_body(status, text)?)?;
     let licence = accept(cfg, store, &r.licence, unix_now())?;
     store.set_refresh_token(&r.refresh_token)?;
+    if let Some(email) = &r.email {
+        store.set_email(email)?;
+    }
     Ok(licence)
 }

@@ -129,5 +129,6 @@ pub fn delete_account(cfg: &Config, store: &Store) -> Result<(), Error> {
 /// Clears the local refresh token and licence only. The device stays registered server-side.
 pub fn logout(store: &Store) -> Result<(), Error> {
     store.clear_refresh_token()?;
+    store.clear_email()?;
     store.clear_licence()
 }

@@ -87,10 +87,12 @@ fn login_end_to_end() {
     assert_eq!(store.refresh_token().unwrap().as_deref(), Some("rt-1"));
     assert!(matches!(status(&cfg, &store, now()), Status::Valid(_)));
     assert_eq!(devices(&cfg, &store).unwrap().len(), 1);
+    assert_eq!(store.email().unwrap().as_deref(), Some("a@b.c"));
 
     logout(&store).unwrap();
     assert_eq!(status(&cfg, &store, now()), Status::SignedOut);
     assert_eq!(store.refresh_token().unwrap(), None);
+    assert_eq!(store.email().unwrap(), None);
 }
 
 #[test]

@@ -36,6 +36,7 @@ pub enum Action {
     ZoomExtents,
     View(usize),
     SetLang(Lang),
+    Account,
     About,
     Quit,
 }
@@ -74,6 +75,7 @@ impl Action {
             Paste,
             SelectAll,
             ZoomExtents,
+            Account,
             About,
             Quit,
         ]
@@ -220,9 +222,10 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         .enumerate()
         .map(|(i, tool)| I(Item::new(Action::Tool(i), tool.0)))
         .collect();
-    let mut help = vec![I(
-        Item::new(Action::Formats, "menu.formats").tip("menu.formats_tip")
-    )];
+    let mut help = vec![
+        I(Item::new(Action::Formats, "menu.formats").tip("menu.formats_tip")),
+        I(Item::new(Action::Account, "menu.account")),
+    ];
     let mut menus = Vec::new();
     if mac {
         menus.push(Menu {

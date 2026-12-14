@@ -45,6 +45,10 @@ sudo apt remove wangungis
 
 Arsip `.tar.gz` (Linux, macOS) dan `.zip` (Windows) tetap tersedia di halaman rilis yang sama, untuk pemakaian tanpa instalasi.
 
+## Akun
+
+Build resmi meminta masuk dengan akun Google atau GitHub saat pertama dibuka, dan butuh internet saat masuk. Akun dipakai untuk membatasi satu akun pada 2 perangkat dan untuk layanan online berikutnya. Setelah masuk, aplikasi tetap jalan tanpa internet sampai 7 hari; sambungkan ke internet sebelum itu agar masuknya diperpanjang otomatis. Proyekmu tidak pernah dikunci: saat terkunci pun **Simpan** dan **Ekspor** tetap bekerja. Yang kami simpan hanya email, nama perangkat, id perangkat, dan waktu masuk, di server di luar Indonesia, dengan persetujuanmu di layar masuk. Ekspor atau hapus datamu lewat **Bantuan > Akun**. Build tanpa pengaturan akun (misalnya hasil kompilasi sendiri) tidak memakai login.
+
 ## Data pengguna
 
-Pengaturan dan data aplikasi disimpan di `~/.wangungis`. Menghapus aplikasi tidak menghapus folder ini.
+Pengaturan dan data aplikasi disimpan di `~/.wangungis` (termasuk lisensi masuk; token penyegarannya ada di Keychain macOS atau Credential Manager Windows, atau berkas `session` di Linux). Menghapus aplikasi tidak menghapus folder ini.
