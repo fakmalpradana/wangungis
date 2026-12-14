@@ -30,7 +30,26 @@ jobs:
       # rust-toolchain.toml pins the compiler; rustup installs it on first use.
       - uses: Swatinem/rust-cache@v2
 
+      # A release without the account settings would ship without the login (ADR-015).
+      # PR and branch builds may go without them.
+      - name: Require account settings
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          WANGUNGIS_ACCOUNT_URL: ${{ vars.WANGUNGIS_ACCOUNT_URL }}
+          WANGUNGIS_LICENCE_PUBKEY: ${{ vars.WANGUNGIS_LICENCE_PUBKEY }}
+        run: |
+          for v in WANGUNGIS_ACCOUNT_URL WANGUNGIS_LICENCE_PUBKEY; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Repository variable $v is empty. Set it in Settings > Secrets and variables > Actions > Variables before tagging a release (ADR-015)."
+              exit 1
+            fi
+          done
+
       - name: Build
+        env:
+          WANGUNGIS_ACCOUNT_URL: ${{ vars.WANGUNGIS_ACCOUNT_URL }}
+          WANGUNGIS_LICENCE_PUBKEY: ${{ vars.WANGUNGIS_LICENCE_PUBKEY }}
         run: cargo build --release -p wangungis --locked
 
       # Fonts are embedded in the binary; the OFL requires its licence to travel with it.

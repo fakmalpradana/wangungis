@@ -2,10 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - unreleased
 
 ### Added
 - Roof tool: flat, shed, gable and hip roofs on rectangular boxes (Atap in the toolbar and the Tools menu). Click the top face, type the ridge height (or click a height); type `f`, `s`, `g` or `h` to choose the kind. The new solid keeps the box's attributes and gets `wangungis.roof`. One undo step. Boxes that are not rectangular (L shapes, courtyards) are refused for now.
+- Account and sign-in (ADR-015), only in official builds that carry the account settings; builds without them (development, forks) run without a login. On start the app checks the stored licence offline at once, then refreshes it in the background and again every 24 hours; a network error keeps the offline status.
+- Lock screen when you are signed out, the offline sign-in has expired (7 days) or the device was signed out because the account was used on another device. It shows a short privacy notice with a link, an unchecked consent box for sending account data to a server outside Indonesia (UU PDP Article 56), and "Sign in with Google" or "Sign in with GitHub" (the buttons stay off until you tick the box). While locked, modelling is blocked, but Save and Export always work, from the lock screen and from the menu.
+- A note in the status bar when the offline sign-in ends in less than 2 days.
+- Help > Account: email, plan, offline-valid-until date, the device list with "Sign out this device" for the other devices (2 devices per account), "Export my data" (JSON), "Delete account" (asks you to type your email) and "Sign out".
+- Release builds on tags now fail when the `WANGUNGIS_ACCOUNT_URL` or `WANGUNGIS_LICENCE_PUBKEY` repository variable is empty.
 
 ## [0.2.0] - unreleased
 

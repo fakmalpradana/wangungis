@@ -6,6 +6,7 @@
 //! as an egui image, so the renderer owns its depth buffer.
 //! Usage: wangungis [file.hew | file.wangun]
 
+mod account;
 mod camera;
 mod crs;
 mod dem;
@@ -167,9 +168,13 @@ fn named_paint((key, rgb): (&'static str, [u8; 3])) -> (&'static str, [u8; 3]) {
     (t(key), rgb)
 }
 
-fn user_file(name: &str) -> Option<PathBuf> {
+fn user_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".wangungis").join(name))
+    Some(PathBuf::from(home).join(".wangungis"))
+}
+
+fn user_file(name: &str) -> Option<PathBuf> {
+    user_dir().map(|d| d.join(name))
 }
 
 /// The display unit kept in `path`. Missing or unknown means meters: this is
@@ -290,6 +295,10 @@ struct App {
     /// took the keys of. Fed into the next frame.
     forward: Vec<egui::Event>,
     about_open: bool,
+    /// The account gate (ADR-015); off in dev builds and tests.
+    account: account::Account,
+    /// Account data fetched for the user, until the save window has taken it.
+    account_data: Option<String>,
     /// What the window title says now, so that it is sent only when it changes.
     title: String,
     #[cfg(test)]
@@ -311,6 +320,7 @@ impl App {
             .set_fonts(fonts::definitions(wangungis_i18n::current()));
         let mut app = Self::with_render_state(rs);
         app.bar = bar;
+        app.account = account::Account::from_build(user_dir());
         app.lang_file = lang_file;
         app.autosave = default_autosave();
         app.recovery = app.autosave.as_ref().is_some_and(|p| p.exists());
@@ -385,6 +395,8 @@ impl App {
             bar: Default::default(),
             forward: Vec::new(),
             about_open: false,
+            account: account::Account::off(),
+            account_data: None,
             title: String::new(),
             #[cfg(test)]
             view_rect: egui::Rect::NOTHING,
@@ -986,6 +998,11 @@ impl App {
     /// Acts on what a file window answered. `None`: it was cancelled.
     fn answer_dialog(&mut self, dialog: Dialog, path: Option<PathBuf>) {
         let after_save = self.after_save.take();
+        let account_data = if dialog == Dialog::AccountData {
+            self.account_data.take()
+        } else {
+            None
+        };
         let Some(path) = path else {
             return;
         };
@@ -1001,6 +1018,16 @@ impl App {
             Dialog::ImportCloud => self.import_cloud(path),
             Dialog::ImportFootprints => self.open_footprints(&path),
             Dialog::ImportDem => self.open_dem(&path),
+            Dialog::AccountData => {
+                let written = write_atomic(&path, account_data.unwrap_or_default().as_bytes());
+                match written {
+                    Ok(()) => {
+                        self.error = None;
+                        self.notice = Some(tf("account.exported", &[&path.display()]));
+                    }
+                    Err(e) => self.error = Some(tf("account.failed", &[&e])),
+                }
+            }
         }
     }
 
@@ -1489,6 +1516,15 @@ impl App {
         if self.modal() && !matches!(action, Action::Quit | Action::About | Action::SetLang(_)) {
             return;
         }
+        // Locked: the project can still be saved and exported (ADR-015), nothing else.
+        if self.account.locked()
+            && !matches!(
+                action,
+                Action::Quit | Action::SetLang(_) | Action::Save | Action::SaveAs | Action::Export
+            )
+        {
+            return;
+        }
         match action {
             Action::New => self.leave(Leaving::New),
             Action::Open => self.leave(Leaving::Open),
@@ -1515,6 +1551,7 @@ impl App {
             }
             Action::SetLang(lang) => self.set_lang(lang),
             Action::About => self.about_open = true,
+            Action::Account => self.account.open_window(ctx),
             Action::Quit => self.leave(Leaving::Close),
         }
     }
@@ -1551,11 +1588,13 @@ impl App {
         let typing = ctx.text_edit_focused();
         // A window that asks something holds the project's actions back (`apply`).
         let free = !self.modal();
+        // Saving stays on while locked; editing does not.
+        let editing = free && !self.account.locked();
         menu::Enabled {
             save: free && (self.unsaved || self.source.path.is_none()),
-            undo: typing || (free && self.scene.can_undo()),
-            redo: typing || (free && self.scene.can_redo()),
-            delete: free && !typing && self.tool.picked_nodes().is_some(),
+            undo: typing || (editing && self.scene.can_undo()),
+            redo: typing || (editing && self.scene.can_redo()),
+            delete: editing && !typing && self.tool.picked_nodes().is_some(),
         }
     }
 
@@ -1659,7 +1698,8 @@ impl App {
         }
         self.ctrl_held = ctrl;
         // Only a text box keeps the keyboard, and it has no use for this one.
-        if ctx.text_edit_focused() {
+        // Locked, the keys are for the lock window; only the shortcuts of `apply` go on.
+        if ctx.text_edit_focused() || self.account.locked() {
             // A native menu has the Cmd/Ctrl shortcuts: the OS never sends them
             // here. Without one, all but the text box's own (Undo, Cut...) work.
             if !self.bar.native() {
@@ -2073,6 +2113,8 @@ enum Dialog {
     ImportCloud,
     ImportFootprints,
     ImportDem,
+    /// Saves the account data the server sent (Help > Account).
+    AccountData,
 }
 
 /// A LAS waiting to be imported.
@@ -2188,6 +2230,11 @@ impl Dialog {
                 .add_filter("Shapefile (.shp)", &["shp", "SHP"])
                 .add_filter("DXF (.dxf)", &["dxf", "DXF"])
                 .pick_file(),
+            Dialog::AccountData => window
+                .set_title(t("account.export_title"))
+                .set_file_name("wangungis-account.json")
+                .add_filter("JSON (.json)", &["json"])
+                .save_file(),
             Dialog::ImportDem => window
                 .set_title(t("dialog.dem_title"))
                 .add_filter("GeoTIFF (.tif, .tiff)", &["tif", "tiff", "TIF", "TIFF"])
@@ -2560,6 +2607,13 @@ impl App {
                     ui.label(coord);
                     ui.separator();
                 }
+                if let account::Gate::Warn(days) = self.account.gate() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(200, 120, 0),
+                        tf("account.expiry_warning", &[&days]),
+                    );
+                    ui.separator();
+                }
                 if let Some(e) = &self.error {
                     ui.colored_label(egui::Color32::RED, e);
                     ui.separator();
@@ -2633,7 +2687,7 @@ impl App {
                 {
                     self.view_rect = rect;
                 }
-                if !self.modal() {
+                if !self.modal() && !self.account.locked() {
                     self.navigate(ui, &resp, size);
                     // The panels above were drawn before this input: show it now.
                     if self.pointer_input(&resp, rect, size) {
@@ -2855,6 +2909,23 @@ impl App {
                 });
             });
         self.formats_open = open;
+    }
+
+    /// The account windows: the lock screen, and Help > Account.
+    fn account_windows(&mut self, ctx: &egui::Context) {
+        self.account.update(ctx);
+        if self.dialog.is_none()
+            && let Some(json) = self.account.take_export()
+        {
+            self.account_data = Some(json);
+            self.dialog = Some(Dialog::AccountData);
+        }
+        // The lock screen covers the Account window, and has the same answer.
+        if let Some(action) = self.account.lock_window(ctx) {
+            self.apply(ctx, action);
+        } else if !self.account.locked() {
+            self.account.account_window(ctx);
+        }
     }
 
     fn modal(&self) -> bool {
@@ -3268,6 +3339,7 @@ impl App {
         self.footprint_window(ctx);
         self.dem_window(ctx);
         self.info_window(ctx);
+        self.account_windows(ctx);
         self.poll_cloud_import();
         self.import_window(ctx);
         let window = |title: &str| {
