@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "Push/Pull sobre varios destinos debe quedarse en una tesela",
   "error.new_solid_face_only": "un sólido nuevo solo sale de la cara de un sólido; una región ya se convierte en sólido nuevo sin Ctrl",
   "error.paint_face_only": "pintar algo que no sea una cara",
+  "error.roof_not_box": "Un tejado solo se puede colocar en una caja vertical con la parte superior rectangular.",
+  "error.roof_height": "La altura del tejado debe ser mayor que cero.",
   "error.cloud_too_far": "la nube se movió demasiado lejos",
   "error.cloud_removed": "esa nube ya estaba desvinculada",
   "error.rename_many": "renombrar más de un objeto a la vez",

@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "Push/Pull em vários alvos deve ficar em um só bloco",
   "error.new_solid_face_only": "um novo sólido só vem da face de um sólido; uma região já vira um novo sólido sem Ctrl",
   "error.paint_face_only": "pintar qualquer coisa que não seja uma face",
+  "error.roof_not_box": "Um telhado só pode ser colocado em uma caixa vertical com o topo retangular.",
+  "error.roof_height": "A altura do telhado deve ser maior que zero.",
   "error.cloud_too_far": "a nuvem foi movida longe demais",
   "error.cloud_removed": "essa nuvem já foi desvinculada",
   "error.rename_many": "renomear mais de um objeto de uma vez",

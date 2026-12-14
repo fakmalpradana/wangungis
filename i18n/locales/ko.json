@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "여러 대상에 대한 Push/Pull은 한 타일 안에 있어야 합니다",
   "error.new_solid_face_only": "새 솔리드는 솔리드의 면에서만 만들 수 있습니다. 영역은 Ctrl 없이도 새 솔리드가 됩니다",
   "error.paint_face_only": "면이 아닌 대상 칠하기",
+  "error.roof_not_box": "지붕은 윗면이 직사각형인 직립 상자에만 설치할 수 있습니다.",
+  "error.roof_height": "지붕 높이는 0보다 커야 합니다.",
   "error.cloud_too_far": "클라우드를 너무 멀리 옮겼습니다",
   "error.cloud_removed": "그 클라우드는 이미 분리되었습니다",
   "error.rename_many": "한 번에 둘 이상의 개체 이름 바꾸기",

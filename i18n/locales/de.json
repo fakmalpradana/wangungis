@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "Push/Pull auf mehreren Zielen muss in einer Kachel bleiben",
   "error.new_solid_face_only": "ein neuer Volumenkörper entsteht nur aus der Fläche eines Volumenkörpers; ein Bereich wird auch ohne Ctrl schon zu einem neuen Volumenkörper",
   "error.paint_face_only": "Färben von etwas anderem als einer Fläche",
+  "error.roof_not_box": "Ein Dach passt nur auf einen aufrechten Quader mit rechteckiger Oberseite.",
+  "error.roof_height": "Die Dachhöhe muss größer als null sein.",
   "error.cloud_too_far": "die Punktwolke wurde zu weit verschoben",
   "error.cloud_removed": "diese Punktwolke wurde bereits gelöst",
   "error.rename_many": "mehr als ein Objekt gleichzeitig umbenennen",

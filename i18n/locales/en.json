@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "Push/Pull on several targets must stay in one tile",
   "error.new_solid_face_only": "a new solid only comes from a solid's face; a region already becomes a new solid without Ctrl",
   "error.paint_face_only": "painting anything but a face",
+  "error.roof_not_box": "A roof fits only an upright box with a rectangular top.",
+  "error.roof_height": "Roof height must be greater than zero.",
   "error.cloud_too_far": "the cloud was moved too far",
   "error.cloud_removed": "that cloud was already detached",
   "error.rename_many": "renaming more than one object at once",

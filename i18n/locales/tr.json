@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "birden çok hedefte Push/Pull aynı karoda kalmalıdır",
   "error.new_solid_face_only": "yeni katı yalnızca bir katının yüzünden oluşur; bölge Ctrl olmadan zaten yeni katı olur",
   "error.paint_face_only": "yüz dışında bir şeyi boyamak",
+  "error.roof_not_box": "Çatı yalnızca üstü dikdörtgen olan dik bir kutuya yerleştirilebilir.",
+  "error.roof_height": "Çatı yüksekliği sıfırdan büyük olmalıdır.",
   "error.cloud_too_far": "bulut çok uzağa taşındı",
   "error.cloud_removed": "bu bulut zaten ayrılmış",
   "error.rename_many": "birden çok nesneyi aynı anda yeniden adlandırmak",

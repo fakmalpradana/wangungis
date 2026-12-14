@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "對多個目標使用 Push/Pull 時，必須位於同一圖磚內",
   "error.new_solid_face_only": "新實體只能來自實體的面；區域不按 Ctrl 也會直接成為新實體",
   "error.paint_face_only": "對非面物件塗色",
+  "error.roof_not_box": "屋頂只能安裝在頂面為矩形的直立方盒上。",
+  "error.roof_height": "屋頂高度必須大於零。",
   "error.cloud_too_far": "點雲移動得太遠",
   "error.cloud_removed": "該點雲已被分離",
   "error.rename_many": "一次重新命名多個物件",

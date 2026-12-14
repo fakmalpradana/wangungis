@@ -62,6 +62,8 @@
   "error.pushpull_one_tile": "Push/Pull sur plusieurs cibles doit rester dans une seule tuile",
   "error.new_solid_face_only": "un nouveau solide ne vient que de la face d'un solide ; une région devient déjà un nouveau solide sans Ctrl",
   "error.paint_face_only": "peindre autre chose qu'une face",
+  "error.roof_not_box": "Un toit ne peut être posé que sur une boîte droite à sommet rectangulaire.",
+  "error.roof_height": "La hauteur du toit doit être supérieure à zéro.",
   "error.cloud_too_far": "le nuage a été déplacé trop loin",
   "error.cloud_removed": "ce nuage était déjà détaché",
   "error.rename_many": "renommer plus d'un objet à la fois",
