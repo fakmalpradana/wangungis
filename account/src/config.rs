@@ -12,15 +12,48 @@ pub struct Config {
     pub keys: Vec<(String, VerifyingKey)>,
 }
 
+/// `http(s)://` URL with no whitespace, quote or control char (it is handed to the OS opener).
+pub(crate) fn safe_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '`'))
+}
+
+/// Base URL rule: https, or http only for a loopback host. No trailing slash, userinfo, query.
+fn check_base_url(url: &str) -> Result<(), Error> {
+    let bad = |m: &str| Err(Error::Config(m.into()));
+    if !safe_url(url) {
+        return bad(
+            "url must start with http:// or https:// and contain no whitespace, quotes or control characters",
+        );
+    }
+    if url.ends_with('/') {
+        return bad("url must not end with a slash");
+    }
+    let (https, rest) = match url.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => (false, &url["http://".len()..]),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || rest.contains(['?', '#']) || authority.contains('@') {
+        return bad("url has no host, or has userinfo, query or fragment");
+    }
+    let host = if authority.starts_with('[') {
+        authority.split_inclusive(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if !https && !matches!(host, "127.0.0.1" | "[::1]" | "localhost") {
+        return bad("http:// is allowed only for 127.0.0.1, [::1] and localhost");
+    }
+    Ok(())
+}
+
 impl Config {
     /// `keys_str` is `kid:b64url(32-byte key)`, comma-separated.
     pub fn parse(url: &str, keys_str: &str) -> Result<Config, Error> {
-        let url = url.trim().trim_end_matches('/');
-        if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() < 9 {
-            return Err(Error::Config(
-                "url must start with http:// or https://".into(),
-            ));
-        }
+        check_base_url(url)?;
         let mut keys = Vec::new();
         for item in keys_str.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (kid, b64) = item

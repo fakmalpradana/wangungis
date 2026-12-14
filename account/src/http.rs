@@ -18,6 +18,8 @@ pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .http_status_as_error(false)
+        // A replayed POST body would leak the refresh token or PKCE verifier.
+        .max_redirects(0)
         .tls_config(tls)
         .build()
         .into()
@@ -58,7 +60,15 @@ pub(crate) fn call(url: &str, verb: Verb, bearer: Option<&str>) -> Result<(u16, 
         .body_mut()
         .read_to_string()
         .map_err(|_| Error::Network)?;
+    if (300..400).contains(&status) {
+        return Err(Error::Server(format!("http_{status}")));
+    }
     Ok((status, text))
+}
+
+/// True only for a 401 whose JSON body is `{"error":"revoked"}`.
+pub(crate) fn is_revoked(status: u16, body: &str) -> bool {
+    status == 401 && serde_json::from_str::<ErrBody>(body).is_ok_and(|b| b.error == "revoked")
 }
 
 #[derive(Deserialize)]
