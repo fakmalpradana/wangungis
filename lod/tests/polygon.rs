@@ -5,7 +5,8 @@ use geo_straight_skeleton::Skeleton;
 use proptest::prelude::*;
 use std::collections::HashMap;
 use wangungis_lod::{
-    PLANE_TOL_M, Polyhedron, RoofError, RoofKind, rectangle_of, roof_solid, roof_solid_polygon,
+    PLANE_TOL_M, Polyhedron, RoofError, RoofKind, Surface, classify, newell_normal, rectangle_of,
+    roof_solid, roof_solid_polygon, semantics::ROOF_BUILD_MIN_Z,
 };
 
 type P3 = [f64; 3];
@@ -444,11 +445,66 @@ fn heights() -> impl Strategy<Value = (f64, f64, f64)> {
     (-50.0..50.0f64, 1.0..30.0f64, 0.5..15.0f64)
 }
 
+/// Slope (rise over run) of every face of a hip or gable roof: ridge height
+/// over the skeleton's largest time. 80 degrees is a slope of 5.67.
+fn hip_slope(rings: &[Vec<V2>], ridge_h: f64) -> f64 {
+    let sk = Skeleton::build(rings).unwrap();
+    ridge_h / sk.vertices.iter().map(|v| v[2]).fold(0.0, f64::max)
+}
+
+/// Slope (rise over run) of the steepest roof face: the shed plane rises
+/// `ridge` over the footprint's extent across the longest edge; hip and gable
+/// faces all have `ridge` over the skeleton's largest time. Flat has none.
+fn slope(rings: &[Vec<V2>], kind: RoofKind, ridge: f64) -> Option<f64> {
+    match kind {
+        RoofKind::Flat => None,
+        RoofKind::Shed => {
+            let (a, b) = longest_edge(&rings[0]);
+            let u = [b[0] - a[0], b[1] - a[1]];
+            let l = u[0].hypot(u[1]);
+            let side = if shoelace(&rings[0]) > 0.0 { 1.0 } else { -1.0 };
+            let inward = [-u[1] / l * side, u[0] / l * side];
+            let d = |q: &V2| (q[0] - a[0]) * inward[0] + (q[1] - a[1]) * inward[1];
+            let lo = rings[0].iter().map(d).fold(f64::INFINITY, f64::min);
+            let hi = rings[0].iter().map(d).fold(f64::NEG_INFINITY, f64::max);
+            Some(ridge / (hi - lo))
+        }
+        RoofKind::Hip | RoofKind::Gable => Some(hip_slope(rings, ridge)),
+    }
+}
+
+/// tan 80 degrees is 5.6713. Under this a roof must build; over it, refused.
+const OK_SLOPE: f64 = 5.6;
+
+/// The roof, or `None` when it is refused as too steep. Flat is never too
+/// steep; any other kind only when its slope is over [`OK_SLOPE`]; at or
+/// under it the roof must build. No other error is ever right.
+fn build(
+    rings: &[Vec<V2>],
+    base: f64,
+    eave: f64,
+    kind: RoofKind,
+    ridge: f64,
+) -> Option<Polyhedron> {
+    let s = slope(rings, kind, ridge);
+    match roof_solid_polygon(rings, base, eave, kind, ridge) {
+        Ok(p) => Some(p),
+        Err(RoofError::TooSteep) => {
+            assert!(
+                s.is_some_and(|s| s > OK_SLOPE),
+                "{kind:?} refused at slope {s:?} on {rings:?}"
+            );
+            None
+        }
+        Err(e) => panic!("{kind:?} on {rings:?}: {e:?}"),
+    }
+}
+
 fn run(rings: &[Vec<V2>], base: f64, h: f64, ridge: f64) {
     for kind in ALL {
-        let p = roof_solid_polygon(rings, base, base + h, kind, ridge)
-            .unwrap_or_else(|e| panic!("{kind:?} on {rings:?}: {e:?}"));
-        check_roof(&p, rings, kind, base, base + h, ridge);
+        if let Some(p) = build(rings, base, base + h, kind, ridge) {
+            check_roof(&p, rings, kind, base, base + h, ridge);
+        }
     }
 }
 
@@ -501,7 +557,9 @@ proptest! {
     ) {
         let ring = place(&l_shape(b + dw, a + dh, a, b), ang, at);
         let eave = base + h;
-        let p = roof_solid_polygon(&[ring], base, eave, RoofKind::Gable, ridge).unwrap();
+        let Some(p) = build(&[ring], base, eave, RoofKind::Gable, ridge) else {
+            return Ok(());
+        };
         let walls = gable_walls(&p, eave);
         // Both arm ends are gables, and the wider arm's reach the ridge.
         prop_assert_eq!(walls.len(), 2, "gable walls");
@@ -800,8 +858,14 @@ fn narrow_footprints_still_get_hip_and_gable_roofs() {
     let tri = vec![[0.0, 0.0], [0.03, 0.0], [0.015, 0.025_980_762]];
     for ring in [narrow, tri] {
         for kind in [RoofKind::Hip, RoofKind::Gable] {
-            let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 1.0).unwrap();
+            let one = std::slice::from_ref(&ring);
+            let p = roof_solid_polygon(one, 0.0, 3.0, kind, 0.02).unwrap();
             check_solid(&p);
+            // A 1 m ridge over a 1 cm run is steeper than 80 degrees.
+            assert_eq!(
+                roof_solid_polygon(one, 0.0, 3.0, kind, 1.0),
+                Err(RoofError::TooSteep)
+            );
         }
     }
 }
@@ -864,5 +928,117 @@ fn a_hole_corner_on_an_outer_edge_is_not_simple() {
             Err(RoofError::NotSimple),
             "{kind:?}"
         );
+    }
+}
+
+// Surface semantics: every face of every built solid is ground, wall or roof,
+// and a roof steeper than 80 degrees is refused, never built.
+
+fn assert_all_classified(p: &Polyhedron) {
+    let (mut ground, mut roof) = (0, 0);
+    for f in &p.faces {
+        let ring: Vec<P3> = f.iter().map(|&i| p.positions[i]).collect();
+        let n = newell_normal(&ring);
+        let kind = classify(n).expect("face has a surface kind");
+        let z = n[2] / n.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if kind == Surface::Roof {
+            assert!(z >= ROOF_BUILD_MIN_Z, "roof face z {z}");
+        }
+        ground += usize::from(kind == Surface::Ground);
+        roof += usize::from(kind == Surface::Roof);
+    }
+    assert!(ground >= 1 && roof >= 1, "ground {ground}, roof {roof}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn every_face_of_a_built_roof_has_a_surface_kind(
+        shape in rectilinear(),
+        rings in courtyards(),
+        (l, w) in (3.0..40.0f64, 1.0..20.0f64),
+        (ang, at) in pose(),
+        h in 1.0..30.0f64,
+        ridge in 0.01..60.0f64,
+    ) {
+        let rect = place(&[[0.0, 0.0], [l, 0.0], [l, w], [0.0, w]], ang, at);
+        let courtyard: Vec<Vec<V2>> = rings.iter().map(|r| place(r, ang, at)).collect();
+        let footprints = [vec![rect], vec![place(&shape, ang, at)], courtyard];
+        for rings in &footprints {
+            for kind in ALL {
+                if let Some(p) = build(rings, 0.0, h, kind, ridge) {
+                    assert_all_classified(&p);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gable_on_a_rectangle_is_refused_exactly_when_too_steep(
+        (l, w) in (6.0..40.0f64, 1.0..5.0f64),
+        (ang, at) in pose(),
+        steep in any::<bool>(),
+        f in 0.1..1.0f64,
+    ) {
+        // Slope = ridge over half the width; 80 degrees is 5.67.
+        let ridge = if steep { 6.0 + f } else { 5.0 * f } * w / 2.0;
+        let rect = place(&[[0.0, 0.0], [l, 0.0], [l, w], [0.0, w]], ang, at);
+        let got = roof_solid_polygon(&[rect], 0.0, 3.0, RoofKind::Gable, ridge.max(0.011));
+        if steep {
+            prop_assert_eq!(got, Err(RoofError::TooSteep));
+        } else {
+            assert_all_classified(&got.unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_10_by_6_rectangle_builds_up_to_80_degrees_and_refuses_beyond() {
+    let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]];
+    let one = std::slice::from_ref(&rect);
+    let ok = roof_solid_polygon(one, 0.0, 3.0, RoofKind::Gable, 2.5).unwrap();
+    assert_all_classified(&ok);
+    // Gable and hip rise over half the short side (3 m), shed over all of it
+    // (6 m). tan 80 degrees is 5.6713.
+    for (kind, run) in [
+        (RoofKind::Gable, 3.0),
+        (RoofKind::Hip, 3.0),
+        (RoofKind::Shed, 6.0),
+    ] {
+        let at = |slope: f64| roof_solid_polygon(one, 0.0, 3.0, kind, slope * run);
+        assert_all_classified(&at(5.6).unwrap());
+        assert_eq!(at(5.75).map(|_| ()), Err(RoofError::TooSteep), "{kind:?}");
+        assert_eq!(
+            at(100.0 / run).map(|_| ()),
+            Err(RoofError::TooSteep),
+            "{kind:?}"
+        );
+    }
+    // Flat has no ridge to be steep.
+    assert!(roof_solid_polygon(one, 0.0, 3.0, RoofKind::Flat, 100.0).is_ok());
+}
+
+#[test]
+fn an_absurdly_steep_ridge_is_too_steep_not_a_roofless_solid() {
+    // Every roof face would be within WALL_MAX_Z of vertical.
+    let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]];
+    let strip = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.02], [0.0, 0.02]];
+    let l = vec![
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 10.0],
+        [0.0, 10.0],
+    ];
+    for kind in [RoofKind::Gable, RoofKind::Hip, RoofKind::Shed] {
+        for (ring, ridge) in [(&rect, 1e7), (&strip, 1e5), (&l, 1e7)] {
+            assert_eq!(
+                roof_solid_polygon(std::slice::from_ref(ring), 0.0, 3.0, kind, ridge).map(|_| ()),
+                Err(RoofError::TooSteep),
+                "{kind:?} {ridge}"
+            );
+        }
     }
 }

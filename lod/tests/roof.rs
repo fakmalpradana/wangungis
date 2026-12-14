@@ -132,11 +132,25 @@ proptest! {
         frac in 0.02..1.0f64,
     ) {
         let (l, w) = (l0.max(w0), l0.min(w0));
-        // Ridge up to the short side keeps every roof plane below 63 degrees.
-        let r = frac * w;
+        // Ridge up to 4 short sides: gable and hip (r over w/2) pass tan 80
+        // degrees (5.67) from frac 0.71, shed (r over w) never does.
+        let r = frac * w * 4.0;
         let area = l * w;
         for kind in [RoofKind::Flat, RoofKind::Shed, RoofKind::Gable, RoofKind::Hip] {
-            let p = roof_solid(rect, base, base + h, kind, r).unwrap();
+            let slope = match kind {
+                RoofKind::Flat => 0.0,
+                RoofKind::Shed => r / w,
+                _ => r / (w / 2.0),
+            };
+            let p = match roof_solid(rect, base, base + h, kind, r) {
+                Ok(p) => p,
+                Err(e) => {
+                    // Only a roof over tan 80 degrees may be refused, as TooSteep.
+                    prop_assert_eq!(e, wangungis_lod::RoofError::TooSteep);
+                    prop_assert!(slope > 5.6, "{kind:?} refused at slope {slope}");
+                    continue;
+                }
+            };
             check_shape(&p, kind);
             let want = match kind {
                 RoofKind::Flat => area * h,

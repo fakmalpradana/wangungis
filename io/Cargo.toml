@@ -10,6 +10,7 @@ tessellate.workspace = true
 mesh-export.workspace = true
 wangungis-scene.workspace = true
 wangungis-geo.workspace = true
+wangungis-lod.workspace = true
 geojson.workspace = true
 shapefile.workspace = true
 i_overlay.workspace = true

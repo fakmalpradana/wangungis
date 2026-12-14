@@ -273,6 +273,7 @@ fn roof_round_trip(s: &mut Scene, kind: RoofKind, ridge: f64) {
     assert_eq!(objects(s.project()), vec![(key, made)]);
     let doc = &s.project().tiles[&key];
     assert_eq!(attr(doc, made, "roof"), roof_text(kind.as_str()));
+    assert_eq!(attr(doc, made, "lod"), Some(AttrValue::Int(2)));
     assert_eq!(attr(doc, made, "class"), roof_text("Building"));
     let after = s.project().save();
     s.undo().unwrap();
@@ -335,7 +336,8 @@ proptest! {
         dh in 2.0..30.0f64,
         angle in 0.0..std::f64::consts::TAU,
         h in 2.0..30.0f64,
-        ridge in 0.5..12.0f64,
+        // Arms are 2 m wide at least: a ridge up to 5 m stays under 80 degrees.
+        ridge in 0.5..5.0f64,
         kind in 0usize..4,
     ) {
         let (s_, c_) = angle.sin_cos();
@@ -581,4 +583,54 @@ fn an_outline_that_cannot_be_roofed_is_refused_and_the_tool_stays() {
     );
     assert_eq!(s.project().save(), before);
     assert_eq!(depth(&mut s), base);
+}
+
+#[test]
+fn a_roof_makes_the_solid_lod_2_and_undo_gives_lod_1_back() {
+    let mut s = scene();
+    s.add_footprints(&[prism(0.0, 0.0, 10.0, 6.0, 0.3, 4.0)])
+        .unwrap();
+    let (key, old) = objects(s.project())[0];
+    assert_eq!(
+        attr(&s.project().tiles[&key], old, "lod"),
+        Some(AttrValue::Int(1))
+    );
+    let made = s.apply_roof(key, old, RoofKind::Flat, 0.0).unwrap();
+    let doc = &s.project().tiles[&key];
+    assert_eq!(attr(doc, made, "lod"), Some(AttrValue::Int(2)));
+    assert_eq!(attr(doc, made, "roof"), roof_text("flat"));
+    // A flat-roofed solid is still a prism: a gable replaces the flat roof.
+    let gable = s.apply_roof(key, made, RoofKind::Gable, 2.0).unwrap();
+    let doc = &s.project().tiles[&key];
+    assert_eq!(attr(doc, gable, "roof"), roof_text("gable"));
+    assert_eq!(attr(doc, gable, "lod"), Some(AttrValue::Int(2)));
+    s.undo().unwrap();
+    s.undo().unwrap();
+    let (key, back) = objects(s.project())[0];
+    let doc = &s.project().tiles[&key];
+    assert_eq!(attr(doc, back, "lod"), Some(AttrValue::Int(1)));
+    assert_eq!(attr(doc, back, "roof"), None);
+}
+
+#[test]
+fn a_roof_steeper_than_80_degrees_is_refused_and_changes_nothing() {
+    let mut s = scene();
+    s.add_footprints(&[prism(0.0, 0.0, 10.0, 6.0, 0.3, 4.0)])
+        .unwrap();
+    let (key, o) = objects(s.project())[0];
+    for kind in [RoofKind::Shed, RoofKind::Gable, RoofKind::Hip] {
+        refused(
+            &mut s,
+            key,
+            o,
+            kind,
+            100.0,
+            EditError::Unsupported("error.roof_steep"),
+        );
+    }
+    assert_eq!(
+        attr(&s.project().tiles[&key], o, "lod"),
+        Some(AttrValue::Int(1))
+    );
+    assert!(s.apply_roof(key, o, RoofKind::Gable, 2.5).is_ok());
 }

@@ -6,8 +6,10 @@
 use std::fmt;
 
 mod polygon;
+pub mod semantics;
 
 pub use polygon::roof_solid_polygon;
+pub use semantics::{Surface, classify, lod_of, newell_normal};
 
 /// Largest mismatch (m) of a corner, or of a point from a line, that still
 /// counts as "the same": used to accept a rectangle and to drop collinear
@@ -46,6 +48,28 @@ impl RoofKind {
             RoofKind::Hip => "hip",
         }
     }
+
+    /// Inverse of [`RoofKind::as_str`].
+    pub fn parse(name: &str) -> Option<RoofKind> {
+        [
+            RoofKind::Flat,
+            RoofKind::Shed,
+            RoofKind::Gable,
+            RoofKind::Hip,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == name)
+    }
+
+    /// The CityGML 2.0 `RoofTypeType` code (CityJSON attribute `roofType`).
+    pub fn citygml_roof_type(self) -> &'static str {
+        match self {
+            RoofKind::Flat => "1000",
+            RoofKind::Shed => "1010",
+            RoofKind::Gable => "1030",
+            RoofKind::Hip => "1040",
+        }
+    }
 }
 
 /// A closed 2-manifold of planar polygon faces, counter-clockwise seen from
@@ -77,6 +101,9 @@ pub enum RoofError {
     /// The straight skeleton failed numerically on a footprint that looked
     /// simple.
     Skeleton,
+    /// A roof face would be steeper than 80 degrees from the horizontal (unit
+    /// normal z under [`semantics::ROOF_BUILD_MIN_Z`]): use a lower ridge.
+    TooSteep,
     /// The solid built from the footprint failed the validator (not closed,
     /// not planar, a degenerate face, or no positive volume) and was
     /// refused.
@@ -90,6 +117,7 @@ impl fmt::Display for RoofError {
             RoofError::BadHeight => "roof height is not valid",
             RoofError::NotSimple => "footprint is not a simple polygon",
             RoofError::Skeleton => "the roof skeleton could not be computed",
+            RoofError::TooSteep => "the roof would be steeper than 80 degrees",
             RoofError::Invalid => "the roof solid failed validation",
         })
     }
@@ -371,11 +399,12 @@ pub fn roof_solid(
         }
     }
     let face_holes = vec![Vec::new(); faces.len()];
-    Ok(Polyhedron {
+    let solid = Polyhedron {
         positions,
         faces,
         face_holes,
-    })
+    };
+    polygon::validate(&solid).map(|_| solid)
 }
 
 #[cfg(test)]

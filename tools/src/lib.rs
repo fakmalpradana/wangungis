@@ -504,10 +504,9 @@ fn roof_scene(
         },
     };
     let mut attrs = attrs;
-    attrs
-        .entry(wangungis_scene::NS.to_string())
-        .or_default()
-        .insert("roof".into(), AttrValue::Text(kind.as_str().into()));
+    let ns = attrs.entry(wangungis_scene::NS.to_string()).or_default();
+    ns.insert("roof".into(), AttrValue::Text(kind.as_str().into()));
+    ns.insert("lod".into(), AttrValue::Int(2));
     let mut scene = ImportScene {
         materials: Vec::new(),
         defs: Vec::new(),
@@ -2768,6 +2767,7 @@ impl Scene {
             .map_err(|e| {
                 EditError::Unsupported(match e {
                     wangungis_lod::RoofError::BadHeight => "error.roof_height",
+                    wangungis_lod::RoofError::TooSteep => "error.roof_steep",
                     _ => "error.roof_footprint",
                 })
             })?;
