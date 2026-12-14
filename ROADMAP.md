@@ -35,6 +35,8 @@ Roof templates (flat, shed, gable, hip; L/T/U footprints via straight skeleton; 
 
 Exit criteria: LOD2 export passes `val3dity` 100%, and live validation reports the same error codes as the CLI validator. This is the first release promoted to the geospatial community.
 
+Also in v0.3: sign-in with a WangunGIS account (Google or GitHub), at most two devices per account, and seven days of offline use between check-ins ([ADR-015](docs/adr/ADR-015-akun-lisensi.md)). The app stays free and open source (AGPL); the account service runs separately.
+
 ### v0.4 — LOD3
 Openings (windows, doors) as components, facade templates per floor, balconies and columns, multi-LOD per building with automatic generalization, textures, roof fitting from DSM or point cloud.
 
