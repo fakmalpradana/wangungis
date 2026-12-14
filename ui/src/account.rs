@@ -493,9 +493,11 @@ impl Account {
         ui.strong(t("account.devices"));
         let mut revoke = None;
         match &self.devices {
-            None => {
+            // A failed fetch shows its error below, not an endless "working".
+            None if self.busy => {
                 ui.label(t("account.busy"));
             }
+            None => {}
             Some(list) => {
                 for d in list {
                     ui.horizontal(|ui| {
