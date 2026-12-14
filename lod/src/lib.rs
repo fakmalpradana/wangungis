@@ -1,7 +1,13 @@
 //! Pure geometry of LOD2 roofs: a rectangle becomes a closed solid of walls
-//! plus a flat, shed, gable or hip roof. No kernel, no UI, no dependencies.
+//! plus a flat, shed, gable or hip roof. Footprints that are not rectangles
+//! (L, T, U, courtyards) go through a straight skeleton (ADR-016). No kernel,
+//! no UI.
 
 use std::fmt;
+
+mod polygon;
+
+pub use polygon::roof_solid_polygon;
 
 /// Largest mismatch (m) of a corner, or of a point from a line, that still
 /// counts as "the same": used to accept a rectangle and to drop collinear
@@ -12,7 +18,16 @@ pub const RECT_TOL_M: f64 = 1e-6;
 /// under which a hip ridge collapses to a point (square footprint: pyramid).
 pub const MIN_SIDE_M: f64 = 0.01;
 
-/// Kind of roof over a rectangular footprint.
+/// Largest distance (m) of a face point from the face's plane that still
+/// counts as planar, in the validator of [`roof_solid_polygon`]. Well under
+/// Hew's import gate (1e-3 m) and the 1 cm of val3dity.
+pub const PLANE_TOL_M: f64 = 1e-6;
+
+/// Smallest area (m²) of a face of a roof solid; under it the face counts as
+/// degenerate and the solid is refused.
+pub const MIN_FACE_AREA_M2: f64 = 1e-6;
+
+/// Kind of roof over a footprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoofKind {
     Flat,
@@ -34,11 +49,15 @@ impl RoofKind {
 }
 
 /// A closed 2-manifold of planar polygon faces, counter-clockwise seen from
-/// outside, with no duplicate positions.
+/// outside, with no duplicate positions. A face may have holes (a courtyard in
+/// the bottom or the top): `face_holes[i]` lists the hole loops of `faces[i]`,
+/// each wound opposite to the outer loop, as Hew's import expects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polyhedron {
     pub positions: Vec<[f64; 3]>,
     pub faces: Vec<Vec<usize>>,
+    /// Parallel to `faces`; an empty entry is a face without holes.
+    pub face_holes: Vec<Vec<Vec<usize>>>,
 }
 
 /// Why a roof cannot be built.
@@ -50,6 +69,18 @@ pub enum RoofError {
     /// A height that is not finite, an eave not above the base, or a ridge
     /// height not above zero on a non-flat roof.
     BadHeight,
+    /// A ring of the footprint is not a simple polygon: it crosses or touches
+    /// itself or another ring, a hole lies outside the outer ring or in
+    /// another hole, a ring has under three corners or zero area, or an edge
+    /// is shorter than [`MIN_SIDE_M`].
+    NotSimple,
+    /// The straight skeleton failed numerically on a footprint that looked
+    /// simple.
+    Skeleton,
+    /// The solid built from the footprint failed the validator (not closed,
+    /// not planar, a degenerate face, or no positive volume) and was
+    /// refused.
+    Invalid,
 }
 
 impl fmt::Display for RoofError {
@@ -57,6 +88,9 @@ impl fmt::Display for RoofError {
         f.write_str(match self {
             RoofError::NotRectangle => "footprint is not a rectangle",
             RoofError::BadHeight => "roof height is not valid",
+            RoofError::NotSimple => "footprint is not a simple polygon",
+            RoofError::Skeleton => "the roof skeleton could not be computed",
+            RoofError::Invalid => "the roof solid failed validation",
         })
     }
 }
@@ -140,36 +174,82 @@ fn frame(rect: [V2; 4]) -> Result<Frame, RoofError> {
     }
 }
 
-/// `ring` (closed polygon, last point not repeated) as a rectangle: exactly
-/// four corners once repeated and collinear points are dropped, right angles
-/// and equal opposite sides within [`RECT_TOL_M`]. The corners come back in
-/// the ring's own order and direction.
-pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
+/// Distance from `p` to the segment `a`..`b`.
+pub(crate) fn seg_dist(p: V2, a: V2, b: V2) -> f64 {
+    let ab = sub(b, a);
+    let q = dot(ab, ab);
+    let t = if q > 0.0 {
+        (dot(sub(p, a), ab) / q).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    len(sub(p, [a[0] + t * ab[0], a[1] + t * ab[1]]))
+}
+
+/// `ring` without trailing points that repeat point 0 (so point 0 keeps its
+/// place), repeated points, and points strictly between their neighbours on
+/// a straight line. A point is dropped only if every original point skipped
+/// between the surviving neighbours stays within [`RECT_TOL_M`] of the new
+/// segment, so a finely split bowed edge does not drift. A spike (collinear
+/// but outside the neighbours' segment) stays.
+pub(crate) fn simplify_ring(ring: &[V2]) -> Vec<V2> {
     let mut pts: Vec<V2> = ring.to_vec();
+    while pts.len() >= 2 && len(sub(pts[0], pts[pts.len() - 1])) <= RECT_TOL_M {
+        pts.pop();
+    }
+    let total = pts.len();
+    let original = pts.clone();
+    let mut orig: Vec<usize> = (0..total).collect();
     loop {
         let n = pts.len();
-        if n < 4 {
-            return None;
+        if n < 3 {
+            return pts;
         }
         let drop = (0..n).find(|&k| {
-            let (a, p, b) = (pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]);
+            let (pk, nk) = ((k + n - 1) % n, (k + 1) % n);
+            let (a, p, b) = (pts[pk], pts[k], pts[nk]);
+            if len(sub(p, a)) <= RECT_TOL_M {
+                return true;
+            }
             let ab = sub(b, a);
             let l = len(ab);
-            // `p` repeats a neighbour, or lies on the line through them.
-            len(sub(p, a)) <= RECT_TOL_M
-                || if l <= RECT_TOL_M {
-                    true
-                } else {
-                    (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+            if !(l > RECT_TOL_M
+                && (cross(ab, sub(p, a)) / l).abs() <= RECT_TOL_M
+                && dot(sub(p, a), ab) > 0.0
+                && dot(sub(b, p), ab) > 0.0)
+            {
+                return false;
+            }
+            // Original points the new segment a..b would stand in for.
+            let mut j = (orig[pk] + 1) % total;
+            while j != orig[nk] {
+                if seg_dist(original[j], a, b) > RECT_TOL_M {
+                    return false;
                 }
+                j = (j + 1) % total;
+            }
+            true
         });
         match drop {
             Some(k) => {
                 pts.remove(k);
+                orig.remove(k);
             }
-            None => break,
+            None => return pts,
         }
     }
+}
+
+/// `ring` (closed polygon, last point not repeated) as a rectangle: exactly
+/// four corners once repeated and collinear points are dropped, right angles
+/// and equal opposite sides within [`RECT_TOL_M`]. The corners come back in
+/// the ring's own order and direction. A ring that backtracks along an edge
+/// or has a spike is not a rectangle.
+pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
+    if ring.iter().flatten().any(|c| !c.is_finite()) {
+        return None;
+    }
+    let pts = simplify_ring(ring);
     let rect: [V2; 4] = pts.try_into().ok()?;
     frame(rect).ok()?;
     // The greedy drop above can peel a spike or a bowed edge one point at a
@@ -188,12 +268,16 @@ pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
 }
 
 fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
-    base_z.is_finite()
-        && eave_z.is_finite()
-        && eave_z > base_z
+    // Walls under `MIN_SIDE_M` high would make duplicate points and slivers.
+    let wall = eave_z - base_z;
+    wall.is_finite()
+        && wall >= MIN_SIDE_M
         // A rise under `MIN_SIDE_M` (or one lost to rounding over `eave_z`)
         // would make near-horizontal roof faces and collinear gable points.
-        && (kind == RoofKind::Flat || (eave_z + ridge_h).is_finite() && ridge_h >= MIN_SIDE_M)
+        && (kind == RoofKind::Flat || {
+            let top = eave_z + ridge_h;
+            top.is_finite() && ridge_h >= MIN_SIDE_M && top - eave_z >= MIN_SIDE_M
+        })
 }
 
 /// Walls from `base_z` to `eave_z` plus the roof on top, over `rect`: a
@@ -286,7 +370,12 @@ pub fn roof_solid(
             }
         }
     }
-    Ok(Polyhedron { positions, faces })
+    let face_holes = vec![Vec::new(); faces.len()];
+    Ok(Polyhedron {
+        positions,
+        faces,
+        face_holes,
+    })
 }
 
 #[cfg(test)]

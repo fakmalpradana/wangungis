@@ -374,11 +374,66 @@ fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
     Ok(scene)
 }
 
-/// A vertical prism read from `object`: its rectangular top as four
-/// tile-local corners, and the bottom and top heights. `None` unless the
-/// object is one closed shell with exactly one horizontal bottom face and one
-/// horizontal top face (no holes, the top a rectangle) and all else vertical.
-fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)> {
+/// An upright prism read from `object`: the rings of its top face (the outer
+/// ring first, then the courtyards) as tile-local corners, and the bottom and
+/// top heights. `None` unless the object is one closed shell with exactly one
+/// horizontal bottom face and one horizontal top face, both with the same
+/// outline (outer ring and holes), and all else vertical.
+/// The common height of all `loops`' points: `None` if one is not finite or
+/// they differ by more than `RECT_TOL_M`.
+fn level(loops: &[Vec<kernel::Point3>]) -> Option<f64> {
+    let zs: Vec<f64> = loops.iter().flatten().map(|p| p.z).collect();
+    if zs.is_empty() || zs.iter().any(|z| !z.is_finite()) {
+        return None;
+    }
+    let (lo, hi) = zs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
+            (a.min(z), b.max(z))
+        });
+    (hi - lo <= wangungis_lod::RECT_TOL_M).then_some(lo + (hi - lo) / 2.0)
+}
+
+/// Whether `bottom` is `top` seen from below: as many loops, the outer one
+/// (first) with the outer one and the holes one to one, each pair the same
+/// corners in the same cyclic order (either direction), all within
+/// `RECT_TOL_M` in plan.
+fn same_outline(top: &[Vec<kernel::Point3>], bottom: &[Vec<kernel::Point3>]) -> bool {
+    let near = |a: &kernel::Point3, b: &kernel::Point3| {
+        (a.x - b.x).hypot(a.y - b.y) <= wangungis_lod::RECT_TOL_M
+    };
+    let same_loop = |t: &Vec<kernel::Point3>, b: &Vec<kernel::Point3>| {
+        let m = t.len();
+        m == b.len()
+            && [true, false].into_iter().any(|forward| {
+                (0..m).any(|shift| {
+                    (0..m).all(|i| {
+                        let j = if forward { shift + i } else { shift + m - i } % m;
+                        near(&t[i], &b[j])
+                    })
+                })
+            })
+    };
+    if top.len() != bottom.len() || top.is_empty() {
+        return false;
+    }
+    if !same_loop(&top[0], &bottom[0]) {
+        return false;
+    }
+    // Holes in any order, but one to one.
+    let mut free: Vec<&Vec<kernel::Point3>> = bottom[1..].iter().collect();
+    top[1..].iter().all(|t| {
+        free.iter()
+            .position(|b| same_loop(t, b))
+            .map(|at| free.swap_remove(at))
+            .is_some()
+    })
+}
+
+/// Rings (outer first), bottom height, top height of an upright prism.
+type PrismRings = (Vec<Vec<[f64; 2]>>, f64, f64);
+
+fn prism_of(doc: &Document, object: ObjectId) -> Option<PrismRings> {
     let obj = doc.object(object)?;
     if obj.watertight() != kernel::WatertightState::Watertight || obj.shells().len() != 1 {
         return None;
@@ -399,28 +454,26 @@ fn box_of(doc: &Document, object: ObjectId) -> Option<([[f64; 2]; 4], f64, f64)>
         } else {
             return None;
         };
-        if slot.replace(face).is_some() || !face.inner_loops.is_empty() {
+        if slot.replace(face).is_some() {
             return None;
         }
     }
     let (top, bottom) = (top?, bottom?);
-    let ring: Vec<[f64; 2]> = obj
-        .loop_positions(top.outer_loop)
-        .map(|p| [p.x, p.y])
-        .collect();
-    // Heights from the loops' own points, which must all agree.
-    let level = |outer| -> Option<f64> {
-        let zs: Vec<f64> = obj.loop_positions(outer).map(|p| p.z).collect();
-        let (lo, hi) = zs
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
-                (a.min(z), b.max(z))
-            });
-        (hi - lo <= wangungis_lod::RECT_TOL_M).then_some((lo + hi) / 2.0)
+    let loops = |face: &kernel::topo::Face| -> Vec<Vec<kernel::Point3>> {
+        std::iter::once(face.outer_loop)
+            .chain(face.inner_loops.iter().copied())
+            .map(|l| obj.loop_positions(l).collect())
+            .collect()
     };
-    let (z_top, z_bottom) = (level(top.outer_loop)?, level(bottom.outer_loop)?);
+    let (top_loops, bottom_loops) = (loops(top), loops(bottom));
+    let (z_top, z_bottom) = (level(&top_loops)?, level(&bottom_loops)?);
     (z_top > z_bottom).then_some(())?;
-    Some((wangungis_lod::rectangle_of(&ring)?, z_bottom, z_top))
+    same_outline(&top_loops, &bottom_loops).then_some(())?;
+    let rings = top_loops
+        .iter()
+        .map(|l| l.iter().map(|p| [p.x, p.y]).collect())
+        .collect();
+    Some((rings, z_bottom, z_top))
 }
 
 /// Hew's import recipe for one roofed solid: `poly` as one mesh object, with
@@ -442,7 +495,7 @@ fn roof_scene(
         faces: poly.faces.clone(),
         face_materials: vec![NO_MATERIAL; n],
         face_uv_frames: vec![None; n],
-        face_holes: vec![Vec::new(); n],
+        face_holes: poly.face_holes.clone(),
         base_material: NO_MATERIAL,
         tags,
         extra: MeshExtra {
@@ -2681,10 +2734,11 @@ impl Scene {
         Ok(report)
     }
 
-    /// Replaces the vertical box `object` (a top-level solid of `key`: one
-    /// horizontal top face that is a rectangle, one horizontal bottom face, all
-    /// else vertical) by a solid with the same walls up to the top face and a
-    /// roof of `kind` on it. `ridge_h` is the height of the highest point over
+    /// Replaces the upright prism `object` (a top-level solid of `key`: one
+    /// horizontal top face and one horizontal bottom face with the same outline,
+    /// courtyards included, all else vertical) by a solid with the same walls up
+    /// to the top face and a roof of `kind` on it. Any simple outline works
+    /// (L, T, U, courtyards): see `wangungis_lod::roof_solid_polygon`. `ridge_h` is the height of the highest point over
     /// the old top (ignored for a flat roof). The new solid keeps the old
     /// object's `wangungis` attributes, tags and name, and gets `wangungis.roof`
     /// = the kind; face paint is not kept. ONE undo step; a refusal changes
@@ -2708,13 +2762,13 @@ impl Scene {
         if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
             return Err(EditError::OutOfScope);
         }
-        let (rect, z_bottom, z_top) =
-            box_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
-        let poly =
-            wangungis_lod::roof_solid(rect, z_bottom, z_top, kind, ridge_h).map_err(|e| {
+        let (rings, z_bottom, z_top) =
+            prism_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
+        let poly = wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h)
+            .map_err(|e| {
                 EditError::Unsupported(match e {
                     wangungis_lod::RoofError::BadHeight => "error.roof_height",
-                    wangungis_lod::RoofError::NotRectangle => "error.roof_not_box",
+                    _ => "error.roof_footprint",
                 })
             })?;
         let c = key.center();
@@ -3063,5 +3117,97 @@ impl Scene {
             self.touch(key);
         }
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod prism_tests {
+    use super::{level, same_outline};
+    use kernel::Point3;
+
+    fn ring(pts: &[[f64; 2]], z: f64) -> Vec<Point3> {
+        pts.iter().map(|p| Point3::new(p[0], p[1], z)).collect()
+    }
+
+    const BOX: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+    const HOLE: [[f64; 2]; 4] = [[2.0, 1.0], [2.0, 3.0], [4.0, 3.0], [4.0, 1.0]];
+
+    #[test]
+    fn level_refuses_nan_and_infinite_heights() {
+        let mut top = ring(&BOX, 5.0);
+        assert_eq!(level(&[top.clone()]), Some(5.0));
+        top[3].z = f64::NAN;
+        assert_eq!(level(&[top.clone()]), None);
+        top[3].z = f64::INFINITY;
+        assert_eq!(level(&[top]), None);
+        assert_eq!(level(&[]), None);
+        // Midpoint without overflow, and a spread over the tolerance.
+        let wide = ring(&BOX, 5.0);
+        assert!((level(&[wide]).unwrap() - 5.0).abs() < 1e-12);
+        let mut tilted = ring(&BOX, 5.0);
+        tilted[0].z = 5.1;
+        assert_eq!(level(&[tilted]), None);
+        let huge = vec![
+            Point3::new(0.0, 0.0, 1.7e308),
+            Point3::new(1.0, 0.0, 1.7e308),
+            Point3::new(1.0, 1.0, 1.7e308),
+        ];
+        assert_eq!(level(&[huge]), Some(1.7e308));
+    }
+
+    #[test]
+    fn the_same_outline_matches_in_any_rotation_and_direction() {
+        let top = vec![ring(&BOX, 10.0), ring(&HOLE, 10.0)];
+        assert!(same_outline(&top, &[ring(&BOX, 0.0), ring(&HOLE, 0.0)]));
+        let mut turned = BOX;
+        turned.rotate_left(2);
+        let mut back = HOLE;
+        back.reverse();
+        assert!(same_outline(&top, &[ring(&turned, 0.0), ring(&back, 0.0)]));
+    }
+
+    #[test]
+    fn a_different_outline_is_not_the_same() {
+        let top = vec![ring(&BOX, 10.0), ring(&HOLE, 10.0)];
+        // Fewer or more loops below, with or without matching ones.
+        assert!(!same_outline(&top, &[ring(&BOX, 0.0)]));
+        let extra = [[6.0, 1.0], [6.0, 3.0], [8.0, 3.0], [8.0, 1.0]];
+        assert!(!same_outline(
+            &top,
+            &[ring(&BOX, 0.0), ring(&HOLE, 0.0), ring(&extra, 0.0)]
+        ));
+        assert!(!same_outline(
+            &[ring(&BOX, 10.0)],
+            &[ring(&BOX, 0.0), ring(&HOLE, 0.0)]
+        ));
+        // A hole where the outer ring should be.
+        assert!(!same_outline(&top, &[ring(&HOLE, 0.0), ring(&BOX, 0.0)]));
+        // The same corners in another cyclic order.
+        let crossed = [BOX[0], BOX[2], BOX[1], BOX[3]];
+        assert!(!same_outline(&[ring(&BOX, 10.0)], &[ring(&crossed, 0.0)]));
+        // A bowed bottom edge: a corner of the top near two bottom corners,
+        // one bottom corner 2 cm off every top corner.
+        let top5 = ring(
+            &[
+                [0.0, 0.0],
+                [0.0, 5e-7],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [0.0, 5.0],
+            ],
+            10.0,
+        );
+        let bottom5 = ring(
+            &[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [5.0, 5.02],
+                [0.0, 5.0],
+            ],
+            0.0,
+        );
+        assert!(!same_outline(&[top5], &[bottom5]));
+        assert!(!same_outline(&[], &[]));
     }
 }

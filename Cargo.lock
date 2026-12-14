@@ -1047,6 +1047,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "geo-straight-skeleton"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa81297af607f4dfc27767c772b82022282574b739bcf126751a568ff50db56"
+
+[[package]]
 name = "geojson"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3580,6 +3586,7 @@ dependencies = [
 name = "wangungis-lod"
 version = "0.2.0"
 dependencies = [
+ "geo-straight-skeleton",
  "proptest",
 ]
 
