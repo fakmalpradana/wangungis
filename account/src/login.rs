@@ -227,6 +227,8 @@ pub fn login(
     struct R {
         refresh_token: String,
         licence: String,
+        #[serde(default)]
+        email: Option<String>,
     }
     let r: R = json(&ok_body(status, text)?)?;
     let now = unix_now();
@@ -237,6 +239,10 @@ pub fn login(
         let _ = store.clear_refresh_token();
         let _ = store.clear_licence();
         return Err(e);
+    }
+    if let Some(email) = &r.email {
+        // Display only: a failure here must not undo a good sign-in.
+        let _ = store.set_email(email);
     }
     Ok(licence)
 }

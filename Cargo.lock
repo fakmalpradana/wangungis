@@ -3498,6 +3498,8 @@ dependencies = [
 name = "wangungis"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
  "eframe",
  "inference",
  "kernel",
@@ -3508,6 +3510,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "tiff",
+ "wangungis-account",
  "wangungis-geo",
  "wangungis-i18n",
  "wangungis-io",

@@ -145,5 +145,6 @@ pub fn delete_account(cfg: &Config, store: &Store) -> Result<(), Error> {
 pub fn logout(store: &Store) -> Result<(), Error> {
     let a = store.clear_refresh_token();
     let b = store.clear_licence();
-    a.and(b)
+    let c = store.clear_email();
+    a.and(b).and(c)
 }
