@@ -77,9 +77,9 @@ jobs:
         shell: bash
         run: |
           gh release download "$VAL3DITY_VERSION" -R tudelft3d/val3dity -p val3dity-win64.zip -D "$RUNNER_TEMP"
-          # The release asset is a zip wrapping a second zip.
-          unzip -q "$RUNNER_TEMP/val3dity-win64.zip" -d "$RUNNER_TEMP/outer"
-          unzip -q "$RUNNER_TEMP/outer/val3dity-win64.zip" -d "$RUNNER_TEMP/val3dity"
+          # The release asset is a zip wrapping a second zip. 7z, not unzip: windows-2025 images dropped unzip from Git Bash.
+          7z x -bd -y "$RUNNER_TEMP/val3dity-win64.zip" -o"$RUNNER_TEMP/outer" > /dev/null
+          7z x -bd -y "$RUNNER_TEMP/outer/val3dity-win64.zip" -o"$RUNNER_TEMP/val3dity" > /dev/null
           echo "$RUNNER_TEMP/val3dity" >> "$GITHUB_PATH"
         env:
           GH_TOKEN: ${{ github.token }}
