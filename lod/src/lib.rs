@@ -1,5 +1,5 @@
 //! Pure geometry of LOD2 roofs: a rectangle becomes a closed solid of walls
-//! plus a flat, shed, gable or hip roof. Footprints that are not rectangles
+//! plus a flat, shed, gable, hip or mansard roof. Footprints that are not rectangles
 //! (L, T, U, courtyards) go through a straight skeleton (ADR-016). No kernel,
 //! no UI.
 
@@ -36,6 +36,8 @@ pub enum RoofKind {
     Shed,
     Gable,
     Hip,
+    /// Rectangular footprints only.
+    Mansard,
 }
 
 impl RoofKind {
@@ -46,6 +48,7 @@ impl RoofKind {
             RoofKind::Shed => "shed",
             RoofKind::Gable => "gable",
             RoofKind::Hip => "hip",
+            RoofKind::Mansard => "mansard",
         }
     }
 
@@ -56,6 +59,7 @@ impl RoofKind {
             RoofKind::Shed,
             RoofKind::Gable,
             RoofKind::Hip,
+            RoofKind::Mansard,
         ]
         .into_iter()
         .find(|k| k.as_str() == name)
@@ -68,6 +72,7 @@ impl RoofKind {
             RoofKind::Shed => "1010",
             RoofKind::Gable => "1030",
             RoofKind::Hip => "1040",
+            RoofKind::Mansard => "1060",
         }
     }
 }
@@ -104,6 +109,9 @@ pub enum RoofError {
     /// A roof face would be steeper than 80 degrees from the horizontal (unit
     /// normal z under [`semantics::ROOF_BUILD_MIN_Z`]): use a lower ridge.
     TooSteep,
+    /// The roof kind exists only over a single rectangle (mansard): the
+    /// footprint is anything else.
+    RectangleOnly,
     /// The solid built from the footprint failed the validator (not closed,
     /// not planar, a degenerate face, or no positive volume) and was
     /// refused.
@@ -118,6 +126,7 @@ impl fmt::Display for RoofError {
             RoofError::NotSimple => "footprint is not a simple polygon",
             RoofError::Skeleton => "the roof skeleton could not be computed",
             RoofError::TooSteep => "the roof would be steeper than 80 degrees",
+            RoofError::RectangleOnly => "this roof kind needs a rectangular footprint",
             RoofError::Invalid => "the roof solid failed validation",
         })
     }
@@ -318,6 +327,9 @@ fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
 ///   walls end in the gable.
 /// - Hip: ridge along the long side, pulled in by half the short side from
 ///   each end. A square becomes a pyramid (no zero-length ridge).
+/// - Mansard: a steep lower slope from the eave up to 70 % of `ridge_h`, in
+///   by 15 % of the short side on every side, then a hip roof over the
+///   smaller rectangle up to `ridge_h`.
 ///
 /// When both sides are equal the first edge of `rect` (after the winding is
 /// made counter-clockwise) is the long one.
@@ -334,6 +346,18 @@ pub fn roof_solid(
     }
     let (l, w) = (fr.l, fr.w);
     let top = eave_z + ridge_h;
+    // Mansard: the upper rise (0.3 H) and the inset (0.15 w) need the same
+    // minimum as the hip's rise, or the upper faces and break points degenerate.
+    // A too-narrow outline is a footprint error, a too-small rise a height error
+    // (w and ridge_h are finite here: frame and heights_ok checked them).
+    if kind == RoofKind::Mansard {
+        if 0.15 * w < MIN_SIDE_M {
+            return Err(RoofError::NotRectangle);
+        }
+        if 0.3 * ridge_h < MIN_SIDE_M {
+            return Err(RoofError::BadHeight);
+        }
+    }
     let at = |a: f64, b: f64, z: f64| -> [f64; 3] {
         [
             fr.origin[0] + a * fr.u[0] + b * fr.v[0],
@@ -380,21 +404,42 @@ pub fn roof_solid(
             faces.push(vec![a1, b1, f, e]);
             faces.push(vec![c1, d1, e, f]);
         }
-        RoofKind::Hip => {
+        RoofKind::Hip | RoofKind::Mansard => {
             walls(&mut faces);
+            // The ring the hip stands on: the eave, or the mansard's break.
+            let [a, b, c, d] = if kind == RoofKind::Mansard {
+                // ponytail: fixed proportions (break at 70 % of the height,
+                // inset 15 % of the short side); upgrade = user parameters.
+                let (inset, zb) = (0.15 * w, eave_z + 0.7 * ridge_h);
+                let k = [
+                    push(at(inset, inset, zb)),
+                    push(at(l - inset, inset, zb)),
+                    push(at(l - inset, w - inset, zb)),
+                    push(at(inset, w - inset, zb)),
+                ];
+                faces.push(vec![a1, b1, k[1], k[0]]);
+                faces.push(vec![b1, c1, k[2], k[1]]);
+                faces.push(vec![c1, d1, k[3], k[2]]);
+                faces.push(vec![d1, a1, k[0], k[3]]);
+                k
+            } else {
+                [a1, b1, c1, d1]
+            };
+            // Same top points as a plain hip: the inset rectangle's ridge
+            // starts at `inset + (w - 2 inset) / 2 = w / 2`.
             if l - w <= MIN_SIDE_M {
                 let p = push(at(l / 2.0, w / 2.0, top));
-                faces.push(vec![a1, b1, p]);
-                faces.push(vec![b1, c1, p]);
-                faces.push(vec![c1, d1, p]);
-                faces.push(vec![d1, a1, p]);
+                faces.push(vec![a, b, p]);
+                faces.push(vec![b, c, p]);
+                faces.push(vec![c, d, p]);
+                faces.push(vec![d, a, p]);
             } else {
                 let e = push(at(w / 2.0, w / 2.0, top));
                 let f = push(at(l - w / 2.0, w / 2.0, top));
-                faces.push(vec![a1, b1, f, e]);
-                faces.push(vec![c1, d1, e, f]);
-                faces.push(vec![b1, c1, f]);
-                faces.push(vec![d1, a1, e]);
+                faces.push(vec![a, b, f, e]);
+                faces.push(vec![c, d, e, f]);
+                faces.push(vec![b, c, f]);
+                faces.push(vec![d, a, e]);
             }
         }
     }

@@ -8,6 +8,7 @@ pub mod citygml;
 pub mod cityjson;
 pub mod dem;
 pub mod footprint;
+pub mod tiles3d;
 pub mod val3d;
 
 pub use citygml::{export_citygml, export_citygml_report};
@@ -15,6 +16,7 @@ pub use cityjson::{
     CityJsonReport, SolidCheck, Validation, Warning, export_cityjson, export_cityjson_report,
     solid_count, validate_project,
 };
+pub use tiles3d::{export_3dtiles, geodetic_to_ecef};
 pub use val3d::{Issue, TooLarge, check};
 
 pub use dem::{

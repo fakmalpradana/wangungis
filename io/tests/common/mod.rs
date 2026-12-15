@@ -80,10 +80,11 @@ pub fn u_outline(x: f64) -> Vec<[f64; 2]> {
     ]
 }
 
-/// Eleven buildings, 4 m to the eave, with a 2.5 m ridge (flat has none), side
+/// Twelve buildings, 4 m to the eave, with a 2.5 m ridge (flat has none), side
 /// by side in one tile: a 10 x 6 m rectangle with each roof kind, an L with a
 /// hip roof, a U with a gable roof, and a block with a courtyard with a flat
-/// roof and with a hip roof, and an L with a flat, a shed and a gable roof. Their `id` is the name used by the tests.
+/// roof and with a hip roof, an L with a flat, a shed and a gable roof, and a rectangle with a
+/// mansard roof. Their `id` is the name used by the tests.
 pub type Plan = (&'static str, RoofKind, Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>);
 
 /// Eave height (m) and ridge height (m) of [`roofed`].
@@ -118,6 +119,12 @@ pub fn roof_plan() -> Vec<Plan> {
         ("l-flat", RoofKind::Flat, l_outline(200.0), vec![]),
         ("l-shed", RoofKind::Shed, l_outline(220.0), vec![]),
         ("l-gable", RoofKind::Gable, l_outline(240.0), vec![]),
+        (
+            "mansard",
+            RoofKind::Mansard,
+            rect(260.0, 0.0, 10.0, 6.0),
+            vec![],
+        ),
     ]
 }
 

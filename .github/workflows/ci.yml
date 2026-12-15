@@ -113,6 +113,36 @@ jobs:
           pip install xmlschema==3.4.5
           python scripts/validate_citygml.py "${{ runner.temp }}/lod"
 
+      # 3D Tiles 1.1: the app's own tileset, checked by the Cesium validator. Linux only.
+      # The validator is unpinned for now: see scripts/TILES3D-VALIDATION.md.
+      - name: Write sample 3D Tiles export
+        if: runner.os == 'Linux'
+        run: cargo test -p wangungis-io --locked --test tiles3d writes_samples
+        env:
+          WANGUNGIS_LOD_OUT: ${{ runner.temp }}/lod
+
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 20
+
+      - name: Validate 3D Tiles export
+        if: runner.os == 'Linux'
+        run: |
+          npm install -g 3d-tiles-validator
+          npm ls -g --depth 0
+          rc=0
+          3d-tiles-validator --tilesetFile "${{ runner.temp }}/lod/tiles3d-sample/tileset.json" --reportFile "${{ runner.temp }}/lod/tiles3d-report.json" || rc=$?
+          # Do not trust the exit code alone: read the report.
+          python3 - "${{ runner.temp }}/lod/tiles3d-report.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          print(json.dumps(r.get("summary", r), indent=1)[:2000])
+          n = r.get("numErrors", r.get("summary", {}).get("numErrors"))
+          sys.exit("3D Tiles validator: no numErrors in the report" if n is None else (f"{n} errors" if n else 0))
+          PY
+          test "$rc" -eq 0 || { echo "3d-tiles-validator exited with $rc"; exit 1; }
+
   secrets:
     # No credentials in the client repository: the account server's keys live only on the server (ADR-015).
     runs-on: ubuntu-24.04

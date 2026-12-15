@@ -1,16 +1,17 @@
 # SPEC — `lod` (wangungis-lod)
 
 ## Tujuan
-Geometri murni atap LOD2: footprint di bidang XY (persegi panjang, atau poligon sederhana apa pun dengan courtyard) menjadi satu polihedron tertutup berisi dinding dan atap (flat, shed, gable, hip). Tanpa kernel dan tanpa UI. Satu-satunya dependensi luar adalah `geo-straight-skeleton` (ADR-016), untuk footprint bukan persegi panjang. `tools` yang memasukkan hasilnya ke dokumen Hew.
+Geometri murni atap LOD2: footprint di bidang XY (persegi panjang, atau poligon sederhana apa pun dengan courtyard) menjadi satu polihedron tertutup berisi dinding dan atap (flat, shed, gable, hip, mansard; mansard hanya persegi panjang). Tanpa kernel dan tanpa UI. Satu-satunya dependensi luar adalah `geo-straight-skeleton` (ADR-016), untuk footprint bukan persegi panjang. `tools` yang memasukkan hasilnya ke dokumen Hew.
 
 ## API publik
-- `RoofKind { Flat, Shed, Gable, Hip }`, `as_str()` ("flat", "shed", "gable", "hip"; dipakai sebagai atribut `wangungis.roof`).
+- `RoofKind { Flat, Shed, Gable, Hip, Mansard }`, `as_str()` ("flat", "shed", "gable", "hip", "mansard"; dipakai sebagai atribut `wangungis.roof`).
 - `Polyhedron { positions, faces, face_holes }`: face datar (planar), berlawanan jarum jam dari luar, manifold tertutup, tanpa titik kembar. `face_holes[i]` adalah daftar loop lubang `faces[i]` (kosong bila tanpa lubang), tiap loop berputar berlawanan dengan loop luar, seperti yang diminta `MeshRecipe.face_holes` Hew. Hanya dasar dan sisi atas courtyard yang punya lubang.
 - `roof_solid(rect, base_z, eave_z, kind, ridge_h) -> Result<Polyhedron, RoofError>`: `rect` empat sudut persegi panjang (rotasi dan arah putar bebas, titik awal bebas). Dinding dari `base_z` sampai `eave_z`, atap di atasnya. `ridge_h` adalah tinggi titik tertinggi di atas tepi atap; Flat mengabaikannya.
   - Flat: kotak.
   - Shed: miring searah sisi pendek. Sisi panjang rendah tetap di `eave_z`, sisi panjang seberangnya naik `ridge_h`.
   - Gable: bubungan sejajar sisi panjang di garis tengah; dinding sisi pendek berupa satu pentagon datar sampai puncak.
   - Hip: bubungan sejajar sisi panjang, masuk setengah sisi pendek dari tiap ujung (dua trapesium, dua segitiga). Bila selisih sisi panjang dan pendek tidak lebih dari `MIN_SIDE_M`, atap menjadi piramida (empat segitiga, bubungan menjadi satu titik, tanpa titik kembar).
+  - Mansard (hanya persegi panjang): lereng bawah curam dari atap sampai titik patah, lalu atap hip di atasnya. `d = 0,15 w` (w sisi pendek), titik patah di `z = eave_z + 0,7 ridge_h`, masuk `d` di keempat sisi (sumbu persegi panjang yang sama dengan sudut lainnya, jadi trapesium tetap planar). Di atasnya hip di atas persegi panjang `(l-2d) x (w-2d)` naik 0,3 `ridge_h`; bubungan memakai titik yang sama dengan Hip (`w/2` dari tiap ujung, panjang `l - w`), dan bila `l - w <= MIN_SIDE_M` menjadi satu puncak (piramida). Face: dasar, 4 dinding, 4 trapesium bawah, 4 face hip. Kemiringan lereng bawah `tan = (14/3) ridge_h / w`; lebih dari 80° (`ridge_h / w > 1,215`) ditolak `TooSteep` oleh validator, seperti jenis lain. `0,15 w` di bawah `MIN_SIDE_M`: `NotRectangle` (footprint terlalu sempit); `0,3 ridge_h` di bawah `MIN_SIDE_M`: `BadHeight`. Proporsi tetap (ponytail); upgrade = parameter pengguna. Volume (tes): prismatoid `H1/6 (A0 + 4 Amid + A1)` ditambah volume hip atas.
   - Sisi panjang sama dengan pendek: sisi pertama (setelah arah putar dijadikan berlawanan jarum jam) dianggap panjang, supaya hasilnya tetap.
 - `roof_solid_polygon(rings, base_z, eave_z, kind, ridge_h) -> Result<Polyhedron, RoofError>`: `rings[0]` cincin luar, sisanya lubang (courtyard); arah putar dan titik awal bebas (dinormalkan: luar berlawanan jarum jam, lubang searah jarum jam). Hasilnya satu polihedron: dinding tegak untuk setiap sisi setiap cincin dari `base_z` sampai tepi atap, dasar (dengan lubang), dan atap. `ridge_h` sama artinya dengan `roof_solid`: tinggi titik tertinggi di atas `eave_z`, diabaikan untuk Flat. Tiap cincin dibersihkan dengan aturan yang sama seperti `rectangle_of` (titik penutup, titik kembar, titik segaris di antara tetangganya, tanpa drift lebih dari `RECT_TOL_M`). Cincin yang hanya satu persegi panjang tanpa lubang diserahkan ke `roof_solid`, jadi hasil M1 tidak berubah.
   - Flat: prisma; sisi atas satu face dengan lubang courtyard.
@@ -53,7 +54,7 @@ Tidak ada perbandingan float dengan `==`.
 
 ## Non-goals
 - Cincin yang bersentuhan di satu sudut (weakly simple) dan lubang di dalam lubang: ditolak (`NotSimple`).
-- Overhang dan mansard: tahap M8.
+- Overhang: tahap M8. Mansard pada footprint bukan persegi panjang: `RoofError::RectangleOnly` (`roof_solid_polygon` menolaknya; `tools`: `error.roof_rect_only`).
 - Material dan cat face: urusan `tools`. Semantik CityJSON per face: `semantics` di atas dipakai `io`.
 - Batas margin 80°: `ROOF_BUILD_MIN_Z` melindungi atap dari pembulatan 1 mm saat ekspor hanya untuk face atap dengan jarak mendatar beberapa cm atau lebih. Sliver skeleton yang sangat kecil masih bisa terekspor sebagai dinding; tes paritas luas di `io/tests/cityjson.rs` memeriksa contoh yang ada.
 - Batas atribut: `wangungis.roof` dan `wangungis.lod` = 2 tetap ada bila pengguna mengubah solid beratap dengan tool lain (Push/Pull dan sebagainya), sehingga ekspor bisa menyatakan LOD2 dan `roofType` untuk bentuk yang sudah berubah. Bukan target M3; ditinjau lagi dengan validasi langsung di M4.

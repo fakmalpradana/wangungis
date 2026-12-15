@@ -452,6 +452,10 @@ pub fn roof_solid_polygon(
         // `roof_solid` validates its result.
         return roof_solid(rect, base_z, eave_z, kind, ridge_h);
     }
+    if kind == RoofKind::Mansard {
+        // Before the skeleton, so a skeleton failure never hides this answer.
+        return Err(RoofError::RectangleOnly);
+    }
     let l = layout(rings)?;
     let cleaned: Vec<Vec<V2>> = (0..l.rings.len()).map(|r| l.ring(r)).collect();
     // Also the simplicity check of every kind.
@@ -466,6 +470,7 @@ pub fn roof_solid_polygon(
     let solid = match kind {
         RoofKind::Flat => capped(&l, shell(&l, base_z, &vec![eave_z; n], &HashMap::new())).finish(),
         RoofKind::Shed => shed(&l, base_z, eave_z, ridge_h)?.finish(),
+        RoofKind::Mansard => unreachable!("returned above"),
         RoofKind::Hip | RoofKind::Gable => {
             if time_max <= RECT_TOL_M {
                 return Err(RoofError::Skeleton);

@@ -1322,6 +1322,29 @@ fn export_by_the_name_chosen() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 3D Tiles goes into an empty folder only.
+#[test]
+fn export_3dtiles_to_an_empty_folder() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("tiles3d");
+    let origin = ProjectOrigin {
+        epsg: 32749,
+        origin: [434_000.0, 9_312_000.0, 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(origin)).unwrap()));
+    draw_a_box(&mut d);
+    d.app.dialog = Some(Dialog::Export3dTiles);
+    d.answer_dialog(Some(&dir));
+    assert_eq!(d.app.error, None);
+    assert!(dir.join("tileset.json").exists());
+    assert!(dir.join("tiles").join("0_0.glb").exists());
+    // Now it is not empty.
+    d.app.export_3dtiles_to(&dir);
+    assert!(d.app.error.is_some() && d.app.notice.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The formats window lists every format the app really writes.
 #[test]
 fn the_formats_window_tells_the_truth() {
@@ -2245,6 +2268,11 @@ fn roof_tool_makes_a_gable_and_undo_restores() {
     d.app.switch_tool(Tool::roof);
     d.letter(K::H, "h");
     assert_eq!(d.app.tool.roof_kind(), Some(wangungis_tools::RoofKind::Hip));
+    d.letter(K::M, "m");
+    assert_eq!(
+        d.app.tool.roof_kind(),
+        Some(wangungis_tools::RoofKind::Mansard)
+    );
     d.letter(K::G, "g");
     assert_eq!(
         d.app.tool.roof_kind(),
