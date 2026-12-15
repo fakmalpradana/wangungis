@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use wangungis_geo::{Crs, Transformer};
 
 // The last digit is the cache format version. 2: `CloudInfo.source_epsg`, and
-// coordinates in the target CRS of the import.
-const MAGIC: &[u8; 8] = b"WPCLOUD2";
+// coordinates in the target CRS of the import. 3: the LAS class in `pos[3]`.
+const MAGIC: &[u8; 8] = b"WPCLOUD3";
 const HEADER_SIZE: u64 = 16;
 const POINT_SIZE: u64 = std::mem::size_of::<CloudPoint>() as u64;
 const BATCH: u64 = 65_536;
@@ -34,8 +34,8 @@ const BUFFER_FLUSH: usize = 32 * 1024 * 1024;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
 pub struct CloudPoint {
-    /// x, y, z from the chunk's `min` across its `size`, 0..=65535. The fourth is
-    /// zero: vertex formats have no three-part u16.
+    /// x, y, z from the chunk's `min` across its `size`, 0..=65535. The fourth is the
+    /// LAS classification (0..=255): vertex formats have no three-part u16.
     pub pos: [u16; 4],
     pub color: [u8; 4],
 }
@@ -71,6 +71,9 @@ pub struct CloudInfo {
     pub min: [f64; 3],
     pub max: [f64; 3],
     pub chunks: Vec<ChunkInfo>,
+    /// Points per LAS class present.
+    #[serde(default)]
+    pub classes: BTreeMap<u8, u64>,
 }
 
 #[derive(Debug)]
@@ -233,6 +236,7 @@ struct Scan {
     /// Moves X, Y from the LAS's CRS to the target's, in both passes.
     tr: Option<Transformer>,
     cells: BTreeMap<u32, CellStats>,
+    classes: BTreeMap<u8, u64>,
 }
 
 fn set_progress(p: &Progress, phase: u8, total: u64) {
@@ -463,6 +467,7 @@ fn scan_source(source: &Path, target: Option<&Crs>, p: &Progress) -> Result<Scan
         source_epsg: las.crs.as_ref().and_then(Crs::epsg),
         tr,
         cells: BTreeMap::new(),
+        classes: BTreeMap::new(),
     };
     let mut data = PointDataBuilder::new().for_header(reader.header()).build();
     let mut xy = Vec::new();
@@ -483,6 +488,9 @@ fn scan_source(source: &Path, target: Option<&Crs>, p: &Progress) -> Result<Scan
         }
         batch_xy(&data, scan.tr.as_ref(), &mut xy)?;
         let colors: Vec<_> = data.rgb().map(|it| it.collect()).unwrap_or_default();
+        for class in data.classification() {
+            *scan.classes.entry(class).or_insert(0) += 1;
+        }
         for (i, (&[x, y], z)) in xy.iter().zip(data.z()).enumerate() {
             if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                 return Err(ImportError::BadCoordinates);
@@ -594,6 +602,7 @@ fn write_points(
         }
         batch_xy(&data, scan.tr.as_ref(), &mut xy)?;
         let colors: Vec<_> = data.rgb().map(|it| it.collect()).unwrap_or_default();
+        let classes: Vec<u8> = data.classification().collect();
         for (i, (&[x, y], z)) in xy.iter().zip(data.z()).enumerate() {
             let ci = lookup[&cell_index(x, y, scan)];
             let chunk = chunks[ci];
@@ -615,7 +624,7 @@ fn write_points(
                     quantize(x, chunk.min[0], chunk.size[0]),
                     quantize(y, chunk.min[1], chunk.size[1]),
                     quantize(z, chunk.min[2], chunk.size[2]),
-                    0,
+                    u16::from(classes[i]),
                 ],
                 color,
             });
@@ -726,6 +735,7 @@ fn import_inner(
         min: scan.min,
         max: scan.max,
         chunks,
+        classes: scan.classes,
     };
     let table = serde_json::to_vec(&info).map_err(|e| bad_cache(e.to_string()))?;
     file.seek(SeekFrom::Start(offset))?;

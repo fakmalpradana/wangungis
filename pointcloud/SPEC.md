@@ -19,6 +19,9 @@ Mengimpor LAS menjadi cache ringan yang dapat dibaca per area dan per tingkat de
 - `CloudSet`: awan-awan satu proyek, dimiliki `tools::Scene`. `add(file, source)`, `remove(id)`, `set_visible(id, on)`. Tiap frame: `poll()` mengambil hasil baca, `plan(&View)` memilih jumlah titik per chunk dan meminta yang kurang, `take_changed(f)` memberi chunk yang berubah untuk diunggah, `draws()` memberi daftar gambar. `busy()` berarti masih ada bacaan berjalan. `pick(origin, dir, aperture)` memberi id awan dan titik di bawah sinar. `bounds()` memberi batas lokal proyek.
 - Per awan (`Cloud`): `point_size` (1 sampai 8 titik layar, lewat `set_point_size`) dan `offset` (meter dari posisinya di LAS, lewat `set_offset`, angka tidak finite ditolak). LAS dan cache tidak berubah; menggeser tidak mengunggah ulang.
 - Pengaturan publik di `CloudSet`: `frame` (posisi dunia dari nol proyek), `draw_budget` (bawaan 2 juta titik), `load_budget` (bawaan 5 juta titik), `point_size` (ukuran untuk awan baru), `snap`, `slice`, `slice_on`, `moving` (awan yang sedang digeser, yang tidak bisa dipilih `pick`). `active_slice()` memberi kotak yang berlaku.
+- Klasifikasi LAS (0 sampai 255) disimpan di `u16` keempat `CloudPoint.pos[3]`. `CloudInfo.classes` menghitung titik per kelas yang ada. Format cache v3: magic `WPCLOUD3`; cache lama (`WPCLOUD1`, `WPCLOUD2`) ditolak `CloudFile::open`, sehingga aplikasi mengimpor ulang. Ukuran struktur titik tidak berubah.
+- Visibilitas per kelas: `CloudSet::set_class_visible(id, class, visible)` dan `class_visible(id, class)`. Tiap awan menyimpan topeng `Cloud::hidden_classes: [u32; 8]` (kelas `c` tersembunyi bila bit `c % 32` pada kata `c / 32` menyala). Mengubahnya tidak membaca atau mengunggah ulang chunk; `DrawChunk::hidden_classes` membawa topeng ke renderer, dan `pick` melewati titik kelas tersembunyi seperti titik di luar kotak potong. Batas yang diketahui: titik tersembunyi tetap dihitung dalam `draw_budget` pada `plan`, jadi menyembunyikan kelas tidak menambah kepadatan kelas lain. Begitu juga `bounds()` (dipakai zoom extents) tetap memakai batas seluruh awan, termasuk kelas yang disembunyikan, karena batas per kelas tidak disimpan di cache.
+- `SavedCloud::hidden_classes` (daftar nomor kelas tersembunyi, terurut) disimpan di berkas pendamping; berkas lama tanpa kolom ini terbaca dengan tidak ada yang tersembunyi. Awan dimuat terpisah dari `apply_saved`, jadi pemanggil memulihkan topeng tiap awan dengan `set_class_visible` setelah awan ditambahkan.
 - Berkas pendamping menyimpan ukuran dan offset per awan. Berkas lama tanpa keduanya tetap terbaca: ukuran dari `point_size` berkas, offset nol.
 - `saved(dir)`, `apply_saved(&SavedClouds)`, `saved_clouds_path(project)`: berkas pendamping `<proyek>.pointcloud.json`. Nilainya diperiksa dan dipotong ke rentang saat dibaca.
 
@@ -53,11 +56,11 @@ Catatan: grid chunk memakai kotak header yang dipindahkan lewat sampel 9 x 9, bu
 - Rentang byte chunk berada setelah header dan sebelum tabel, tidak tumpang tindih, dan jumlah titik chunk sama dengan jumlah titik cloud.
 - Buffer tulis bersama dibatasi 64 MiB. Pengacakan hanya memuat satu chunk pada satu waktu.
 - Impor gagal (termasuk reproyeksi), panik pembaca, dan pembatalan tidak meninggalkan berkas sementara.
-- Versi format cache ada di magic header (`WPCLOUD2`). Cache dengan magic lain ditolak `CloudFile::open` dan dibangun ulang. Versi 2: `source_epsg`, koordinat dalam CRS target.
+- Versi format cache ada di magic header (`WPCLOUD3`). Cache dengan magic lain ditolak `CloudFile::open` dan dibangun ulang. Versi 2: `source_epsg`, koordinat dalam CRS target. Versi 3: kelas LAS di `pos[3]`.
 - `prune_cache` tidak pernah menghapus berkas di `keep`, berkas non-cache, atau berkas sementara yang lebih muda dari `STALE_TEMP`.
 - `plan` tidak pernah menggambar lebih dari yang dimuat. Memori tidak melewati `load_budget`, termasuk bacaan yang masih berjalan. `pick` hanya melihat titik yang sedang digambar dan ada di dalam kotak.
 
 ## Non-goals
 - Membaca LAZ.
-- Menyimpan klasifikasi, intensitas, waktu GPS, atau atribut LAS selain warna.
+- Menyimpan intensitas, waktu GPS, atau atribut LAS selain warna dan klasifikasi.
 - Rendering: milik `render`.

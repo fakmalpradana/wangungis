@@ -674,6 +674,7 @@ impl App {
                 restoring: true,
                 point_size: cloud.point_size.unwrap_or(saved.point_size),
                 offset: cloud.offset,
+                hidden_classes: cloud.hidden_classes,
             });
             self.next_cloud_import();
         }
@@ -687,6 +688,7 @@ impl App {
             restoring: false,
             point_size: self.scene.clouds.point_size,
             offset: [0.0; 3],
+            hidden_classes: Vec::new(),
         });
         self.next_cloud_import();
     }
@@ -814,6 +816,7 @@ impl App {
                 visible: queued.visible,
                 point_size: Some(queued.point_size),
                 offset: queued.offset,
+                hidden_classes: queued.hidden_classes,
             });
         }
     }
@@ -864,6 +867,7 @@ impl App {
             restoring,
             point_size,
             offset,
+            hidden_classes,
         } = queued;
         let center: [f64; 3] = std::array::from_fn(|k| {
             if k == 2 {
@@ -887,6 +891,9 @@ impl App {
         let id = self.scene.clouds.add(file, source);
         self.scene.clouds.set_visible(id, visible);
         self.scene.clouds.set_point_size(id, point_size);
+        for class in hidden_classes {
+            self.scene.clouds.set_class_visible(id, class, false);
+        }
         // From a file that may have been edited: as far as a move could take it.
         if offset.iter().all(|v| v.abs() <= PROJECT_BOUND_M) {
             self.scene.clouds.set_offset(id, offset);
@@ -2189,6 +2196,31 @@ enum Dialog {
     AccountData,
 }
 
+/// The ASPRS name of a LAS class (LAS 1.4). Literal keys, so that unused ones show.
+fn class_name(class: u8) -> String {
+    let key = match class {
+        0 => t("cloud.class.never"),
+        1 => t("cloud.class.unclassified"),
+        2 => t("cloud.class.ground"),
+        3 => t("cloud.class.low_veg"),
+        4 => t("cloud.class.med_veg"),
+        5 => t("cloud.class.high_veg"),
+        6 => t("cloud.class.building"),
+        7 => t("cloud.class.low_point"),
+        9 => t("cloud.class.water"),
+        10 => t("cloud.class.rail"),
+        11 => t("cloud.class.road"),
+        13 => t("cloud.class.wire_guard"),
+        14 => t("cloud.class.wire_conductor"),
+        15 => t("cloud.class.tower"),
+        16 => t("cloud.class.insulator"),
+        17 => t("cloud.class.bridge"),
+        18 => t("cloud.class.high_noise"),
+        n => return tf("cloud.class_n", &[&n]),
+    };
+    key.to_owned()
+}
+
 /// A LAS waiting to be imported.
 struct QueuedCloud {
     source: PathBuf,
@@ -2197,6 +2229,8 @@ struct QueuedCloud {
     restoring: bool,
     point_size: f32,
     offset: [f64; 3],
+    /// LAS classes the project had hidden.
+    hidden_classes: Vec<u8>,
 }
 
 /// What to do with a LAS whose header has been read.
@@ -2811,10 +2845,11 @@ impl App {
                             c.visible,
                             c.point_size,
                             c.offset,
+                            c.info.classes.clone(),
                         )
                     })
                     .collect();
-                for (id, name, points, mut visible, mut size, offset) in rows {
+                for (id, name, points, mut visible, mut size, offset, classes) in rows {
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut visible, &name).changed() {
                             self.scene.clouds.set_visible(id, visible);
@@ -2843,6 +2878,35 @@ impl App {
                         self.unsaved = true;
                         self.autosave_stale = true;
                     }
+                    egui::CollapsingHeader::new(t("cloud.classes"))
+                        .id_salt(("cloud_classes", id))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let all = [
+                                    (t("cloud.classes_show"), true),
+                                    (t("cloud.classes_hide"), false),
+                                ];
+                                for (label, show) in all {
+                                    if ui.small_button(label).clicked() {
+                                        for &class in classes.keys() {
+                                            self.scene.clouds.set_class_visible(id, class, show);
+                                        }
+                                        self.unsaved = true;
+                                        self.autosave_stale = true;
+                                    }
+                                }
+                            });
+                            for (&class, &count) in &classes {
+                                let mut shown = self.scene.clouds.class_visible(id, class);
+                                let label = tf("cloud.class_row", &[&class_name(class), &count]);
+                                if ui.checkbox(&mut shown, label).changed() {
+                                    self.scene.clouds.set_class_visible(id, class, shown);
+                                    self.unsaved = true;
+                                    self.autosave_stale = true;
+                                }
+                            }
+                        });
                     ui.horizontal(|ui| {
                         if ui
                             .small_button(t("cloud.move"))

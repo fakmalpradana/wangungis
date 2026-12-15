@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - A note in the status bar when the offline sign-in ends in less than 2 days.
 - Help > Account: email, plan, offline-valid-until date, the device list with "Sign out this device" for the other devices (2 devices per account), "Export my data" (JSON), "Delete account" (asks you to type your email) and "Sign out".
 - Release builds on tags now fail when the `WANGUNGIS_ACCOUNT_URL` or `WANGUNGIS_LICENCE_PUBKEY` repository variable is empty.
+- Point clouds: show or hide each LAS class (ground, building, vegetation, ...) per cloud, saved with the project. Caches made before this are rebuilt once on first open.
 
 ## [0.2.0] - unreleased
 

@@ -684,12 +684,13 @@ fn sketch_regions_fill_from_both_sides_around_holes() {
 }
 
 /// A flat grid of points on z = 0: `n` x `n` across 10 x 10 m, its corner at `at`.
+/// The left half is LAS class 2, the right half class 200.
 fn add_cloud_grid(r: &mut Renderer, device: &wgpu::Device, at: [f64; 3], n: u16) {
     let step = 65535 / (n - 1);
     let points: Vec<CloudPoint> = (0..n)
         .flat_map(|y| {
             (0..n).map(move |x| CloudPoint {
-                pos: [x * step, y * step, 0, 0],
+                pos: [x * step, y * step, 0, if x < n / 2 { 2 } else { 200 }],
                 color: [200, 40, 40, 255],
             })
         })
@@ -713,6 +714,17 @@ fn cloud_pixels(
     point_px: f32,
     slice: Option<Slice>,
 ) -> (Vec<u8>, usize) {
+    cloud_pixels_hiding(dq, at, count, point_px, slice, [0; 8])
+}
+
+fn cloud_pixels_hiding(
+    dq: &(wgpu::Device, wgpu::Queue),
+    at: [f64; 3],
+    count: u32,
+    point_px: f32,
+    slice: Option<Slice>,
+    hidden_classes: [u32; 8],
+) -> (Vec<u8>, usize) {
     let mut r = Renderer::new(&dq.0, FORMAT);
     add_cloud_grid(&mut r, &dq.0, at, 64);
     let cam = camera(at);
@@ -722,6 +734,7 @@ fn cloud_pixels(
         count,
         point_size: point_px,
         offset: [0.0; 3],
+        hidden_classes,
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, slice);
     shoot(dq, &r, &cam)
@@ -784,6 +797,37 @@ fn a_slice_hides_what_is_outside_it() {
     assert_eq!(red(&none), 0, "the whole grid is below the box");
 }
 
+/// A hidden class drops its points and keeps the others; showing it again gives the
+/// same picture back. Class 200 sits in the second `vec4` of the mask.
+#[test]
+fn a_hidden_class_does_not_show() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dq) = gpu() else { return };
+    let at = [710_386.5, 9_316_096.9, 0.0];
+    let mask = |classes: &[u8]| {
+        let mut m = [0_u32; 8];
+        for &k in classes {
+            m[usize::from(k / 32)] |= 1 << (k % 32);
+        }
+        m
+    };
+    let (all, _) = cloud_pixels(&dq, at, 4096, 3.0, None);
+    let (no_200, _) = cloud_pixels_hiding(&dq, at, 4096, 3.0, None, mask(&[200]));
+    let (no_2, _) = cloud_pixels_hiding(&dq, at, 4096, 3.0, None, mask(&[2]));
+    for half in [&no_200, &no_2] {
+        assert!(red(half) > 100, "{}", red(half));
+        assert!(red(half) < red(&all) * 3 / 4, "{} {}", red(half), red(&all));
+    }
+    assert_ne!(no_200, no_2, "each hides its own half");
+    let (none, _) = cloud_pixels_hiding(&dq, at, 4096, 3.0, None, mask(&[2, 200]));
+    assert_eq!(red(&none), 0);
+    let (absent, _) = cloud_pixels_hiding(&dq, at, 4096, 3.0, None, mask(&[6, 255]));
+    assert_eq!(
+        absent, all,
+        "hiding a class that is not there changes nothing"
+    );
+}
+
 /// A solid in front hides points behind it, and points in front of it stay.
 #[test]
 fn points_and_solids_share_the_depth_buffer() {
@@ -799,6 +843,7 @@ fn points_and_solids_share_the_depth_buffer() {
         count: 4096,
         point_size: 3.0,
         offset: [0.0; 3],
+        hidden_classes: [0; 8],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (open, _) = shoot(&dq, &r, &cam);
@@ -832,6 +877,7 @@ fn cloud_chunks_replace_and_go() {
         count: 4096,
         point_size: 3.0,
         offset: [0.0; 3],
+        hidden_classes: [0; 8],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (few, calls) = shoot(&dq, &r, &cam);
@@ -860,6 +906,7 @@ fn each_chunk_draws_at_its_own_size() {
             count: 4096,
             point_size: size,
             offset: [0.0; 3],
+            hidden_classes: [0; 8],
         }];
         r.prepare_clouds(&dq.1, &cam, &draws, [W, H], scale, None);
         red(&shoot(&dq, r, &cam).0)
@@ -887,6 +934,7 @@ fn an_offset_is_the_same_as_being_there() {
         count: 4096,
         point_size: 2.0,
         offset: far,
+        hidden_classes: [0; 8],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (moved, _) = shoot(&dq, &r, &cam);
