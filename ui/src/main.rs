@@ -962,8 +962,13 @@ impl App {
             return;
         };
         let mut skipped = 0;
-        let written = if format == "cityjson" {
-            wangungis_io::export_cityjson_report(self.scene.project(), None).map(|(bytes, r)| {
+        let written = if format == "cityjson" || format == "gml" {
+            let report = if format == "gml" {
+                wangungis_io::export_citygml_report(self.scene.project(), None)
+            } else {
+                wangungis_io::export_cityjson_report(self.scene.project(), None)
+            };
+            report.map(|(bytes, r)| {
                 skipped = r.skipped;
                 bytes
             })
@@ -2236,6 +2241,7 @@ impl Dialog {
                 .add_filter("STL (.stl)", &["stl"])
                 .add_filter("3MF (.3mf)", &["3mf"])
                 .add_filter("CityJSON (.city.json)", &["json"])
+                .add_filter("CityGML 2.0 (.gml)", &["gml"])
                 .save_file(),
             Dialog::ImportCloud => window
                 .set_title(t("dialog.import_title"))
@@ -2264,13 +2270,14 @@ impl Dialog {
                 .set_file_name(format!("{stem}.obj"))
                 .add_filter("Wavefront OBJ (.obj)", &["obj"])
                 .add_filter("CityJSON (.city.json)", &["json"])
+                .add_filter("CityGML 2.0 (.gml)", &["gml"])
                 .save_file(),
         }
     }
 }
 
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 10] = [
+const FILE_FORMATS: [(&str, &str, &str); 11] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
@@ -2278,6 +2285,7 @@ const FILE_FORMATS: [(&str, &str, &str); 10] = [
     ("format.action_export", ".stl", "format.stl"),
     ("format.action_export", ".3mf", "format.3mf"),
     ("format.action_export", ".city.json", "format.cityjson"),
+    ("format.action_export", ".gml", "format.gml"),
     ("format.action_import", ".las", "format.las"),
     (
         "format.action_import",

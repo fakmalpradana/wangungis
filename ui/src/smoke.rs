@@ -1301,6 +1301,10 @@ fn export_by_the_name_chosen() {
     assert!(dir.join("g.stl.origin.json").exists() && dir.join("g.obj.origin.json").exists());
     d.app.export_to(&dir.join("g.city.json"));
     assert!(!dir.join("g.city.prj").exists());
+    d.app.export_to(&dir.join("g.gml"));
+    assert!(d.app.error.is_none(), "{:?}", d.app.error);
+    let gml = std::fs::read_to_string(dir.join("g.gml")).unwrap();
+    assert!(gml.contains("<core:CityModel") && !dir.join("g.gml.origin.json").exists());
     // A sidecar that cannot be written is reported, the mesh stays.
     std::fs::create_dir(dir.join("h.prj")).unwrap();
     d.app.export_to(&dir.join("h.obj"));

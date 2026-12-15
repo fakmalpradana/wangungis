@@ -21,3 +21,4 @@ serde_json.workspace = true
 [dev-dependencies]
 wangungis-tools.workspace = true
 proptest.workspace = true
+quick-xml.workspace = true

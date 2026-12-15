@@ -4,11 +4,13 @@
 //! that crosses tiles without merging. Everything is in project-local meters: the project's
 //! origin is not added, so that f32 consumers keep their precision.
 
+pub mod citygml;
 pub mod cityjson;
 pub mod dem;
 pub mod footprint;
 pub mod val3d;
 
+pub use citygml::{export_citygml, export_citygml_report};
 pub use cityjson::{
     CityJsonReport, SolidCheck, Validation, Warning, export_cityjson, export_cityjson_report,
     solid_count, validate_project,
@@ -39,11 +41,11 @@ pub enum ExportError {
     /// The file name's extension is none of [`FORMATS`].
     UnknownFormat,
     NothingToExport,
-    /// CityJSON: every solid was open, had several shells, or collapsed on the 1 mm grid.
+    /// CityJSON, CityGML: every solid was open, had several shells, or collapsed on the 1 mm grid.
     Degenerate,
-    /// CityJSON with a target CRS, but the project has no origin (no CRS).
+    /// CityJSON, CityGML with a target CRS, but the project has no origin (no CRS).
     NoProjectCrs,
-    /// CityJSON: a coordinate is not finite or beyond 1e9 m.
+    /// CityJSON, CityGML: a coordinate is not finite or beyond 1e9 m.
     BadCoordinate,
     /// CRS handling failed, or the target is not a projected metric EPSG CRS.
     Crs(String),
@@ -54,8 +56,8 @@ pub enum ExportError {
 }
 
 /// Extensions [`export`] takes.
-/// `cityjson` is written to `.city.json`.
-pub const FORMATS: [&str; 5] = ["obj", "stl", "glb", "3mf", "cityjson"];
+/// `cityjson` is written to `.city.json`, `gml` (CityGML 2.0) to `.gml`.
+pub const FORMATS: [&str; 6] = ["obj", "stl", "glb", "3mf", "cityjson", "gml"];
 
 /// `project` as `format`, one of [`FORMATS`] (any case).
 pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
@@ -63,6 +65,7 @@ pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
     match format.as_str() {
         "obj" => obj(project),
         "cityjson" => export_cityjson(project, None),
+        "gml" => export_citygml(project, None),
         "stl" | "glb" | "3mf" => {
             if project
                 .tiles
@@ -113,7 +116,7 @@ fn merge_tiles(project: &Project) -> Result<Document, ExportError> {
 /// Files written next to an export, as `(suffix, bytes)`, so a GIS tool can place the
 /// local-meter mesh: `.prj` (the project CRS as WKT; named after the stem, it does not depend
 /// on the format) and `.origin.json` (origin and axes; appended to the full file name, since
-/// axes and units differ per format). Empty without a finite project origin, for `cityjson` (it carries its own CRS) and unknown formats.
+/// axes and units differ per format). Empty without a finite project origin, for `cityjson` and `gml` (they carry their own CRS) and unknown formats.
 pub fn sidecars(project: &Project, format: &str) -> Vec<(&'static str, Vec<u8>)> {
     let format = format.to_ascii_lowercase();
     let Some(o) = project

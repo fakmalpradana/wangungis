@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Impor footprint bangunan",
   "format.footprint": "Footprint bangunan: GeoJSON (.geojson, .json), DXF (.dxf) atau Shapefile (.shp dengan .dbf dan .prj di sebelahnya). Menjadi balok LOD1 dari z = 0, beserta atributnya.",
   "format.cityjson": "Model kota untuk alat GIS: bangunan beserta atributnya, dalam koordinat dunia (CRS proyek). Boleh banyak tile. Hanya solid, tanpa sketsa.",
+  "format.gml": "CityGML 2.0 untuk alat GIS: isinya sama dengan CityJSON (bangunan LOD 1 atau 2, atribut, CRS proyek), berbentuk XML. Hanya solid, tanpa sketsa.",
   "footprint.read_unreadable": "Footprint {0} tidak terbaca: {1}",
   "footprint.read_parse": "{0} bukan GeoJSON, DXF atau Shapefile yang sah: {1}",
   "footprint.counts": "{0} poligon bisa diimpor, {1} dilewati saat dibaca.",

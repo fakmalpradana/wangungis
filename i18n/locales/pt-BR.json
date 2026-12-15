@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Importar pegadas de edifícios",
   "format.footprint": "Pegadas de edifícios: GeoJSON (.geojson, .json), DXF (.dxf) ou Shapefile (.shp com .dbf e .prj ao lado). Viram blocos LOD1 a partir de z = 0, com seus atributos.",
   "format.cityjson": "Modelo de cidade para ferramentas SIG: edifícios com seus atributos, em coordenadas reais (o CRS do projeto). Vários blocos são aceitos. Apenas sólidos, sem esboços.",
+  "format.gml": "CityGML 2.0 para ferramentas SIG: o mesmo conteúdo do CityJSON (edifícios em LOD 1 ou 2, atributos, CRS do projeto), em XML. Apenas sólidos, sem esboços.",
   "footprint.read_unreadable": "Não foi possível ler as pegadas de {0}: {1}",
   "footprint.read_parse": "{0} não é um GeoJSON, DXF nem um Shapefile válido: {1}",
   "footprint.counts": "{0} polígonos podem ser importados; {1} foram ignorados na leitura.",

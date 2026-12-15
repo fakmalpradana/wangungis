@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Gebäudegrundrisse importieren",
   "format.footprint": "Gebäudegrundrisse: GeoJSON (.geojson, .json), DXF (.dxf) oder Shapefile (.shp mit .dbf und .prj daneben). Werden LOD1-Blöcke ab z = 0, samt Attributen.",
   "format.cityjson": "Stadtmodell für GIS-Werkzeuge: Gebäude mit Attributen in realen Koordinaten (KBS des Projekts). Mehrere Kacheln sind möglich. Nur Volumenkörper, keine Skizzen.",
+  "format.gml": "CityGML 2.0 für GIS-Werkzeuge: derselbe Inhalt wie CityJSON (Gebäude in LOD 1 oder 2, Attribute, KBS des Projekts) als XML. Nur Volumenkörper, keine Skizzen.",
   "footprint.read_unreadable": "Die Grundrisse in {0} sind nicht lesbar: {1}",
   "footprint.read_parse": "{0} ist kein gültiges GeoJSON, DXF oder Shapefile: {1}",
   "footprint.counts": "{0} Polygone importierbar, {1} beim Lesen übersprungen.",

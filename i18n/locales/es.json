@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Importar huellas de edificios",
   "format.footprint": "Huellas de edificios: GeoJSON (.geojson, .json), DXF (.dxf) o Shapefile (.shp con su .dbf y .prj al lado). Se convierten en bloques LOD1 desde z = 0, con sus atributos.",
   "format.cityjson": "Modelo de ciudad para herramientas GIS: edificios con sus atributos, en coordenadas reales (el CRS del proyecto). Admite varias teselas. Solo sólidos, sin bocetos.",
+  "format.gml": "CityGML 2.0 para herramientas GIS: el mismo contenido que CityJSON (edificios en LOD 1 o 2, atributos, CRS del proyecto), en XML. Solo sólidos, sin bocetos.",
   "footprint.read_unreadable": "No se pueden leer las huellas de {0}: {1}",
   "footprint.read_parse": "{0} no es un GeoJSON, DXF ni un Shapefile válido: {1}",
   "footprint.counts": "Se pueden importar {0} polígonos; {1} se omitieron al leer.",

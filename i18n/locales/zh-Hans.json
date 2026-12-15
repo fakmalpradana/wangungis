@@ -337,6 +337,7 @@
   "dialog.footprint_title": "导入建筑轮廓",
   "format.footprint": "建筑轮廓：GeoJSON（.geojson、.json）, DXF (.dxf)或 Shapefile（.shp，旁边需有 .dbf 和 .prj）。生成从 z = 0 起的 LOD1 体块，并保留属性。",
   "format.cityjson": "面向 GIS 工具的城市模型：建筑及其属性，使用真实坐标（项目 CRS）。可含多个瓦片。仅含实体，不含草图。",
+  "format.gml": "面向 GIS 工具的 CityGML 2.0：内容与 CityJSON 相同（LOD 1 或 2 的建筑、属性、项目 CRS），以 XML 保存。仅含实体，不含草图。",
   "footprint.read_unreadable": "无法读取 {0} 中的建筑轮廓：{1}",
   "footprint.read_parse": "{0} 不是有效的 GeoJSON, DXF 或 Shapefile：{1}",
   "footprint.counts": "可导入 {0} 个多边形，读取时跳过 {1} 个。",
