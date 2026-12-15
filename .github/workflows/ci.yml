@@ -77,9 +77,9 @@ jobs:
         shell: bash
         run: |
           gh release download "$VAL3DITY_VERSION" -R tudelft3d/val3dity -p val3dity-win64.zip -D "$RUNNER_TEMP"
-          # The release asset is a zip wrapping a second zip.
-          unzip -q "$RUNNER_TEMP/val3dity-win64.zip" -d "$RUNNER_TEMP/outer"
-          unzip -q "$RUNNER_TEMP/outer/val3dity-win64.zip" -d "$RUNNER_TEMP/val3dity"
+          # The release asset is a zip wrapping a second zip. 7z, not unzip: windows-2025 images dropped unzip from Git Bash.
+          7z x -bd -y "$RUNNER_TEMP/val3dity-win64.zip" -o"$RUNNER_TEMP/outer" > /dev/null
+          7z x -bd -y "$RUNNER_TEMP/outer/val3dity-win64.zip" -o"$RUNNER_TEMP/val3dity" > /dev/null
           echo "$RUNNER_TEMP/val3dity" >> "$GITHUB_PATH"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,6 +93,71 @@ jobs:
 
       - name: Validate LOD fixtures
         run: python scripts/validate_lod.py
+
+      # The app's own exports, not only hand-made fixtures. rust-toolchain.toml
+      # pins the compiler; rustup installs it on first use.
+      - uses: Swatinem/rust-cache@v2
+      - name: Write sample CityJSON exports
+        run: cargo test -p wangungis-io --locked --test cityjson
+        env:
+          WANGUNGIS_LOD_OUT: ${{ runner.temp }}/lod
+
+      - name: Validate CityJSON exports
+        run: python scripts/validate_lod.py --generated "${{ runner.temp }}/lod"
+
+      # The same samples as CityGML (written beside the .city.json). Linux only: the
+      # schemas are downloaded from the OGC once per run.
+      - name: Validate CityGML exports (schema)
+        if: runner.os == 'Linux'
+        run: |
+          pip install xmlschema==3.4.5
+          python scripts/validate_citygml.py "${{ runner.temp }}/lod"
+
+      # 3D Tiles 1.1: the app's own tileset, checked by the Cesium validator. Linux only.
+      # The validator is unpinned for now: see scripts/TILES3D-VALIDATION.md.
+      - name: Write sample 3D Tiles export
+        if: runner.os == 'Linux'
+        run: cargo test -p wangungis-io --locked --test tiles3d writes_samples
+        env:
+          WANGUNGIS_LOD_OUT: ${{ runner.temp }}/lod
+
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 20
+
+      - name: Validate 3D Tiles export
+        if: runner.os == 'Linux'
+        run: |
+          npm install -g 3d-tiles-validator@0.6.1
+          npm ls -g --depth 0
+          rc=0
+          3d-tiles-validator --tilesetFile "${{ runner.temp }}/lod/tiles3d-sample/tileset.json" --reportFile "${{ runner.temp }}/lod/tiles3d-report.json" || rc=$?
+          # Do not trust the exit code alone: read the report.
+          python3 - "${{ runner.temp }}/lod/tiles3d-report.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          print(json.dumps(r.get("summary", r), indent=1)[:2000])
+          n = r.get("numErrors", r.get("summary", {}).get("numErrors"))
+          sys.exit("3D Tiles validator: no numErrors in the report" if n is None else (f"{n} errors" if n else 0))
+          PY
+          test "$rc" -eq 0 || { echo "3d-tiles-validator exited with $rc"; exit 1; }
+
+  secrets:
+    # No credentials in the client repository: the account server's keys live only on the server (ADR-015).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan history for secrets (gitleaks)
+        run: |
+          curl -sSfL -o gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "$GL_SHA256  gl.tgz" | sha256sum -c -
+          tar xzf gl.tgz gitleaks
+          ./gitleaks git . --no-banner --redact
+        env:
+          GL_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
 
   rust:
     name: rust (${{ matrix.os }})

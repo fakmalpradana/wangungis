@@ -10,16 +10,20 @@
 pub mod tool;
 pub mod vcb;
 
+pub use kernel::BooleanOp;
+pub use wangungis_lod::RoofKind;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU32;
 
 use inference::{
-    InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock, SnapQuery, SnapSource,
-    rank_distance_bucket,
+    Axis, InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock, SnapQuery,
+    SnapSource, rank_distance_bucket,
 };
 use kernel::{
-    Document, KernelOp, Material, NodeId, ObjectId, Plane, Point3, Rgba8, SketchId, SketchIslandId,
+    AttrValue, Document, ImportAttrTarget, ImportNode, ImportScene, KernelOp, Material, MeshExtra,
+    MeshRecipe, NO_MATERIAL, NodeId, ObjectId, Plane, Point3, Rgba8, SketchId, SketchIslandId,
     SketchRegionId, Transform, Vec3,
 };
 use wangungis_i18n::{t, tf};
@@ -85,6 +89,52 @@ fn kernel_err<E: fmt::Debug>(e: E) -> EditError {
         return EditError::OutOfScope;
     }
     EditError::Kernel(text)
+}
+
+/// A visible top-level solid of the tile (no group member, no definition member,
+/// not hidden by a user or a tag, not an operand an earlier boolean consumed).
+fn combinable(doc: &Document, object: ObjectId) -> bool {
+    let node = NodeId::Object(object);
+    doc.is_world_object(object) && doc.node_parent(node).is_none() && node_visible(doc, node)
+}
+
+/// `Ok(z-span)` when `obj` is exactly one closed manifold solid. A result that
+/// is not a sound solid is `error.boolean_failed`; one solid with a cavity, or
+/// several solids or shells (a pinch included), is `error.boolean_pieces`.
+fn single_solid(obj: &kernel::Object) -> Result<f64, EditError> {
+    use kernel::health::{Verdict, diagnose};
+    use kernel::topo::WatertightState;
+    if obj.watertight() != WatertightState::Watertight
+        || obj.validate().is_err()
+        || diagnose(obj).verdict != Verdict::Solid
+    {
+        return Err(EditError::Unsupported("error.boolean_failed"));
+    }
+    // `split_solids` keeps a cavity with its host, so the shells are counted too.
+    if obj.split_solids().len() != 1 || obj.split_connected_components().len() != 1 {
+        return Err(EditError::Unsupported("error.boolean_pieces"));
+    }
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for face in obj.faces().values() {
+        for p in obj.loop_positions(face.outer_loop) {
+            lo = lo.min(p.z);
+            hi = hi.max(p.z);
+        }
+    }
+    Ok(hi - lo)
+}
+
+/// The kernel's refusal of a boolean, as the catalog key that says why.
+fn boolean_err(e: kernel::DocumentError) -> EditError {
+    use kernel::{BooleanError as B, DocumentError as D, Operand};
+    EditError::Unsupported(match e {
+        D::Boolean(B::OperandNotSolid { which: Operand::A }) => "error.boolean_not_solid_a",
+        D::Boolean(B::OperandNotSolid { which: Operand::B }) => "error.boolean_not_solid_b",
+        D::Boolean(B::EmptyResult) => "error.boolean_empty",
+        D::Boolean(B::DegenerateContact) => "error.boolean_contact",
+        D::GroupedOperand | D::UnknownObject => "error.boolean_operand",
+        _ => "error.boolean_failed",
+    })
 }
 
 fn node_kind(node: NodeId) -> &'static str {
@@ -154,11 +204,381 @@ pub struct Hit {
     pub cloud: Option<u32>,
 }
 
+/// Rings of a footprint, outer first, as `[x, y]` points.
+type Rings = Vec<Vec<[f64; 2]>>;
+
+/// A prism's tile and its rings in that tile's frame, or why it is refused.
+/// Nothing in the document is touched.
+fn prism_local(prism: &Prism) -> Result<(TileKey, Rings), EditError> {
+    let rings = std::iter::once(&prism.outer).chain(&prism.holes);
+    if prism.outer.len() < 3 || prism.holes.iter().any(|h| h.len() < 3) {
+        return Err(EditError::Kernel("a footprint ring needs 3 points".into()));
+    }
+    if !prism.height.is_finite() || prism.height <= 0.0 {
+        return Err(EditError::Kernel("footprint height must be > 0".into()));
+    }
+    if prism.height > PROJECT_BOUND_M {
+        return Err(EditError::OutOfProject);
+    }
+    if prism
+        .attrs
+        .iter()
+        .any(|(k, v)| k.is_empty() || v.validate().is_err())
+    {
+        return Err(EditError::Kernel("bad footprint attribute".into()));
+    }
+    for p in rings.clone().flatten() {
+        check_local([p[0], p[1], 0.0]).map_err(|_| EditError::OutOfProject)?;
+    }
+    let (lo, hi) = prism
+        .outer
+        .iter()
+        .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        });
+    let key = TileKey::of([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]);
+    let c = key.center();
+    let mut local = Vec::with_capacity(1 + prism.holes.len());
+    for ring in rings {
+        let mut out = Vec::with_capacity(ring.len());
+        for p in ring {
+            // The top of the solid counts too: reach in 3D.
+            let reach_m = (p[0] - c[0]).hypot(p[1] - c[1]).hypot(prism.height);
+            if reach_m > KERNEL_FRAME_BOUND_M {
+                return Err(EditError::OutOfTile { tile: key, reach_m });
+            }
+            out.push([p[0] - c[0], p[1] - c[1]]);
+        }
+        local.push(out);
+    }
+    Ok((key, local))
+}
+
+/// Area of a ring, shifted to its first point so that big coordinates do not
+/// cancel.
+fn ring_area(ring: &[[f64; 2]]) -> f64 {
+    let o = ring[0];
+    let n = ring.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (ring[k], ring[(k + 1) % n]);
+            (a[0] - o[0]) * (b[1] - o[1]) - (b[0] - o[0]) * (a[1] - o[1])
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Builds the prism in a scratch document (so that nothing already drawn in
+/// the tile can join its outline and no outline stays behind), then grafts it
+/// into `doc` as ONE undo step. `rings` are tile-local, outer first. Returns
+/// the Hew steps taken. On any refusal `doc` is as it was.
+fn extrude_prism(
+    doc: &mut Document,
+    rings: &Rings,
+    prism: &Prism,
+    rolled_back: &mut bool,
+) -> Result<u32, EditError> {
+    let mut item = Document::new();
+    let plane =
+        Plane::from_point_normal(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)).map_err(kernel_err)?;
+    let sketch = item.add_sketch(plane);
+    let sk = item.sketch_mut(sketch).ok_or(EditError::OutOfScope)?;
+    for ring in rings {
+        for (k, a) in ring.iter().enumerate() {
+            let b = ring[(k + 1) % ring.len()];
+            sk.add_segment(Point3::new(a[0], a[1], 0.0), Point3::new(b[0], b[1], 0.0))
+                .map_err(kernel_err)?;
+        }
+    }
+    let regions = item.extrudable_regions(sketch).map_err(kernel_err)?;
+    // One face, with exactly the courtyards asked for: anything else is a
+    // ring crossing itself or another.
+    let mut holed = regions.iter().filter(|r| {
+        item.sketch(sketch)
+            .and_then(|sk| sk.regions().get(**r))
+            .is_some_and(|r| r.holes.len() == prism.holes.len())
+    });
+    let region = match (holed.next(), holed.next()) {
+        (Some(r), None) if regions.len() == 1 + prism.holes.len() => *r,
+        _ => return Err(EditError::Kernel("footprint rings cross or touch".into())),
+    };
+    // Ring 0 must be the face's outer loop: a "hole" that encloses the outer
+    // ring would otherwise be extruded the wrong way round.
+    let profile = item
+        .sketch(sketch)
+        .and_then(|sk| sk.profile(region).ok())
+        .ok_or_else(|| EditError::Kernel("footprint region has no profile".into()))?;
+    let flat: Vec<[f64; 2]> = profile.outer().iter().map(|p| [p.x, p.y]).collect();
+    let (want, got) = (ring_area(&rings[0]).abs(), ring_area(&flat).abs());
+    if (want - got).abs() > want * 1e-6 {
+        return Err(EditError::Kernel(
+            "a footprint hole encloses the outer ring".into(),
+        ));
+    }
+    let (object, _) = item
+        .extrude_region(sketch, region, prism.height)
+        .map_err(kernel_err)?;
+    for (key, value) in &prism.attrs {
+        item.attr_set(
+            kernel::AttrTarget::Entity(kernel::EntityRef::Object(object)),
+            wangungis_scene::NS,
+            key,
+            value.clone(),
+        )
+        .map_err(kernel_err)?;
+    }
+    let before = doc.undo_depth();
+    let options = kernel::InsertOptions {
+        pose: Transform::IDENTITY,
+        provenance: None,
+    };
+    if let Err(e) = doc.insert_document(&item, &options) {
+        *rolled_back |= doc.undo_depth() > before;
+        for _ in before..doc.undo_depth() {
+            doc.undo().map_err(kernel_err)?;
+        }
+        return Err(kernel_err(e));
+    }
+    Ok((doc.undo_depth() - before) as u32)
+}
+
+/// Hew's import recipe for one terrain patch, or why it is refused. Nothing in
+/// the document is touched.
+fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
+    if patch.triangles.is_empty() {
+        return Err(EditError::Kernel("terrain patch has no triangle".into()));
+    }
+    let c = patch.tile.center();
+    for p in &patch.positions {
+        if p.iter().any(|v| !v.is_finite()) {
+            return Err(EditError::Kernel("terrain point is not finite".into()));
+        }
+        check_local([p[0] + c[0], p[1] + c[1], p[2]]).map_err(|_| EditError::OutOfProject)?;
+        let reach_m = p[0].hypot(p[1]);
+        if reach_m > KERNEL_FRAME_BOUND_M {
+            return Err(EditError::OutOfTile {
+                tile: patch.tile,
+                reach_m,
+            });
+        }
+    }
+    if patch
+        .triangles
+        .iter()
+        .flatten()
+        .any(|&k| k as usize >= patch.positions.len())
+    {
+        return Err(EditError::Kernel(
+            "terrain triangle index out of range".into(),
+        ));
+    }
+    let faces: Vec<Vec<usize>> = patch
+        .triangles
+        .iter()
+        .map(|t| t.iter().map(|&k| k as usize).collect())
+        .collect();
+    let n = faces.len();
+    let recipe = MeshRecipe {
+        name: "Terrain".into(),
+        positions: patch
+            .positions
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect(),
+        faces,
+        face_materials: vec![NO_MATERIAL; n],
+        face_uv_frames: vec![None; n],
+        face_holes: vec![Vec::new(); n],
+        base_material: NO_MATERIAL,
+        tags: Vec::new(),
+        extra: MeshExtra {
+            key: Some(0),
+            ..MeshExtra::default()
+        },
+    };
+    let mut scene = ImportScene {
+        materials: Vec::new(),
+        defs: Vec::new(),
+        roots: vec![ImportNode::Mesh(recipe)],
+        guides: Vec::new(),
+        tags: Vec::new(),
+        camera: None,
+        scenes: Vec::new(),
+        section: None,
+        view_style: None,
+        extra: Default::default(),
+    };
+    let class = [("class".to_string(), AttrValue::Text("Terrain".into()))];
+    scene.extra.attrs.push((
+        ImportAttrTarget::Node(0),
+        [(wangungis_scene::NS.to_string(), class.into_iter().collect())]
+            .into_iter()
+            .collect(),
+    ));
+    Ok(scene)
+}
+
+/// An upright prism read from `object`: the rings of its top face (the outer
+/// ring first, then the courtyards) as tile-local corners, and the bottom and
+/// top heights. `None` unless the object is one closed shell with exactly one
+/// horizontal bottom face and one horizontal top face, both with the same
+/// outline (outer ring and holes), and all else vertical.
+/// The common height of all `loops`' points: `None` if one is not finite or
+/// they differ by more than `RECT_TOL_M`.
+fn level(loops: &[Vec<kernel::Point3>]) -> Option<f64> {
+    let zs: Vec<f64> = loops.iter().flatten().map(|p| p.z).collect();
+    if zs.is_empty() || zs.iter().any(|z| !z.is_finite()) {
+        return None;
+    }
+    let (lo, hi) = zs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| {
+            (a.min(z), b.max(z))
+        });
+    (hi - lo <= wangungis_lod::RECT_TOL_M).then_some(lo + (hi - lo) / 2.0)
+}
+
+/// Whether `bottom` is `top` seen from below: as many loops, the outer one
+/// (first) with the outer one and the holes one to one, each pair the same
+/// corners in the same cyclic order (either direction), all within
+/// `RECT_TOL_M` in plan.
+fn same_outline(top: &[Vec<kernel::Point3>], bottom: &[Vec<kernel::Point3>]) -> bool {
+    let near = |a: &kernel::Point3, b: &kernel::Point3| {
+        (a.x - b.x).hypot(a.y - b.y) <= wangungis_lod::RECT_TOL_M
+    };
+    let same_loop = |t: &Vec<kernel::Point3>, b: &Vec<kernel::Point3>| {
+        let m = t.len();
+        m == b.len()
+            && [true, false].into_iter().any(|forward| {
+                (0..m).any(|shift| {
+                    (0..m).all(|i| {
+                        let j = if forward { shift + i } else { shift + m - i } % m;
+                        near(&t[i], &b[j])
+                    })
+                })
+            })
+    };
+    if top.len() != bottom.len() || top.is_empty() {
+        return false;
+    }
+    if !same_loop(&top[0], &bottom[0]) {
+        return false;
+    }
+    // Holes in any order, but one to one.
+    let mut free: Vec<&Vec<kernel::Point3>> = bottom[1..].iter().collect();
+    top[1..].iter().all(|t| {
+        free.iter()
+            .position(|b| same_loop(t, b))
+            .map(|at| free.swap_remove(at))
+            .is_some()
+    })
+}
+
+/// Rings (outer first), bottom height, top height of an upright prism.
+type PrismRings = (Vec<Vec<[f64; 2]>>, f64, f64);
+
+fn prism_of(doc: &Document, object: ObjectId) -> Option<PrismRings> {
+    let obj = doc.object(object)?;
+    if obj.watertight() != kernel::WatertightState::Watertight || obj.shells().len() != 1 {
+        return None;
+    }
+    let tol = kernel::tol::NORMAL_DIRECTION;
+    let (mut top, mut bottom) = (None, None);
+    for face in obj.faces().values() {
+        let n = face.plane.normal();
+        // Horizontal by the sideways part of the normal (linear in the tilt),
+        // not by 1 - z (quadratic, lets a visible tilt through).
+        let flat = n.x.hypot(n.y) <= tol;
+        let slot = if flat && n.z > 0.0 {
+            &mut top
+        } else if flat && n.z < 0.0 {
+            &mut bottom
+        } else if n.z.abs() <= tol {
+            continue;
+        } else {
+            return None;
+        };
+        if slot.replace(face).is_some() {
+            return None;
+        }
+    }
+    let (top, bottom) = (top?, bottom?);
+    let loops = |face: &kernel::topo::Face| -> Vec<Vec<kernel::Point3>> {
+        std::iter::once(face.outer_loop)
+            .chain(face.inner_loops.iter().copied())
+            .map(|l| obj.loop_positions(l).collect())
+            .collect()
+    };
+    let (top_loops, bottom_loops) = (loops(top), loops(bottom));
+    let (z_top, z_bottom) = (level(&top_loops)?, level(&bottom_loops)?);
+    (z_top > z_bottom).then_some(())?;
+    same_outline(&top_loops, &bottom_loops).then_some(())?;
+    let rings = top_loops
+        .iter()
+        .map(|l| l.iter().map(|p| [p.x, p.y]).collect())
+        .collect();
+    Some((rings, z_bottom, z_top))
+}
+
+/// Hew's import recipe for one roofed solid: `poly` as one mesh object, with
+/// the old object's attributes (plus `wangungis.roof`), tags and name.
+fn roof_scene(
+    poly: &wangungis_lod::Polyhedron,
+    kind: RoofKind,
+    attrs: kernel::AttrDict,
+    tags: Vec<Vec<String>>,
+) -> ImportScene {
+    let n = poly.faces.len();
+    let recipe = MeshRecipe {
+        name: "Roof".into(),
+        positions: poly
+            .positions
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect(),
+        faces: poly.faces.clone(),
+        face_materials: vec![NO_MATERIAL; n],
+        face_uv_frames: vec![None; n],
+        face_holes: poly.face_holes.clone(),
+        base_material: NO_MATERIAL,
+        tags,
+        extra: MeshExtra {
+            key: Some(0),
+            ..MeshExtra::default()
+        },
+    };
+    let mut attrs = attrs;
+    let ns = attrs.entry(wangungis_scene::NS.to_string()).or_default();
+    ns.insert("roof".into(), AttrValue::Text(kind.as_str().into()));
+    ns.insert("lod".into(), AttrValue::Int(2));
+    let mut scene = ImportScene {
+        materials: Vec::new(),
+        defs: Vec::new(),
+        roots: vec![ImportNode::Mesh(recipe)],
+        guides: Vec::new(),
+        tags: Vec::new(),
+        camera: None,
+        scenes: Vec::new(),
+        section: None,
+        view_style: None,
+        extra: Default::default(),
+    };
+    scene.extra.attrs.push((ImportAttrTarget::Node(0), attrs));
+    scene
+}
+
 /// One entry of the project's undo history.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Step {
     /// An edit: its tile, and how many Hew steps it took.
     Edit(TileKey, u32),
+    /// One edit that reached several tiles ([`Scene::add_footprints`],
+    /// [`Scene::add_terrain`]): each
+    /// tile with the Hew steps it took, in the order they were made.
+    Batch(Vec<(TileKey, u32)>),
     /// A point cloud moved. It lives outside every document.
     Cloud {
         id: u32,
@@ -197,6 +617,47 @@ pub struct FaceHit {
     pub tile: TileKey,
     pub source: SnapSource,
     pub depth: f64,
+}
+
+/// One building footprint to extrude: a base polygon on z = 0 with `holes`
+/// (courtyards, through the whole height) and a `height` up. Project-local
+/// meters. Winding does not matter; it is normalized.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prism {
+    pub outer: Vec<[f64; 2]>,
+    pub holes: Vec<Vec<[f64; 2]>>,
+    pub height: f64,
+    /// Written on the new object under namespace `wangungis`. Keys are the
+    /// caller's choice.
+    pub attrs: Vec<(String, kernel::AttrValue)>,
+}
+
+/// What [`Scene::add_footprints`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FootprintReport {
+    pub added: usize,
+    /// Index into the input and why that prism was refused.
+    pub failed: Vec<(usize, EditError)>,
+}
+
+/// One tile's share of a terrain surface: what `wangungis_io::terrain` gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainPatch {
+    pub tile: TileKey,
+    /// Relative to `tile.center()`, z relative to the project origin's z.
+    pub positions: Vec<[f64; 3]>,
+    /// Indices into `positions`, counter-clockwise seen from +Z.
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// What [`Scene::add_terrain`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainReport {
+    /// Triangles that are now in the project.
+    pub triangles: usize,
+    /// Index into the input and why that patch was refused. Its triangles are
+    /// not in `triangles`.
+    pub failed: Vec<(usize, EditError)>,
 }
 
 /// What [`Scene::draw`] did.
@@ -387,6 +848,19 @@ fn dividing_plane(object: &kernel::Object, edge: kernel::EdgeId) -> Option<Plane
         && p.normal().dot(q.normal()) > 1.0 - IN_PLANE
         && p.signed_distance(q.point()).abs() <= IN_PLANE;
     same.then_some(p)
+}
+
+/// The reflection about the plane through `center` perpendicular to `axis`.
+pub(crate) fn mirroring_about(center: Point3, axis: Axis) -> Transform {
+    let to = center - Point3::ORIGIN;
+    let factors = match axis {
+        Axis::X => Vec3::new(-1.0, 1.0, 1.0),
+        Axis::Y => Vec3::new(1.0, -1.0, 1.0),
+        Axis::Z => Vec3::new(1.0, 1.0, -1.0),
+    };
+    Transform::translation(-to)
+        .then(&Transform::scale(factors))
+        .then(&Transform::translation(to))
 }
 
 /// `t`, given in project-local coordinates, as seen from a tile centered at `c`.
@@ -1304,6 +1778,14 @@ impl Scene {
 
     /// Records `steps` Hew steps on `key` as one project undo step.
     fn record_steps(&mut self, key: TileKey, steps: u32) {
+        self.sync_hidden_tags(key);
+        self.undo.push(Step::Edit(key, steps));
+        self.redo.clear();
+        self.touch(key);
+    }
+
+    /// New geometry in `key` follows the tags hidden elsewhere.
+    fn sync_hidden_tags(&mut self, key: TileKey) {
         let hidden: Vec<Vec<String>> = self
             .project
             .tiles
@@ -1324,9 +1806,6 @@ impl Scene {
                 }
             }
         }
-        self.undo.push(Step::Edit(key, steps));
-        self.redo.clear();
-        self.touch(key);
     }
 
     fn touch(&mut self, key: TileKey) {
@@ -1773,6 +2252,23 @@ impl Scene {
         Ok(())
     }
 
+    /// Reflects a component instance across the plane through its center,
+    /// perpendicular to `axis`. One undo step. Objects, groups and sketches are
+    /// refused for now: Hew cannot undo a reflection baked into them.
+    pub fn mirror(&mut self, m: &Movable, axis: Axis) -> Result<(), EditError> {
+        let Movable::Node {
+            node: NodeId::Instance(_),
+            ..
+        } = m
+        else {
+            return Err(EditError::Unsupported("error.mirror_instances_only"));
+        };
+        let center = self
+            .movable_center(m)
+            .ok_or(EditError::Unsupported("error.mirror_instances_only"))?;
+        self.transform(m, &mirroring_about(center, axis))
+    }
+
     /// Makes `count` copies of `m`, each `step` (project-local) past the last.
     /// One undo step.
     pub fn copy(
@@ -2131,6 +2627,397 @@ impl Scene {
         Ok(object)
     }
 
+    /// Extrudes every prism from z = 0 up to its height as its own top-level
+    /// solid, in the tile that holds its bounding-box center, and writes its
+    /// `attrs` under namespace `wangungis`. The whole call is ONE undo step,
+    /// across any number of tiles. A prism that is refused is rolled back
+    /// completely and listed in `failed`; the others go on. Nothing added
+    /// means no undo step. Refused whole while a group or component is open.
+    pub fn add_footprints(&mut self, prisms: &[Prism]) -> Result<FootprintReport, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        let mut report = FootprintReport {
+            added: 0,
+            failed: Vec::new(),
+        };
+        let mut steps: BTreeMap<TileKey, u32> = BTreeMap::new();
+        let mut created: BTreeSet<TileKey> = BTreeSet::new();
+        let mut rolled_back = false;
+        for (index, prism) in prisms.iter().enumerate() {
+            let (key, local) = match prism_local(prism) {
+                Ok(p) => p,
+                Err(e) => {
+                    report.failed.push((index, e));
+                    continue;
+                }
+            };
+            let existed = self.project.tiles.contains_key(&key);
+            // No `?`: an early return would strand earlier prisms without an undo step.
+            let doc = match self.project.tile_mut(key) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    report.failed.push((index, e.into()));
+                    continue;
+                }
+            };
+            if !existed {
+                created.insert(key);
+            }
+            match extrude_prism(doc, &local, prism, &mut rolled_back) {
+                Ok(n) => {
+                    *steps.entry(key).or_default() += n;
+                    report.added += 1;
+                }
+                Err(e) => report.failed.push((index, e)),
+            }
+        }
+        // A tile made for a prism that then failed stays out of the project.
+        for key in created {
+            if !steps.contains_key(&key) {
+                self.project.tiles.remove(&key);
+            }
+        }
+        if rolled_back {
+            // A rollback leaves its undone entries on the tile document's redo
+            // stack, above any entry the user undid before. Keep the project's
+            // redo in step with it: gone.
+            self.redo.clear();
+        }
+        if steps.is_empty() {
+            return Ok(report);
+        }
+        for &key in steps.keys() {
+            self.sync_hidden_tags(key);
+            self.touch(key);
+        }
+        self.undo.push(Step::Batch(steps.into_iter().collect()));
+        self.redo.clear();
+        Ok(report)
+    }
+
+    /// Adds each patch as ONE open surface object (class `Terrain`, namespace
+    /// `wangungis`) in its tile, through Hew's importer. The whole call is ONE
+    /// undo step across tiles. A patch that is refused (no triangle, an index
+    /// out of range, a value that is not finite, a point past
+    /// `PROJECT_BOUND_M` or more than `KERNEL_FRAME_BOUND_M` from the tile
+    /// center, or a mesh Hew refuses) is rolled back completely and listed in
+    /// `failed`; the others go on. Nothing added means no undo step. Refused
+    /// whole while a group or component is open.
+    pub fn add_terrain(&mut self, patches: &[TerrainPatch]) -> Result<TerrainReport, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        let mut report = TerrainReport {
+            triangles: 0,
+            failed: Vec::new(),
+        };
+        let mut steps: Vec<(TileKey, u32)> = Vec::new();
+        let mut created: BTreeSet<TileKey> = BTreeSet::new();
+        let mut rolled_back = false;
+        for (index, patch) in patches.iter().enumerate() {
+            let scene = match terrain_scene(patch) {
+                Ok(scene) => scene,
+                Err(e) => {
+                    report.failed.push((index, e));
+                    continue;
+                }
+            };
+            let existed = self.project.tiles.contains_key(&patch.tile);
+            let doc = match self.project.tile_mut(patch.tile) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    report.failed.push((index, e.into()));
+                    continue;
+                }
+            };
+            if !existed {
+                created.insert(patch.tile);
+            }
+            let before = doc.undo_depth();
+            let made = match doc.ingest(scene, Vec::new()) {
+                Ok((r, _)) if r.objects_created == 1 => Ok(()),
+                Ok((r, _)) => Err(EditError::Kernel(
+                    r.skipped
+                        .first()
+                        .map_or("terrain was not built".into(), |s| s.reason.clone()),
+                )),
+                Err(e) => Err(kernel_err(e)),
+            };
+            let n = doc.undo_depth() - before;
+            match made {
+                Ok(()) => {
+                    steps.push((patch.tile, n as u32));
+                    report.triangles += patch.triangles.len();
+                }
+                Err(e) => {
+                    rolled_back |= n > 0;
+                    for _ in 0..n {
+                        doc.undo().map_err(kernel_err)?;
+                    }
+                    report.failed.push((index, e));
+                }
+            }
+        }
+        for key in created {
+            if !steps.iter().any(|(k, _)| *k == key) {
+                self.project.tiles.remove(&key);
+            }
+        }
+        if rolled_back {
+            // See `add_footprints`: the rollback leaves entries on the tile's redo stack.
+            self.redo.clear();
+        }
+        if steps.is_empty() {
+            return Ok(report);
+        }
+        for &(key, _) in &steps {
+            self.sync_hidden_tags(key);
+            self.touch(key);
+        }
+        self.undo.push(Step::Batch(steps));
+        self.redo.clear();
+        Ok(report)
+    }
+
+    /// Replaces the upright prism `object` (a top-level solid of `key`: one
+    /// horizontal top face and one horizontal bottom face with the same outline,
+    /// courtyards included, all else vertical) by a solid with the same walls up
+    /// to the top face and a roof of `kind` on it. Any simple outline works
+    /// (L, T, U, courtyards): see `wangungis_lod::roof_solid_polygon`. `ridge_h` is the height of the highest point over
+    /// the old top (ignored for a flat roof). The new solid keeps the old
+    /// object's `wangungis` attributes, tags and name, and gets `wangungis.roof`
+    /// = the kind; face paint is not kept. ONE undo step; a refusal changes
+    /// nothing and records nothing. Refused while a group or component is open.
+    pub fn apply_roof(
+        &mut self,
+        key: TileKey,
+        object: ObjectId,
+        kind: RoofKind,
+        ridge_h: f64,
+    ) -> Result<ObjectId, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        if kind != RoofKind::Flat && !(ridge_h.is_finite() && ridge_h > 0.0) {
+            return Err(EditError::Unsupported("error.roof_height"));
+        }
+        let node = NodeId::Object(object);
+        self.check_nodes(key, &[node])?;
+        let doc = self.project.tiles.get(&key).ok_or(EditError::OutOfScope)?;
+        if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
+            return Err(EditError::OutOfScope);
+        }
+        let (rings, z_bottom, z_top) =
+            prism_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
+        let poly = wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h)
+            .map_err(|e| {
+                EditError::Unsupported(match e {
+                    wangungis_lod::RoofError::BadHeight => "error.roof_height",
+                    wangungis_lod::RoofError::TooSteep => "error.roof_steep",
+                    wangungis_lod::RoofError::RectangleOnly => "error.roof_rect_only",
+                    _ => "error.roof_footprint",
+                })
+            })?;
+        let c = key.center();
+        for p in &poly.positions {
+            check_local([p[0] + c[0], p[1] + c[1], p[2] + c[2]])
+                .map_err(|_| EditError::OutOfProject)?;
+            // Reach in 3D, as for a footprint prism.
+            let reach_m = p[0].hypot(p[1]).hypot(p[2]);
+            if reach_m > KERNEL_FRAME_BOUND_M {
+                return Err(EditError::OutOfTile { tile: key, reach_m });
+            }
+        }
+        let attrs = doc
+            .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(
+                object,
+            )))
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
+        let name = doc.object_name(object).map(str::to_owned);
+        let scene = roof_scene(&poly, kind, attrs, doc.node_tags(node).to_vec());
+
+        let doc = self.project.tile_mut(key)?;
+        let before = doc.undo_depth();
+        let built = (|| -> Result<ObjectId, EditError> {
+            let (report, _) = doc.ingest(scene, Vec::new()).map_err(kernel_err)?;
+            let made = match report.keys.get(&0).map(Vec::as_slice) {
+                Some([NodeId::Object(id)])
+                    if report.objects_created == 1 && report.watertight == 1 =>
+                {
+                    *id
+                }
+                _ => {
+                    return Err(EditError::Kernel(
+                        report
+                            .skipped
+                            .first()
+                            .map_or("roof was not built as one closed solid".into(), |s| {
+                                s.reason.clone()
+                            }),
+                    ));
+                }
+            };
+            // Hew names an imported object after its recipe; put the old name
+            // (or none) back.
+            if doc.object_name(made) != name.as_deref() {
+                doc.set_node_name(NodeId::Object(made), name)
+                    .map_err(kernel_err)?;
+            }
+            doc.delete_selection(&[node]).map_err(kernel_err)?;
+            Ok(made)
+        })();
+        match built {
+            Ok(made) => {
+                let steps = (doc.undo_depth() - before) as u32;
+                self.record_steps(key, steps);
+                Ok(made)
+            }
+            Err(e) => {
+                let n = doc.undo_depth() - before;
+                if n > 0 {
+                    // The rollback leaves entries on the tile's redo stack;
+                    // cleared first so a failing undo cannot skip it.
+                    self.redo.clear();
+                }
+                for _ in 0..n {
+                    doc.undo().map_err(kernel_err)?;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether `object` may be an operand of [`Scene::boolean`] now: a visible
+    /// top-level solid of `tile`, with no group or component open.
+    pub fn can_combine(&self, tile: TileKey, object: ObjectId) -> bool {
+        self.session().is_none()
+            && self
+                .project
+                .tiles
+                .get(&tile)
+                .is_some_and(|doc| combinable(doc, object))
+    }
+
+    /// Combines two top-level solids of one tile into ONE new solid
+    /// (`Union`, `Subtract` = `a` minus `b`, `Intersect`) and hides the
+    /// operands. The result must be a single closed solid: an empty result,
+    /// separate pieces or an inner cavity are refused. It takes `a`'s
+    /// attributes, tags and name, except `wangungis.roof` (the shape changed);
+    /// `wangungis.height_m`, when `a` has it, becomes the result's z-span.
+    /// ONE undo step; a refusal changes nothing and records nothing. The
+    /// result is first built and checked on copies of the operands, so a
+    /// refusal for the shape of the result never touches the document, the
+    /// redo stack included. Refused while a group or component is open.
+    pub fn boolean(
+        &mut self,
+        a: (TileKey, ObjectId),
+        b: (TileKey, ObjectId),
+        op: BooleanOp,
+    ) -> Result<ObjectId, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        if a.0 != b.0 {
+            return Err(EditError::Unsupported("error.boolean_tiles"));
+        }
+        if a.1 == b.1 {
+            return Err(EditError::Unsupported("error.boolean_same"));
+        }
+        let key = a.0;
+        let doc = self
+            .project
+            .tiles
+            .get(&key)
+            .ok_or(EditError::Unsupported("error.boolean_operand"))?;
+        if !combinable(doc, a.1) || !combinable(doc, b.1) {
+            return Err(EditError::Unsupported("error.boolean_operand"));
+        }
+        let first = NodeId::Object(a.1);
+        let (Some(oa), Some(ob)) = (doc.object(a.1), doc.object(b.1)) else {
+            return Err(EditError::Unsupported("error.boolean_operand"));
+        };
+        // The same steps as `Document::boolean`, on the operands as they are.
+        let mut preview = kernel::Object::boolean(op, oa, ob, &Transform::IDENTITY)
+            .map_err(|e| boolean_err(kernel::DocumentError::Boolean(e)))?;
+        let keep: Vec<_> = oa
+            .coplanar_edge_segments()
+            .into_iter()
+            .chain(ob.coplanar_edge_segments())
+            .collect();
+        preview.merge_coplanar_faces(&keep);
+        single_solid(&preview)?;
+        let attrs = doc
+            .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(a.1)))
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
+        let name = doc.object_name(a.1).map(str::to_owned);
+        let tags = doc.node_tags(first).to_vec();
+
+        // The tile exists (read above), so this changes nothing by itself.
+        let doc = self.project.tile_mut(key)?;
+        let before = doc.undo_depth();
+        let built = (|| -> Result<ObjectId, EditError> {
+            let (made, _) = doc.boolean(op, a.1, b.1).map_err(boolean_err)?;
+            let node = NodeId::Object(made);
+            // Defensive: the document's own result is the previewed one.
+            let obj = doc
+                .object(made)
+                .ok_or(EditError::Unsupported("error.boolean_failed"))?;
+            let z_span = single_solid(obj)?;
+            let target = kernel::AttrTarget::Entity(kernel::EntityRef::Object(made));
+            for (ns, entries) in &attrs {
+                for (k, v) in entries {
+                    let own = ns == wangungis_scene::NS;
+                    if own && k == "roof" {
+                        continue;
+                    }
+                    let v = if own && k == "height_m" {
+                        AttrValue::Float(z_span)
+                    } else {
+                        v.clone()
+                    };
+                    doc.attr_set(target.clone(), ns, k, v).map_err(kernel_err)?;
+                }
+            }
+            for path in tags {
+                doc.add_node_tag(node, path).map_err(kernel_err)?;
+            }
+            if name.is_some() {
+                doc.set_node_name(node, name).map_err(kernel_err)?;
+            }
+            Ok(made)
+        })();
+        let n = doc.undo_depth() - before;
+        match built {
+            // Hew keeps every undo step (no cap in `Document`), so the depth
+            // difference is the step count; none would mean nothing to undo.
+            Ok(made) if n > 0 => {
+                self.record_steps(key, n as u32);
+                Ok(made)
+            }
+            other => {
+                if n > 0 {
+                    // Only now was something changed: the rollback leaves
+                    // entries on the tile's redo stack, so the project's own
+                    // are dropped, as in `apply_roof`.
+                    self.redo.clear();
+                }
+                for _ in 0..n {
+                    doc.undo().map_err(kernel_err)?;
+                }
+                Err(other
+                    .err()
+                    .unwrap_or(EditError::Unsupported("error.boolean_failed")))
+            }
+        }
+    }
+
     /// Pushes or pulls a solid's face. A push past the far wall cuts through.
     pub fn push_pull(
         &mut self,
@@ -2233,7 +3120,7 @@ impl Scene {
             .iter()
             .map(|e| match e {
                 Step::Edit(_, steps) => *steps,
-                Step::Cloud { .. } => 0,
+                Step::Batch(_) | Step::Cloud { .. } => 0,
             })
             .sum();
         self.undo.push(Step::Edit(tile, steps));
@@ -2334,19 +3221,29 @@ impl Scene {
     /// moved a point cloud, which belongs to no tile.
     pub fn undo(&mut self) -> Result<Option<TileKey>, EditError> {
         Self::drop_gone_clouds(&mut self.undo, &self.clouds);
-        let Some(step) = self.undo.last().copied() else {
+        let Some(step) = self.undo.last().cloned() else {
             return Ok(None);
         };
-        let key = match step {
+        let key = match &step {
             Step::Edit(key, steps) => {
-                let doc = self.project.tile_mut(key)?;
-                for _ in 0..steps {
+                let doc = self.project.tile_mut(*key)?;
+                for _ in 0..*steps {
                     doc.undo().map_err(kernel_err)?;
                 }
-                Some(key)
+                Some(*key)
+            }
+            Step::Batch(tiles) => {
+                for (key, steps) in tiles.iter().rev() {
+                    let doc = self.project.tile_mut(*key)?;
+                    for _ in 0..*steps {
+                        doc.undo().map_err(kernel_err)?;
+                    }
+                    self.touch(*key);
+                }
+                tiles.first().map(|(key, _)| *key)
             }
             Step::Cloud { id, from, .. } => {
-                self.clouds.set_offset(id, from);
+                self.clouds.set_offset(*id, *from);
                 self.clouds_moved = true;
                 None
             }
@@ -2362,19 +3259,29 @@ impl Scene {
     /// Redoes the latest undone edit.
     pub fn redo(&mut self) -> Result<Option<TileKey>, EditError> {
         Self::drop_gone_clouds(&mut self.redo, &self.clouds);
-        let Some(step) = self.redo.last().copied() else {
+        let Some(step) = self.redo.last().cloned() else {
             return Ok(None);
         };
-        let key = match step {
+        let key = match &step {
             Step::Edit(key, steps) => {
-                let doc = self.project.tile_mut(key)?;
-                for _ in 0..steps {
+                let doc = self.project.tile_mut(*key)?;
+                for _ in 0..*steps {
                     doc.redo().map_err(kernel_err)?;
                 }
-                Some(key)
+                Some(*key)
+            }
+            Step::Batch(tiles) => {
+                for (key, steps) in tiles {
+                    let doc = self.project.tile_mut(*key)?;
+                    for _ in 0..*steps {
+                        doc.redo().map_err(kernel_err)?;
+                    }
+                    self.touch(*key);
+                }
+                tiles.first().map(|(key, _)| *key)
             }
             Step::Cloud { id, to, .. } => {
-                self.clouds.set_offset(id, to);
+                self.clouds.set_offset(*id, *to);
                 self.clouds_moved = true;
                 None
             }
@@ -2385,5 +3292,97 @@ impl Scene {
             self.touch(key);
         }
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod prism_tests {
+    use super::{level, same_outline};
+    use kernel::Point3;
+
+    fn ring(pts: &[[f64; 2]], z: f64) -> Vec<Point3> {
+        pts.iter().map(|p| Point3::new(p[0], p[1], z)).collect()
+    }
+
+    const BOX: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
+    const HOLE: [[f64; 2]; 4] = [[2.0, 1.0], [2.0, 3.0], [4.0, 3.0], [4.0, 1.0]];
+
+    #[test]
+    fn level_refuses_nan_and_infinite_heights() {
+        let mut top = ring(&BOX, 5.0);
+        assert_eq!(level(&[top.clone()]), Some(5.0));
+        top[3].z = f64::NAN;
+        assert_eq!(level(&[top.clone()]), None);
+        top[3].z = f64::INFINITY;
+        assert_eq!(level(&[top]), None);
+        assert_eq!(level(&[]), None);
+        // Midpoint without overflow, and a spread over the tolerance.
+        let wide = ring(&BOX, 5.0);
+        assert!((level(&[wide]).unwrap() - 5.0).abs() < 1e-12);
+        let mut tilted = ring(&BOX, 5.0);
+        tilted[0].z = 5.1;
+        assert_eq!(level(&[tilted]), None);
+        let huge = vec![
+            Point3::new(0.0, 0.0, 1.7e308),
+            Point3::new(1.0, 0.0, 1.7e308),
+            Point3::new(1.0, 1.0, 1.7e308),
+        ];
+        assert_eq!(level(&[huge]), Some(1.7e308));
+    }
+
+    #[test]
+    fn the_same_outline_matches_in_any_rotation_and_direction() {
+        let top = vec![ring(&BOX, 10.0), ring(&HOLE, 10.0)];
+        assert!(same_outline(&top, &[ring(&BOX, 0.0), ring(&HOLE, 0.0)]));
+        let mut turned = BOX;
+        turned.rotate_left(2);
+        let mut back = HOLE;
+        back.reverse();
+        assert!(same_outline(&top, &[ring(&turned, 0.0), ring(&back, 0.0)]));
+    }
+
+    #[test]
+    fn a_different_outline_is_not_the_same() {
+        let top = vec![ring(&BOX, 10.0), ring(&HOLE, 10.0)];
+        // Fewer or more loops below, with or without matching ones.
+        assert!(!same_outline(&top, &[ring(&BOX, 0.0)]));
+        let extra = [[6.0, 1.0], [6.0, 3.0], [8.0, 3.0], [8.0, 1.0]];
+        assert!(!same_outline(
+            &top,
+            &[ring(&BOX, 0.0), ring(&HOLE, 0.0), ring(&extra, 0.0)]
+        ));
+        assert!(!same_outline(
+            &[ring(&BOX, 10.0)],
+            &[ring(&BOX, 0.0), ring(&HOLE, 0.0)]
+        ));
+        // A hole where the outer ring should be.
+        assert!(!same_outline(&top, &[ring(&HOLE, 0.0), ring(&BOX, 0.0)]));
+        // The same corners in another cyclic order.
+        let crossed = [BOX[0], BOX[2], BOX[1], BOX[3]];
+        assert!(!same_outline(&[ring(&BOX, 10.0)], &[ring(&crossed, 0.0)]));
+        // A bowed bottom edge: a corner of the top near two bottom corners,
+        // one bottom corner 2 cm off every top corner.
+        let top5 = ring(
+            &[
+                [0.0, 0.0],
+                [0.0, 5e-7],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [0.0, 5.0],
+            ],
+            10.0,
+        );
+        let bottom5 = ring(
+            &[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [5.0, 5.02],
+                [0.0, 5.0],
+            ],
+            0.0,
+        );
+        assert!(!same_outline(&[top5], &[bottom5]));
+        assert!(!same_outline(&[], &[]));
     }
 }

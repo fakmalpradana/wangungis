@@ -54,7 +54,7 @@ fn import_all(dir: &Path, points: &[(f64, f64, f64, u8)]) -> (CloudFile, Vec<([f
     let source = dir.join("c.las");
     let cache = dir.join("c.wpc");
     write_classed(&source, points);
-    import_las(&source, &cache, &Progress::default()).unwrap();
+    import_las(&source, &cache, None, &Progress::default()).unwrap();
     let mut file = CloudFile::open(&cache).unwrap();
     let chunks = file.info.chunks.clone();
     let mut all = Vec::new();
@@ -105,11 +105,19 @@ fn an_old_cache_is_rejected() {
     let dir = temp_dir("old");
     import_all(&dir, &[(0.0, 0.0, 0.0, 2), (1.0, 1.0, 1.0, 5)]);
     let cache = dir.join("c.wpc");
-    let mut bytes = std::fs::read(&cache).unwrap();
-    assert_eq!(&bytes[..8], b"WPCLOUD2");
-    bytes[..8].copy_from_slice(b"WPCLOUD1");
-    std::fs::write(&cache, bytes).unwrap();
-    assert!(CloudFile::open(&cache).is_err());
+    let fresh = std::fs::read(&cache).unwrap();
+    assert_eq!(&fresh[..8], b"WPCLOUD3");
+    // 1: before reprojection; 2: reprojected, but every class read as 0.
+    for old in [b"WPCLOUD1", b"WPCLOUD2"] {
+        let mut bytes = fresh.clone();
+        bytes[..8].copy_from_slice(old);
+        std::fs::write(&cache, bytes).unwrap();
+        assert!(
+            CloudFile::open(&cache).is_err(),
+            "{}",
+            String::from_utf8_lossy(old)
+        );
+    }
 }
 
 fn view(eye: [f64; 3], target: [f64; 3]) -> View {
@@ -285,7 +293,7 @@ fn a_legacy_format_keeps_its_class_and_drops_the_flags() {
         .unwrap();
     }
     w.close().unwrap();
-    import_las(&source, &cache, &Progress::default()).unwrap();
+    import_las(&source, &cache, None, &Progress::default()).unwrap();
     let mut file = CloudFile::open(&cache).unwrap();
     let chunks = file.info.chunks.clone();
     let mut got: Vec<u16> = Vec::new();

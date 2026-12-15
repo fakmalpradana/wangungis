@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 wangungis-i18n.workspace = true
+wangungis-geo.workspace = true
 las.workspace = true
 bytemuck.workspace = true
 serde.workspace = true

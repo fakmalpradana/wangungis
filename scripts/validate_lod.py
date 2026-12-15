@@ -5,9 +5,13 @@ tests/fixtures/lod/invalid/<code>-*.city.json must pass cjval and fail val3dity
 with error <code> (e.g. 307-*.city.json expects POLYGON_WRONG_ORIENTATION).
 
 Both tools exit 0 whatever the verdict, so this reads their JSON reports.
-Usage: python scripts/validate_lod.py [fixtures_dir]
+--generated DIR: every *.city.json in DIR (the app's own exports, written by
+`WANGUNGIS_LOD_OUT=DIR cargo test -p wangungis-io --test cityjson`) must pass both
+too. Without a fixtures_dir, only the generated files are checked.
+Usage: python scripts/validate_lod.py [fixtures_dir] [--generated DIR]
 """
 
+import argparse
 import json
 import pathlib
 import subprocess
@@ -30,20 +34,33 @@ def val3dity_report(path):
 
 
 def main():
-    root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "tests/fixtures/lod")
-    valid = sorted((root / "valid").glob("*.city.json"))
-    invalid = sorted((root / "invalid").glob("*.city.json"))
-    if not valid or not invalid:
-        sys.exit(f"need fixtures in both {root}/valid and {root}/invalid")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("fixtures", nargs="?", default=None)
+    ap.add_argument("--generated", default=None)
+    args = ap.parse_args()
+    if args.fixtures is None and args.generated is None:
+        args.fixtures = "tests/fixtures/lod"
+
+    valid, invalid, generated = [], [], []
+    if args.fixtures is not None:
+        root = pathlib.Path(args.fixtures)
+        valid = sorted((root / "valid").glob("*.city.json"))
+        invalid = sorted((root / "invalid").glob("*.city.json"))
+        if not valid or not invalid:
+            sys.exit(f"need fixtures in both {root}/valid and {root}/invalid")
+    if args.generated is not None:
+        generated = sorted(pathlib.Path(args.generated).glob("*.city.json"))
+        if not generated:
+            sys.exit(f"no *.city.json in {args.generated}")
 
     failures = 0
-    for path in valid + invalid:
+    for path in valid + invalid + generated:
         schema = cjval_clean(path)
         r = val3dity_report(path)
         checked = sum(p["total"] for p in r["primitives_overview"])
         # Geometry was actually validated: no file-level errors, at least one primitive.
         ok = schema and checked > 0 and not r["dataset_errors"]
-        if path in valid:
+        if path in valid or path in generated:
             expected = "valid"
             ok = ok and r["validity"]
         else:

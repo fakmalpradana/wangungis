@@ -1,0 +1,11 @@
+[package]
+name = "wangungis-lod"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+geo-straight-skeleton.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

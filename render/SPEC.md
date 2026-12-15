@@ -21,6 +21,7 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - Kontrol negatif: tanpa RTC, yaitu geometri `f32` di koordinat UTM, render salah (terukur 1,1–1,2% piksel berbeda, ambang > 0,5%; render tidak boleh kosong).
 - Jumlah draw call = 2 × jumlah tile + jumlah chunk titik yang digambar + jumlah grup overlay (buffer kosong dilewati). Uniform tiap tile terpisah: dua tile menghasilkan dua kotak di tempat yang benar.
 - Matriks view tetap finite saat kamera tegak lurus ke bawah atau mata = target.
+- Instance dengan pose berdeterminan negatif (cermin) digambar dengan urutan segitiga dibalik, supaya culling sisi belakang tetap menyembunyikan sisi dalam.
 - Face diberi depth bias agar edge koplanar tidak z-fight.
 - Test GPU di-skip bila tidak ada adapter atau device (hardware lalu fallback software), kecuali `WANGUNGIS_REQUIRE_GPU` di-set. CI men-set variabel itu di ketiga OS.
 

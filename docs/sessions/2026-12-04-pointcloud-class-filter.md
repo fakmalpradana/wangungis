@@ -11,4 +11,5 @@
 - Keputusan: titik tersembunyi tetap dihitung `draw_budget` dan `bounds()` (ponytail, dicatat SPEC). `apply_saved_classes` dihapus (tak terpakai). Satu PR untuk semua langkah.
 - Belum ditangani (sebut di PR): CRS tidak cocok saat buka → awan + kelasnya tidak tersimpan (bug lama); dua versi app bersamaan di Windows bisa saling timpa cache; LAS hilang + simpan → `path` di `.pointcloud.json` jadi absolut (bug lama di main, `ui/src/main.rs` `clouds_missing.push` pakai `job.queued.source`), putus bila folder proyek dipindah. Ketiganya kandidat issue terpisah.
 - Delegasi: kode pointcloud + ui oleh subagen Sonnet; render, refactor `class_hidden`, test format lama oleh Opus. Skill caveman/ponytail tidak terpasang sesi ini.
-- Berikut: commit, push, PR #46; tunggu jawaban pemilik soal API + format cache.
+- 2026-12-15: merge main (v0.2.0-rc.1). Main sudah pakai `WPCLOUD2` untuk reproyeksi → kita naik ke `WPCLOUD3` (cache v2 main tanpa kelas akan terbaca kelas 0). Test tolak v1 + v2. Konflik: GLOSSARY, SPEC non-goals, loop impor (xy reproyeksi + kelas), `cloud_failed` bawa `hidden_classes`.
+- Berikut: PR #46; tunggu jawaban pemilik soal API + format cache.

@@ -6,14 +6,18 @@ use inference::{
     ApertureMode, Axis, ElementRef, PickRay, SOFT_AXIS_APERTURE, Snap, SnapKind, SnapLock,
     SnapQuery, SnapSource, SnapWeights,
 };
-use kernel::{NodeId, Plane, Point3, SketchCurveKind, SketchId, SketchRegionId, Transform, Vec3};
+use kernel::{
+    NodeId, ObjectId, Plane, Point3, SketchCurveKind, SketchId, SketchRegionId, Transform, Vec3,
+};
 use std::num::NonZeroU32;
 use wangungis_i18n::{t, tf};
 use wangungis_pointcloud::Slice;
 use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
-use crate::{EditError, GUIDE_REACH_M, Hit, Movable, Paint, Scene};
+use crate::{
+    BooleanOp, EditError, GUIDE_REACH_M, Hit, Movable, Paint, RoofKind, Scene, mirroring_about,
+};
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
 const MIN_LEN: f64 = 1e-4;
@@ -242,6 +246,10 @@ enum State {
         scaling: Option<Scaling>,
         hover: Vec<(Point3, Point3)>,
     },
+    Mirror {
+        picked: Option<Mirroring>,
+        hover: Vec<(Point3, Point3)>,
+    },
     Erase {
         /// What a click would remove.
         hover: Vec<(Point3, Point3)>,
@@ -271,6 +279,22 @@ enum State {
         profile: Option<Target>,
         outline: Vec<(Point3, Point3)>,
     },
+    Roof {
+        kind: RoofKind,
+        /// The top face clicked, whose object gets the roof.
+        armed: Option<Armed>,
+        /// Outline of the top face a click would pick.
+        hover: Vec<(Point3, Point3)>,
+    },
+    Boolean {
+        op: BooleanOp,
+        /// The first solid clicked: the target, and the one a subtract cuts from.
+        first: Option<(TileKey, ObjectId)>,
+        /// Its outline.
+        first_lines: Vec<(Point3, Point3)>,
+        /// Outline of what a click would pick.
+        hover: Vec<(Point3, Point3)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +318,14 @@ struct Scaling {
     grip: f64,
     factor: f64,
     lines: Vec<(Point3, Point3)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Mirroring {
+    what: Movable,
+    center: Point3,
+    lines: Vec<(Point3, Point3)>,
+    axis: Option<Axis>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1033,6 +1065,48 @@ fn spans(a: Point3, b: Point3, plane: &Plane) -> (f64, f64) {
     ((b - a).dot(u), (b - a).dot(v))
 }
 
+/// `f`, `s`, `g`, `h`, `m` or the English word, any case.
+fn roof_kind_named(text: &str) -> Option<RoofKind> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "f" | "flat" => Some(RoofKind::Flat),
+        "s" | "shed" => Some(RoofKind::Shed),
+        "g" | "gable" => Some(RoofKind::Gable),
+        "h" | "hip" => Some(RoofKind::Hip),
+        "m" | "mansard" => Some(RoofKind::Mansard),
+        _ => None,
+    }
+}
+
+/// `u`, `s`, `i` or the English word, any case.
+fn boolean_op_named(text: &str) -> Option<BooleanOp> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "u" | "union" => Some(BooleanOp::Union),
+        "s" | "subtract" => Some(BooleanOp::Subtract),
+        "i" | "intersect" => Some(BooleanOp::Intersect),
+        _ => None,
+    }
+}
+
+fn boolean_name(op: BooleanOp) -> String {
+    t(match op {
+        BooleanOp::Union => "boolean.union",
+        BooleanOp::Subtract => "boolean.subtract",
+        BooleanOp::Intersect => "boolean.intersect",
+    })
+    .into()
+}
+
+fn roof_name(kind: RoofKind) -> String {
+    t(match kind {
+        RoofKind::Flat => "roof.flat",
+        RoofKind::Shed => "roof.shed",
+        RoofKind::Gable => "roof.gable",
+        RoofKind::Hip => "roof.hip",
+        RoofKind::Mansard => "roof.mansard",
+    })
+    .into()
+}
+
 fn needs(what: &'static str) -> EditError {
     EditError::Unsupported(what)
 }
@@ -1155,6 +1229,16 @@ impl Tool {
         )
     }
 
+    pub fn mirror(aperture: f64) -> Self {
+        Self::with(
+            State::Mirror {
+                picked: None,
+                hover: Vec::new(),
+            },
+            aperture,
+        )
+    }
+
     pub fn circle(aperture: f64) -> Self {
         Self::with(
             State::Round {
@@ -1221,6 +1305,55 @@ impl Tool {
         )
     }
 
+    /// The Roof tool, gable until a typed `f`, `s`, `g`, `h` or `m` says otherwise.
+    pub fn roof(aperture: f64) -> Self {
+        Self::roof_of(RoofKind::Gable, aperture)
+    }
+
+    fn roof_of(kind: RoofKind, aperture: f64) -> Self {
+        Self::with(
+            State::Roof {
+                kind,
+                armed: None,
+                hover: Vec::new(),
+            },
+            aperture,
+        )
+    }
+
+    /// The Boolean tool, union until a typed `u`, `s` or `i` says otherwise.
+    pub fn boolean(aperture: f64) -> Self {
+        Self::boolean_of(BooleanOp::Union, aperture)
+    }
+
+    fn boolean_of(op: BooleanOp, aperture: f64) -> Self {
+        Self::with(
+            State::Boolean {
+                op,
+                first: None,
+                first_lines: Vec::new(),
+                hover: Vec::new(),
+            },
+            aperture,
+        )
+    }
+
+    /// The operation the Boolean tool will do; `None` for any other tool.
+    pub fn boolean_op(&self) -> Option<BooleanOp> {
+        match self.state {
+            State::Boolean { op, .. } => Some(op),
+            _ => None,
+        }
+    }
+
+    /// The roof kind the Roof tool will make; `None` for any other tool.
+    pub fn roof_kind(&self) -> Option<RoofKind> {
+        match self.state {
+            State::Roof { kind, .. } => Some(kind),
+            _ => None,
+        }
+    }
+
     /// What the Tape reads now, in meters.
     pub fn measure(&self) -> Option<f64> {
         match &self.state {
@@ -1234,6 +1367,22 @@ impl Tool {
 
     /// What the tool waits for now, in words for the status bar.
     pub fn hint(&self) -> String {
+        if let State::Roof { kind, armed, .. } = &self.state {
+            let key = if armed.is_none() {
+                "tool.hint.roof_pick"
+            } else {
+                "tool.hint.roof_height"
+            };
+            return tf(key, &[&roof_name(*kind)]);
+        }
+        if let State::Boolean { op, first, .. } = &self.state {
+            let key = if first.is_none() {
+                "tool.hint.boolean_first"
+            } else {
+                "tool.hint.boolean_second"
+            };
+            return tf(key, &[&boolean_name(*op)]);
+        }
         let s = match &self.state {
             State::Select { .. } => t("tool.hint.select"),
             State::Line { chain: None } => t("tool.hint.line_start"),
@@ -1285,6 +1434,8 @@ impl Tool {
             State::Rotate { .. } => t("tool.hint.rotate_angle"),
             State::Scale { scaling: None, .. } => t("tool.hint.scale_pick"),
             State::Scale { .. } => t("tool.hint.scale_factor"),
+            State::Mirror { picked: None, .. } => t("tool.hint.mirror_pick"),
+            State::Mirror { .. } => t("tool.hint.mirror_axis"),
             State::Paint { .. } => t("tool.hint.paint"),
             State::Erase { .. } => t("tool.hint.erase"),
             State::Round { center: None, .. } => t("tool.hint.round_center"),
@@ -1298,6 +1449,7 @@ impl Tool {
             State::Tape { .. } => t("tool.hint.tape_move"),
             State::Follow { profile: None, .. } => t("tool.hint.follow_profile"),
             State::Follow { .. } => t("tool.hint.follow_path"),
+            State::Roof { .. } | State::Boolean { .. } => "",
         };
         s.into()
     }
@@ -1370,12 +1522,15 @@ impl Tool {
             State::Move { moving, .. } => moving.is_some(),
             State::Rotate { turning, .. } => turning.is_some(),
             State::Scale { scaling, .. } => scaling.is_some(),
+            State::Mirror { picked, .. } => picked.is_some(),
             State::Erase { .. } | State::Paint { .. } => false,
             State::Round { center, .. } => center.is_some(),
             State::Arc { start, .. } => start.is_some(),
             State::Offset { armed, .. } => armed.is_some(),
             State::Tape { from, .. } => from.is_some(),
             State::Follow { profile, .. } => profile.is_some(),
+            State::Roof { armed, .. } => armed.is_some(),
+            State::Boolean { first, .. } => first.is_some(),
         }
     }
 
@@ -1402,6 +1557,7 @@ impl Tool {
             State::Move { .. } => Self::move_tool(aperture),
             State::Rotate { .. } => Self::rotate(aperture),
             State::Scale { .. } => Self::scale(aperture),
+            State::Mirror { .. } => Self::mirror(aperture),
             State::Erase { .. } => Self::eraser(aperture),
             State::Round {
                 kind: SketchCurveKind::Polygon,
@@ -1413,6 +1569,8 @@ impl Tool {
             State::Tape { .. } => Self::tape(aperture),
             State::Paint { .. } => Self::paint(aperture),
             State::Follow { .. } => Self::follow_me(aperture),
+            State::Roof { kind, .. } => Self::roof_of(kind, aperture),
+            State::Boolean { op, .. } => Self::boolean_of(op, aperture),
         };
         self.unit = unit;
         self.paint = paint;
@@ -1491,7 +1649,7 @@ impl Tool {
             return Ok(());
         }
         let hovering = matches!(input, Input::Hover(_));
-        match &self.state {
+        let done = match &self.state {
             State::CloudMove { .. } => self.handle_cloud_move(scene, input),
             State::CloudSlice { .. } => self.handle_cloud_slice(scene, input),
             State::Select { .. } => self.handle_select(scene, input),
@@ -1501,6 +1659,7 @@ impl Tool {
             State::Move { .. } => self.handle_move(scene, input),
             State::Rotate { .. } => self.handle_rotate(scene, input),
             State::Scale { .. } => self.handle_scale(scene, input),
+            State::Mirror { .. } => self.handle_mirror(scene, input),
             State::Erase { .. } => self.handle_erase(scene, input),
             State::Paint { .. } => self.handle_paint(scene, input),
             State::Round { .. } => self.handle_round(scene, input),
@@ -1508,13 +1667,16 @@ impl Tool {
             State::Offset { .. } => self.handle_offset(scene, input),
             State::Tape { .. } => self.handle_tape(scene, input),
             State::Follow { .. } => self.handle_follow(scene, input),
-        }?;
-        if !hovering {
+            State::Roof { .. } => self.handle_roof(scene, input),
+            State::Boolean { .. } => self.handle_boolean(scene, input),
+        };
+        if done.is_ok() && !hovering {
             // A click or typed value ends what the marker described.
             self.preview.snap = None;
         }
+        // Also after a refusal: the gesture may have let go of what it held.
         self.refresh_lines();
-        Ok(())
+        done
     }
 
     fn handle_select(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
@@ -1968,6 +2130,74 @@ impl Tool {
         Ok(())
     }
 
+    fn handle_mirror(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let State::Mirror { picked, hover } = &mut self.state else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => {
+                if picked.is_none() {
+                    let hit = scene.snap(&query(ray, aperture));
+                    self.preview.snap = hit;
+                    *hover = hit
+                        .and_then(|h| scene.movable_at(&h))
+                        .map_or_else(Vec::new, |m| scene.movable_lines(&m));
+                }
+            }
+            Input::Click(ray) => match picked {
+                None => {
+                    if let Some(hit) = scene.snap(&query(ray, aperture))
+                        && let Some(what) = scene.movable_at(&hit)
+                        && let Some(center) = scene.movable_center(&what)
+                    {
+                        if !matches!(
+                            what,
+                            Movable::Node {
+                                node: NodeId::Instance(_),
+                                ..
+                            }
+                        ) {
+                            return Err(needs("error.mirror_instances_only"));
+                        }
+                        *picked = Some(Mirroring {
+                            center,
+                            lines: scene.movable_lines(&what),
+                            what,
+                            axis: None,
+                        });
+                        hover.clear();
+                    }
+                }
+                Some(m) => {
+                    let Some(axis) = m.axis else {
+                        return Err(needs("error.mirror_needs_axis"));
+                    };
+                    scene.mirror(&m.what, axis)?;
+                    *picked = None;
+                }
+            },
+            Input::LockAxis(axis) => {
+                if let Some(m) = picked {
+                    m.axis = if m.axis == Some(axis) {
+                        None
+                    } else {
+                        Some(axis)
+                    };
+                }
+            }
+            Input::Typed(_) => {
+                return Err(needs(if picked.is_some() {
+                    "error.mirror_needs_axis"
+                } else {
+                    "error.click_object_first"
+                }));
+            }
+            Input::ClickAdd(_) | Input::LockNormal | Input::ToggleCopy | Input::Cancel => {}
+        }
+        Ok(())
+    }
+
     fn handle_round(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
         let aperture = self.aperture;
         let State::Round {
@@ -2301,6 +2531,195 @@ impl Tool {
             | Input::ToggleCopy => {}
         }
         Ok(())
+    }
+
+    fn handle_roof(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let unit = self.unit;
+        let State::Roof { kind, armed, hover } = &mut self.state else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => match armed {
+                Some(a) => self.preview.snap = pull_to(scene, ray, aperture, a),
+                None => {
+                    self.preview.snap = scene.snap(&query(ray, aperture));
+                    *hover =
+                        Self::roof_pick(scene, ray).map_or_else(Vec::new, |a| ring(&a.outline));
+                }
+            },
+            Input::Click(ray) => match armed {
+                None => {
+                    if let Some(a) = Self::roof_pick(scene, ray) {
+                        if *kind == RoofKind::Flat {
+                            Self::commit_roof(scene, &a, *kind, 0.0)?;
+                        } else {
+                            *armed = Some(a);
+                        }
+                        hover.clear();
+                    }
+                }
+                // The ridge height is how far the cursor stands over the top
+                // face, as in Push/Pull's free pull.
+                Some(a) => {
+                    pull_to(scene, ray, aperture, a);
+                    if *kind == RoofKind::Flat || a.distance >= MIN_LEN {
+                        Self::commit_roof(scene, a, *kind, a.distance)?;
+                        *armed = None;
+                    }
+                }
+            },
+            Input::Typed(text) => {
+                if let Some(k) = roof_kind_named(&text) {
+                    *kind = k;
+                    return Ok(());
+                }
+                let Some(a) = armed else {
+                    return Err(needs("error.click_face_first"));
+                };
+                let Some(Vcb::One(h)) = vcb::parse_in(&text, unit) else {
+                    return Err(needs("error.roof_needs_height"));
+                };
+                Self::commit_roof(scene, a, *kind, h)?;
+                *armed = None;
+            }
+            Input::ClickAdd(_)
+            | Input::LockAxis(_)
+            | Input::LockNormal
+            | Input::Cancel
+            | Input::ToggleCopy => {}
+        }
+        Ok(())
+    }
+
+    /// The top face (normal +Z) of a solid under the ray, ready to be roofed.
+    fn roof_pick(scene: &mut Scene, ray: PickRay) -> Option<Armed> {
+        let dir = ray.direction.normalized().ok()?;
+        let f = scene.editable_face(&ray)?;
+        let (plane, outline) = scene.face_shape(f.tile, f.source)?;
+        let n = plane.normal();
+        if n.z <= 0.0 || n.cross(Vec3::new(0.0, 0.0, 1.0)).length() >= kernel::tol::NORMAL_DIRECTION
+        {
+            return None;
+        }
+        Some(Armed {
+            target: Target::Solid {
+                tile: f.tile,
+                source: f.source,
+            },
+            anchor: ray.origin + dir * f.depth,
+            normal: n,
+            outline,
+            distance: 0.0,
+            base: 0.0,
+        })
+    }
+
+    fn commit_roof(
+        scene: &mut Scene,
+        top: &Armed,
+        kind: RoofKind,
+        ridge_h: f64,
+    ) -> Result<(), EditError> {
+        let Target::Solid { tile, source } = top.target else {
+            return Err(needs("error.roof_not_box"));
+        };
+        // A flat roof has no ridge, whatever the cursor or the typed value says.
+        let ridge_h = if kind == RoofKind::Flat { 0.0 } else { ridge_h };
+        scene.apply_roof(tile, source.object, kind, ridge_h)?;
+        Ok(())
+    }
+
+    fn handle_boolean(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let State::Boolean {
+            op,
+            first,
+            first_lines,
+            hover,
+        } = &mut self.state
+        else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => {
+                self.preview.snap = scene.snap(&query(ray, aperture));
+                *hover = Self::boolean_pick(scene, ray)
+                    .map_or_else(Vec::new, |p| Self::boolean_lines(scene, p));
+            }
+            Input::Click(ray) => {
+                let Some(hit) = scene.pick_face(&ray) else {
+                    return Ok(());
+                };
+                if scene.session().is_some() {
+                    *first = None;
+                    first_lines.clear();
+                    hover.clear();
+                    return Err(EditError::OutOfScope);
+                }
+                let picked = (hit.tile, hit.source.object);
+                if hit.source.instance.is_some() || !scene.can_combine(picked.0, picked.1) {
+                    hover.clear();
+                    return Err(needs("error.boolean_operand"));
+                }
+                match *first {
+                    None => {
+                        *first = Some(picked);
+                        *first_lines = Self::boolean_lines(scene, picked);
+                    }
+                    // The same solid again is no second one.
+                    Some(f) if f == picked => {}
+                    Some(f) => {
+                        let done = scene.boolean(f, picked, *op);
+                        match &done {
+                            Ok(_) => {
+                                *first = None;
+                                first_lines.clear();
+                            }
+                            // The first solid is the one at fault (it stopped
+                            // being a top-level solid, or never was closed):
+                            // keeping it would only refuse the next click again.
+                            Err(EditError::Unsupported(
+                                "error.boolean_operand" | "error.boolean_not_solid_a",
+                            )) => {
+                                *first = None;
+                                first_lines.clear();
+                            }
+                            Err(_) => {}
+                        }
+                        hover.clear();
+                        done?;
+                    }
+                }
+                hover.clear();
+            }
+            Input::Typed(text) => match boolean_op_named(&text) {
+                Some(o) => *op = o,
+                None => return Err(needs("error.boolean_needs_op")),
+            },
+            Input::ClickAdd(_)
+            | Input::LockAxis(_)
+            | Input::LockNormal
+            | Input::Cancel
+            | Input::ToggleCopy => {}
+        }
+        Ok(())
+    }
+
+    /// The solid under the ray, with its tile, when `Scene::boolean` would take
+    /// it: a visible top-level one, with no group or component open.
+    fn boolean_pick(scene: &mut Scene, ray: PickRay) -> Option<(TileKey, ObjectId)> {
+        let f = scene.pick_face(&ray)?;
+        let picked = (f.tile, f.source.object);
+        (f.source.instance.is_none() && scene.can_combine(picked.0, picked.1)).then_some(picked)
+    }
+
+    /// The outline of a solid `boolean_pick` returned.
+    fn boolean_lines(scene: &Scene, (tile, object): (TileKey, ObjectId)) -> Vec<(Point3, Point3)> {
+        scene.movable_lines(&Movable::Node {
+            tile,
+            node: NodeId::Object(object),
+        })
     }
 
     fn handle_erase(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
@@ -2909,6 +3328,11 @@ impl Tool {
                 _ => Vec::new(),
             },
             State::Follow { outline, .. } => outline.clone(),
+            State::Roof { armed: Some(a), .. } => ring(&a.outline),
+            State::Roof { hover, .. } => hover.clone(),
+            State::Boolean {
+                first_lines, hover, ..
+            } => first_lines.iter().chain(hover).copied().collect(),
             State::Round {
                 sides,
                 center,
@@ -2964,6 +3388,19 @@ impl Tool {
                         .map(|(a, b)| (t.apply_point(*a), t.apply_point(*b)))
                         .collect()
                 }
+            },
+            State::Mirror { picked, hover } => match picked {
+                None => hover.clone(),
+                Some(m) => match m.axis {
+                    None => m.lines.clone(),
+                    Some(axis) => {
+                        let t = mirroring_about(m.center, axis);
+                        m.lines
+                            .iter()
+                            .map(|(a, b)| (t.apply_point(*a), t.apply_point(*b)))
+                            .collect()
+                    }
+                },
             },
             State::Move { moving, hover, .. } => match moving {
                 None => hover.clone(),

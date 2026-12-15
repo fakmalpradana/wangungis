@@ -27,10 +27,10 @@ fn cache_path_changes_when_source_changes() {
     let source = dir.join("survey.las");
     let cache = dir.join("cache");
     fs::write(&source, b"first").unwrap();
-    let first = cache_path(&source, &cache).unwrap();
+    let first = cache_path(&source, &cache, None).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     fs::write(&source, b"second version").unwrap();
-    let second = cache_path(&source, &cache).unwrap();
+    let second = cache_path(&source, &cache, None).unwrap();
     assert_ne!(first, second);
     assert_eq!(first.extension().unwrap(), "wpc");
     assert!(
@@ -113,7 +113,7 @@ fn round_trip_supported_formats_and_versions() {
         let source = dir.join("input.las");
         let cache = dir.join("output.wpc");
         let expected = write_las(&source, Version::new(major, minor), format, true);
-        import_las(&source, &cache, &Progress::default()).unwrap();
+        import_las(&source, &cache, None, &Progress::default()).unwrap();
         let mut cloud = CloudFile::open(&cache).unwrap();
         let chunks = cloud.info.chunks.clone();
         let mut actual = Vec::new();
@@ -153,14 +153,14 @@ fn import_is_deterministic_and_cancel_cleans_up() {
     write_las(&source, Version::new(1, 2), 3, true);
     let first = dir.join("first.wpc");
     let second = dir.join("second.wpc");
-    import_las(&source, &first, &Progress::default()).unwrap();
-    import_las(&source, &second, &Progress::default()).unwrap();
+    import_las(&source, &first, None, &Progress::default()).unwrap();
+    import_las(&source, &second, None, &Progress::default()).unwrap();
     assert_eq!(fs::read(first).unwrap(), fs::read(second).unwrap());
     let cancelled = dir.join("cancelled.wpc");
     let progress = Progress::default();
     progress.cancel.store(true, Ordering::Relaxed);
     assert!(matches!(
-        import_las(&source, &cancelled, &progress),
+        import_las(&source, &cancelled, None, &progress),
         Err(ImportError::Cancelled)
     ));
     assert!(!cancelled.exists());
@@ -194,7 +194,7 @@ fn colors_are_scaled_or_derived_from_elevation() {
         let source = dir.join("input.las");
         let cache = dir.join("output.wpc");
         write_points(&source, format, &points);
-        import_las(&source, &cache, &Progress::default()).unwrap();
+        import_las(&source, &cache, None, &Progress::default()).unwrap();
         let mut cloud = CloudFile::open(&cache).unwrap();
         let count = cloud.info.chunks[0].count;
         let colors: Vec<_> = cloud
@@ -220,7 +220,7 @@ fn shuffled_prefix_covers_the_chunk() {
         .flat_map(|x| (0..100).map(move |y| (x as f64, y as f64, 0.0, None)))
         .collect();
     write_points(&source, 0, &points);
-    import_las(&source, &cache, &Progress::default()).unwrap();
+    import_las(&source, &cache, None, &Progress::default()).unwrap();
     let mut cloud = CloudFile::open(&cache).unwrap();
     let chunk = cloud.info.chunks[0];
     let sample = cloud.read(0, 0, chunk.count / 10).unwrap();
@@ -248,7 +248,7 @@ fn missing_output_parent_is_created() {
     let source = dir.join("input.las");
     write_las(&source, Version::new(1, 2), 0, false);
     let cache = dir.join("new/deep/output.wpc");
-    import_las(&source, &cache, &Progress::default()).unwrap();
+    import_las(&source, &cache, None, &Progress::default()).unwrap();
     assert!(CloudFile::open(&cache).is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -262,7 +262,7 @@ fn damaged_cache_and_unknown_chunk_are_errors() {
     let source = dir.join("input.las");
     let cache = dir.join("good.wpc");
     write_las(&source, Version::new(1, 2), 0, false);
-    import_las(&source, &cache, &Progress::default()).unwrap();
+    import_las(&source, &cache, None, &Progress::default()).unwrap();
     let mut cloud = CloudFile::open(&cache).unwrap();
     assert!(cloud.read(usize::MAX, 0, 1).is_err());
     fs::remove_dir_all(dir).unwrap();
@@ -279,7 +279,7 @@ fn bad_las_inputs_fail_without_output_or_temp() {
         let source = dir.join(name);
         let cache = dir.join(format!("{name}.wpc"));
         fs::write(&source, bytes).unwrap();
-        assert!(import_las(&source, &cache, &Progress::default()).is_err());
+        assert!(import_las(&source, &cache, None, &Progress::default()).is_err());
         assert!(!cache.exists());
         assert!(
             !cache
@@ -295,7 +295,7 @@ fn bad_las_inputs_fail_without_output_or_temp() {
         let source = dir.join(name);
         let cache = dir.join(format!("{name}.wpc"));
         fs::write(&source, &bytes[..cut]).unwrap();
-        assert!(import_las(&source, &cache, &Progress::default()).is_err());
+        assert!(import_las(&source, &cache, None, &Progress::default()).is_err());
         assert!(!cache.exists());
     }
     let mut lying = bytes;
@@ -304,7 +304,7 @@ fn bad_las_inputs_fail_without_output_or_temp() {
     let cache = dir.join("lying-count.wpc");
     fs::write(&source, lying).unwrap();
     assert!(matches!(
-        import_las(&source, &cache, &Progress::default()),
+        import_las(&source, &cache, None, &Progress::default()),
         Err(ImportError::Truncated { .. })
     ));
     assert!(!cache.exists());
@@ -313,7 +313,7 @@ fn bad_las_inputs_fail_without_output_or_temp() {
     write_points(&empty, 0, &[]);
     let cache = dir.join("no-points.wpc");
     assert!(matches!(
-        import_las(&empty, &cache, &Progress::default()),
+        import_las(&empty, &cache, None, &Progress::default()),
         Err(ImportError::NoPoints)
     ));
     assert!(!cache.exists());
@@ -361,7 +361,7 @@ fn cancel_in_any_pass_cleans_up() {
                 }
                 progress.cancel.store(true, Ordering::Relaxed);
             });
-            let result = import_las(&source, &cache, &progress);
+            let result = import_las(&source, &cache, None, &progress);
             // Finished before the cancel landed: let the watcher go.
             progress.phase.store(phase, Ordering::Relaxed);
             result
@@ -386,7 +386,7 @@ fn unwritable_output_is_an_error() {
     write_las(&source, Version::new(1, 2), 3, true);
     let blocker = dir.join("berkas");
     fs::write(&blocker, b"bukan folder").unwrap();
-    let err = import_las(&source, &blocker.join("a.wpc"), &Progress::default()).unwrap_err();
+    let err = import_las(&source, &blocker.join("a.wpc"), None, &Progress::default()).unwrap_err();
     assert!(matches!(err, ImportError::Io(_)), "{err:?}");
     assert!(err.to_string().contains(": "), "says why: {err}");
     fs::remove_dir_all(dir).unwrap();
@@ -406,7 +406,7 @@ proptest! {
         damaged[at] = value;
         if cut < original.len() { damaged.truncate(cut); }
         fs::write(&source, damaged).unwrap();
-        let result = std::panic::catch_unwind(|| import_las(&source, &cache, &Progress::default()));
+        let result = std::panic::catch_unwind(|| import_las(&source, &cache, None, &Progress::default()));
         prop_assert!(result.is_ok());
         if matches!(result.unwrap(), Ok(())) { prop_assert!(CloudFile::open(&cache).is_ok()); }
         let _ = fs::remove_dir_all(dir);
@@ -418,7 +418,7 @@ proptest! {
         let source = dir.join("input.las");
         let cache = dir.join("output.wpc");
         write_las(&source, Version::new(1, 2), 3, true);
-        import_las(&source, &cache, &Progress::default()).unwrap();
+        import_las(&source, &cache, None, &Progress::default()).unwrap();
         let mut bytes = fs::read(&cache).unwrap();
         let at = index % bytes.len();
         bytes[at] = value;
@@ -453,7 +453,7 @@ proptest! {
             }
             fs::write(&source, bytes).unwrap();
         }
-        import_las(&source, &cache, &Progress::default()).unwrap();
+        import_las(&source, &cache, None, &Progress::default()).unwrap();
         let mut cloud = CloudFile::open(&cache).unwrap();
         prop_assert_eq!(cloud.info.points as usize, points.len());
         let chunks = cloud.info.chunks.clone();
@@ -482,7 +482,7 @@ fn real_file() {
     let mut scan_end = None;
     let mut write_end = None;
     std::thread::scope(|scope| {
-        let handle = scope.spawn(|| import_las(&source, &cache, &progress));
+        let handle = scope.spawn(|| import_las(&source, &cache, None, &progress));
         while !handle.is_finished() {
             match progress.phase.load(Ordering::Relaxed) {
                 wangungis_pointcloud::PHASE_WRITE if scan_end.is_none() => {

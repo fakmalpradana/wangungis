@@ -69,4 +69,4 @@ Batas sengaja (ponytail):
 - Objek yang melewati batas tile setelah diedit belum dipindah otomatis (v0.1, bersama tool Move).
 
 ## Non-goals
-- Transformasi CRS (PROJ): menyusul di v0.2, di `io`.
+- Transformasi CRS: ada di crate `geo` (proj4rs, ADR-012) dan hanya dipakai di batas impor/ekspor. `scene` tetap memakai meter lokal proyek.

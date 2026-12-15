@@ -6,11 +6,17 @@
 //! as an egui image, so the renderer owns its depth buffer.
 //! Usage: wangungis [file.hew | file.wangun]
 
+mod account;
 mod camera;
+mod crs;
+mod dem;
 mod fonts;
+mod footprint;
 mod icons;
+mod menu;
 #[cfg(test)]
 mod smoke;
+mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,10 +29,13 @@ use eframe::{egui, egui_wgpu};
 use icons::Icon;
 use inference::{Axis, PickRay, SnapKind};
 use kernel::{NodeId, Point3, Vec3};
+use menu::Action;
+use wangungis_geo::Crs;
 use wangungis_i18n::{Lang, t, tf};
 use wangungis_pointcloud::{
-    CloudFile, ImportError, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET, MIN_POINT_SIZE,
-    Progress, SavedCloud, SavedClouds, View as CloudView, saved_clouds_path,
+    CloudFile, ImportError, LasHeader, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET,
+    MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, needs_reprojection,
+    saved_clouds_path,
 };
 use wangungis_render::{DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
@@ -69,7 +78,14 @@ const CACHE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1);
-    let options = eframe::NativeOptions {
+    // The menu starts in the saved language, which `App::new` reads again later.
+    if let Some(p) = user_file("lang") {
+        wangungis_i18n::set(read_lang(&p));
+    }
+    // Before the event loop: Windows needs the menu in the message hook (ADR-013).
+    let bar = menu::Bar::build();
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_title("WangunGIS")
@@ -77,12 +93,43 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // Tests have the stand-in `Bar`, which has no hook.
+    #[cfg(all(target_os = "windows", not(test)))]
+    bar.hook(&mut options);
     eframe::run_native(
         "WangunGIS",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc, path)))),
+        Box::new(move |cc| {
+            bar.attach(cc);
+            Ok(Box::new(App::new(cc, path, bar)))
+        }),
     )
 }
+
+/// The tools, in toolbar and menu order: label key, icon, constructor.
+type ToolMaker = fn(f64) -> Tool;
+
+const TOOLS: [(&str, Icon, ToolMaker); 19] = [
+    ("toolbar.select", Icon::Select, Tool::select),
+    ("toolbar.line", Icon::Line, Tool::line),
+    ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
+    ("toolbar.circle", Icon::Circle, Tool::circle),
+    ("toolbar.polygon", Icon::Polygon, Tool::polygon),
+    ("toolbar.arc", Icon::Arc, Tool::arc),
+    ("toolbar.push_pull", Icon::PushPull, Tool::push_pull),
+    ("toolbar.offset", Icon::Offset, Tool::offset),
+    ("toolbar.follow_me", Icon::FollowMe, Tool::follow_me),
+    ("toolbar.roof", Icon::Roof, Tool::roof),
+    ("toolbar.boolean", Icon::Boolean, Tool::boolean),
+    ("toolbar.tape", Icon::Tape, Tool::tape),
+    ("toolbar.move", Icon::Move, Tool::move_tool),
+    ("toolbar.rotate", Icon::Rotate, Tool::rotate),
+    ("toolbar.scale", Icon::Scale, Tool::scale),
+    ("toolbar.paint", Icon::Paint, Tool::paint),
+    ("toolbar.cloud_slice", Icon::CloudSlice, Tool::cloud_slice),
+    ("toolbar.cloud_move", Icon::CloudMove, Tool::cloud_move),
+    ("toolbar.erase", Icon::Eraser, Tool::eraser),
+];
 
 /// Window, taskbar and Dock icon (ADR-011). The PNG is embedded and tested.
 fn app_icon() -> egui::IconData {
@@ -123,9 +170,13 @@ fn named_paint((key, rgb): (&'static str, [u8; 3])) -> (&'static str, [u8; 3]) {
     (t(key), rgb)
 }
 
-fn user_file(name: &str) -> Option<PathBuf> {
+fn user_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".wangungis").join(name))
+    Some(PathBuf::from(home).join(".wangungis"))
+}
+
+fn user_file(name: &str) -> Option<PathBuf> {
+    user_dir().map(|d| d.join(name))
 }
 
 /// The display unit kept in `path`. Missing or unknown means meters: this is
@@ -204,6 +255,16 @@ struct App {
     after_save: Option<Leaving>,
     /// The window saying which files go where.
     formats_open: bool,
+    /// The window that checks every solid for geometry errors.
+    validation: validate::Check,
+    /// The coordinate system window, and the cloud it holds back.
+    crs_dialog: Option<crs::CrsDialog>,
+    /// The window that asks how a footprint file comes in.
+    footprint_dialog: Option<footprint::ImportDialog>,
+    /// The window that asks how a DEM comes in.
+    dem_dialog: Option<dem::ImportDialog>,
+    /// The status bar's way from project-local points to coordinates.
+    readout: Option<crs::Readout>,
     /// The import under way, and those waiting for it.
     cloud_import: Option<CloudImport>,
     cloud_queue: Vec<QueuedCloud>,
@@ -232,12 +293,24 @@ struct App {
     closing: bool,
     /// The CJK face follows the language: new fonts are installed on the next frame.
     fonts_stale: bool,
+    /// The OS menu bar, if the platform has one.
+    bar: menu::Bar,
+    /// Input for the text box that has the keyboard, from menu items the OS
+    /// took the keys of. Fed into the next frame.
+    forward: Vec<egui::Event>,
+    about_open: bool,
+    /// The account gate (ADR-015); off in dev builds and tests.
+    account: account::Account,
+    /// Account data fetched for the user, until the save window has taken it.
+    account_data: Option<String>,
+    /// What the window title says now, so that it is sent only when it changes.
+    title: String,
     #[cfg(test)]
     view_rect: egui::Rect,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, path: Option<String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, path: Option<String>, bar: menu::Bar) -> Self {
         let rs = cc
             .wgpu_render_state
             .clone()
@@ -250,6 +323,8 @@ impl App {
         cc.egui_ctx
             .set_fonts(fonts::definitions(wangungis_i18n::current()));
         let mut app = Self::with_render_state(rs);
+        app.bar = bar;
+        app.account = account::Account::from_build(user_dir());
         app.lang_file = lang_file;
         app.autosave = default_autosave();
         app.recovery = app.autosave.as_ref().is_some_and(|p| p.exists());
@@ -301,6 +376,11 @@ impl App {
             dialog: None,
             after_save: None,
             formats_open: false,
+            validation: validate::Check::default(),
+            crs_dialog: None,
+            footprint_dialog: None,
+            dem_dialog: None,
+            readout: None,
             cloud_import: None,
             cloud_queue: Vec::new(),
             clouds_missing: Vec::new(),
@@ -317,6 +397,12 @@ impl App {
             leaving: None,
             closing: false,
             fonts_stale: false,
+            bar: Default::default(),
+            forward: Vec::new(),
+            about_open: false,
+            account: account::Account::off(),
+            account_data: None,
+            title: String::new(),
             #[cfg(test)]
             view_rect: egui::Rect::NOTHING,
         }
@@ -325,10 +411,14 @@ impl App {
     /// Starts over on `scene`: every tile uploaded, tool and typing cleared.
     fn adopt(&mut self, scene: Scene) {
         self.scene = scene;
+        self.validation.clear(self.scene.project());
         self.renderer.clear_tiles();
         self.renderer.clear_clouds();
         self.cancel_cloud_imports();
         self.clouds_missing.clear();
+        self.crs_dialog = None;
+        self.footprint_dialog = None;
+        self.dem_dialog = None;
         self.stats.clear();
         self.tool.reset();
         self.typed.clear();
@@ -603,28 +693,132 @@ impl App {
         self.next_cloud_import();
     }
 
+    /// The EPSG the clouds of this project are held in: the origin's, or else the first
+    /// cloud's. `None`: nothing to reproject to.
+    fn project_epsg(&self) -> Option<u32> {
+        let from_origin = self.scene.project().origin.map(|o| o.epsg);
+        from_origin.or_else(|| self.scene.clouds.clouds().iter().find_map(|c| c.info.epsg))
+    }
+
+    /// What to do with a LAS whose header has been read. Nothing of it is imported yet.
+    fn fit_cloud(&self, header: &LasHeader, queued: &QueuedCloud) -> Fit {
+        let source = queued.source.display();
+        if let Some(why) = &header.crs_error {
+            return Fit::Refuse(tf("cloud.crs_unusable", &[&source, why]));
+        }
+        if self.project_epsg().is_some() {
+            return Fit::Import;
+        }
+        let brand_new = self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
+        let blank = brand_new && self.scene.clouds.is_empty();
+        if crs::must_ask(blank, false, queued.restoring) {
+            return Fit::Ask;
+        }
+        // Nothing to reproject to: only coordinates in metres can stay as they are.
+        match &header.crs {
+            Some(las) if !las.is_projected_metric() => {
+                Fit::Refuse(tf("cloud.crs_needs_origin", &[&source, &crs_label(las)]))
+            }
+            _ => Fit::Import,
+        }
+    }
+
     fn next_cloud_import(&mut self) {
-        if self.cloud_import.is_some() || self.cloud_queue.is_empty() {
+        // The window that sets the coordinate system keeps the rest waiting.
+        let asking = self
+            .crs_dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, crs::Kind::Edit));
+        // The footprint and DEM windows may be about to make the project's CRS: a LAS
+        // must not beat them to it.
+        if self.cloud_import.is_some()
+            || asking
+            || self.footprint_dialog.is_some()
+            || self.dem_dialog.is_some()
+        {
             return;
         }
-        let queued = self.cloud_queue.remove(0);
+        while !self.cloud_queue.is_empty() {
+            let queued = self.cloud_queue.remove(0);
+            // ponytail: the header is read on the UI thread; it reads no points. Ceiling:
+            // a file on a slow network share stalls one frame.
+            let header = match wangungis_pointcloud::read_header(&queued.source) {
+                Ok(header) => header,
+                Err(e) => {
+                    let message = format!("{}: {e}", queued.source.display());
+                    self.cloud_failed(queued, message);
+                    continue;
+                }
+            };
+            match self.fit_cloud(&header, &queued) {
+                Fit::Import => {
+                    if self.start_import(queued, header) {
+                        return;
+                    }
+                }
+                Fit::Ask => {
+                    self.crs_dialog = Some(crs::CrsDialog::edit(
+                        crs::prefill(&header),
+                        Some(crs::Pending::Cloud(Box::new((header, queued)))),
+                    ));
+                    return;
+                }
+                Fit::Refuse(message) => self.cloud_failed(queued, message),
+            }
+        }
+    }
+
+    /// Starts the import of a LAS the project can take, reprojected to the project's CRS.
+    /// `false`: it could not start, was reported, and the queue may go on.
+    fn start_import(&mut self, queued: QueuedCloud, header: LasHeader) -> bool {
         let source = queued.source.clone();
         let Some(dir) = self.cache_dir.clone() else {
-            self.error = Some(t("error.no_cache_dir").into());
-            return;
+            self.cloud_failed(queued, t("error.no_cache_dir").into());
+            return false;
+        };
+        let target = self.project_epsg();
+        let reprojected = match (&header.crs, target.map(Crs::from_epsg)) {
+            (_, Some(Err(e))) => {
+                let message = tf("cloud.crs_unusable", &[&source.display(), &e]);
+                self.cloud_failed(queued, message);
+                return false;
+            }
+            (Some(from), Some(Ok(to))) if needs_reprojection(from, &to) => Some(tf(
+                "cloud.reprojected",
+                &[&crs_label(from), &target.unwrap_or_default()],
+            )),
+            _ => None,
         };
         let progress = Arc::new(Progress::default());
         let (tx, done) = std::sync::mpsc::channel();
         let job = CloudImport {
             queued,
+            no_crs: header.crs.is_none(),
+            reprojected,
             progress: Arc::clone(&progress),
             done,
         };
         std::thread::spawn(move || {
             // A closed receiver means the project moved on: nothing to tell.
-            let _ = tx.send(open_or_import_cloud(&source, &dir, &progress));
+            let _ = tx.send(open_or_import_cloud(&source, &dir, target, &progress));
         });
         self.cloud_import = Some(job);
+        true
+    }
+
+    /// A LAS that did not come in. Only what the project already named is worth
+    /// remembering.
+    fn cloud_failed(&mut self, queued: QueuedCloud, message: String) {
+        self.error = Some(message);
+        if queued.restoring {
+            self.clouds_missing.push(SavedCloud {
+                path: queued.source,
+                visible: queued.visible,
+                point_size: Some(queued.point_size),
+                offset: queued.offset,
+                hidden_classes: queued.hidden_classes,
+            });
+        }
     }
 
     fn cancel_cloud_imports(&mut self) {
@@ -647,29 +841,26 @@ impl App {
         };
         let job = self.cloud_import.take().expect("checked above");
         match answer {
-            Ok(file) => self.place_cloud(file, job.queued),
+            Ok(file) => {
+                let notes = ImportNotes {
+                    no_crs: job.no_crs,
+                    reprojected: job.reprojected,
+                };
+                self.place_cloud(file, job.queued, notes);
+            }
             Err(ImportError::Cancelled) => self.notice = Some(t("cloud.cancelled").into()),
             Err(e) => {
-                self.error = Some(format!("{}: {e}", job.queued.source.display()));
-                // Only what the project already named is worth remembering.
-                if job.queued.restoring {
-                    self.clouds_missing.push(SavedCloud {
-                        path: job.queued.source,
-                        visible: job.queued.visible,
-                        point_size: Some(job.queued.point_size),
-                        offset: job.queued.offset,
-                        hidden_classes: job.queued.hidden_classes,
-                    });
-                }
+                let message = format!("{}: {e}", job.queued.source.display());
+                self.cloud_failed(job.queued, message);
             }
         }
         self.next_cloud_import();
     }
 
-    /// Fits a cloud to the project: same CRS, or none to compare. A project that has
-    /// not begun takes its origin from the cloud. One with work in it keeps its
-    /// coordinates, as Hew's history has no room for a new origin under it.
-    fn place_cloud(&mut self, file: CloudFile, queued: QueuedCloud) {
+    /// Puts a cloud, already in the project's CRS, into the project. One with work in it
+    /// and no origin keeps its coordinates, as Hew's history has no room for a new
+    /// origin under it; the first cloud then sets the frame.
+    fn place_cloud(&mut self, file: CloudFile, queued: QueuedCloud, notes: ImportNotes) {
         let QueuedCloud {
             source,
             visible,
@@ -678,17 +869,6 @@ impl App {
             offset,
             hidden_classes,
         } = queued;
-        let epsg = file.info.epsg;
-        let project_epsg = self.scene.project().origin.map(|o| o.epsg).or_else(|| {
-            let first = self.scene.clouds.clouds().first()?;
-            first.info.epsg
-        });
-        if let (Some(a), Some(b)) = (epsg, project_epsg)
-            && a != b
-        {
-            self.error = Some(tf("cloud.crs_mismatch", &[&source.display(), &a, &b]));
-            return;
-        }
         let center: [f64; 3] = std::array::from_fn(|k| {
             if k == 2 {
                 0.0
@@ -696,34 +876,17 @@ impl App {
                 ((file.info.min[k] + file.info.max[k]) / 2.0).round()
             }
         });
-        let brand_new = self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
-        let mut note = None;
+        let mut said = Vec::new();
         if let Some(o) = self.scene.project().origin {
             self.scene.clouds.frame = o.origin;
-        } else if let (true, Some(epsg)) = (brand_new && self.scene.clouds.is_empty(), epsg) {
-            let origin = ProjectOrigin {
-                epsg,
-                origin: center,
-            };
-            match Project::new(Some(origin)) {
-                Ok(project) => {
-                    let queue = std::mem::take(&mut self.cloud_queue);
-                    self.adopt(Scene::new(project));
-                    self.cloud_queue = queue;
-                    self.scene.clouds.frame = center;
-                }
-                Err(e) => {
-                    self.error = Some(tf("error.origin_failed", &[&format!("{e:?}")]));
-                    return;
-                }
-            }
         } else if self.scene.clouds.is_empty() && self.scene.clouds.frame == [0.0; 3] {
             self.scene.clouds.frame = center;
-            note = Some(t("cloud.note_no_origin"));
+            said.push(t("cloud.note_no_origin").to_owned());
         }
-        if epsg.is_none() {
-            note = Some(t("cloud.note_no_crs"));
+        if notes.no_crs {
+            said.push(t("cloud.note_no_crs").to_owned());
         }
+        said.extend(notes.reprojected);
         let points = file.info.points;
         let id = self.scene.clouds.add(file, source);
         self.scene.clouds.set_visible(id, visible);
@@ -735,15 +898,19 @@ impl App {
         if offset.iter().all(|v| v.abs() <= PROJECT_BOUND_M) {
             self.scene.clouds.set_offset(id, offset);
         } else {
-            note = Some(t("cloud.note_offset_ignored"));
+            said.push(t("cloud.note_offset_ignored").to_owned());
         }
         self.fit_pending = true;
         if !restoring {
             self.unsaved = true;
             self.autosave_stale = true;
         }
-        let note = note.map_or_else(String::new, |n| format!(" {n}"));
-        self.notice = Some(tf("cloud.loaded", &[&points, &note]));
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", said.join(" "))
+        };
+        self.notice = Some(tf("cloud.loaded", &[&points, &said]));
     }
 
     /// Brings the clouds up to this view: takes in what was read, decides what to
@@ -781,10 +948,19 @@ impl App {
     /// Writes the project to `target` as the format its extension names.
     fn export_to(&mut self, target: &Path) {
         self.notice = None;
-        let format = target
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .filter(|e| wangungis_io::FORMATS.contains(&e.as_str()));
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        // CityJSON is `.city.json`; any `.json` is taken as it.
+        let format = if name.ends_with(".json") {
+            Some("cityjson".to_owned())
+        } else {
+            target
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .filter(|e| wangungis_io::FORMATS.contains(&e.as_str()))
+        };
         let Some(format) = format else {
             self.error = Some(tf(
                 "error.bad_export_name",
@@ -792,17 +968,83 @@ impl App {
             ));
             return;
         };
-        let written = wangungis_io::export(self.scene.project(), &format)
+        let mut skipped = 0;
+        let written = if format == "cityjson" || format == "gml" {
+            let report = if format == "gml" {
+                wangungis_io::export_citygml_report(self.scene.project(), None)
+            } else {
+                wangungis_io::export_cityjson_report(self.scene.project(), None)
+            };
+            report.map(|(bytes, r)| {
+                skipped = r.skipped;
+                bytes
+            })
+        } else {
+            wangungis_io::export(self.scene.project(), &format)
+        }
+        .map_err(|e| match e {
+            wangungis_io::ExportError::NothingToExport => t("error.export_nothing").to_string(),
+            wangungis_io::ExportError::Degenerate => t("error.export_degenerate").to_string(),
+            other => tf("error.export_failed", &[&format!("{other:?}")]),
+        })
+        .and_then(|bytes| write_atomic(target, &bytes).map_err(|e| e.to_string()));
+        // Georeference files beside the mesh: the export stands even if one fails.
+        let mut sidecar_error = None;
+        if written.is_ok() {
+            for (suffix, bytes) in wangungis_io::sidecars(self.scene.project(), &format) {
+                let path = sidecar_path(target, suffix);
+                if let Err(e) = write_atomic(&path, &bytes) {
+                    let msg = format!("{}: {e}", path.display());
+                    sidecar_error.get_or_insert_with(|| tf("error.export_sidecar", &[&msg]));
+                }
+            }
+        }
+        match written {
+            Ok(()) if sidecar_error.is_some() => self.error = sidecar_error,
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some(if skipped > 0 {
+                    tf("status.exported_skipped", &[&target.display(), &skipped])
+                } else {
+                    tf("status.exported", &[&target.display()])
+                });
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Writes the project as a 3D Tiles tileset into the empty folder `dir`.
+    fn export_3dtiles_to(&mut self, dir: &Path) {
+        self.notice = None;
+        let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none());
+        if !empty.as_ref().is_ok_and(|e| *e) {
+            self.error = Some(match empty {
+                Ok(_) => tf("error.export_folder_not_empty", &[&dir.display()]),
+                Err(e) => e.to_string(),
+            });
+            return;
+        }
+        let written = wangungis_io::export_3dtiles(self.scene.project())
             .map_err(|e| match e {
-                wangungis_io::ExportError::MultiTile => t("error.export_multi_tile").to_string(),
                 wangungis_io::ExportError::NothingToExport => t("error.export_nothing").to_string(),
                 other => tf("error.export_failed", &[&format!("{other:?}")]),
             })
-            .and_then(|bytes| write_atomic(target, &bytes).map_err(|e| e.to_string()));
+            .and_then(|files| {
+                // Tiles first, tileset.json (first in the list) last: a failure part way
+                // leaves no tileset pointing at missing tiles.
+                for (name, bytes) in files.iter().rev() {
+                    let path = dir.join(name);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    write_atomic(&path, bytes).map_err(|e| e.to_string())?;
+                }
+                Ok(files.len() - 1)
+            });
         match written {
-            Ok(()) => {
+            Ok(tiles) => {
                 self.error = None;
-                self.notice = Some(tf("status.exported", &[&target.display()]));
+                self.notice = Some(tf("status.exported_3dtiles", &[&dir.display(), &tiles]));
             }
             Err(e) => self.error = Some(e),
         }
@@ -811,6 +1053,11 @@ impl App {
     /// Acts on what a file window answered. `None`: it was cancelled.
     fn answer_dialog(&mut self, dialog: Dialog, path: Option<PathBuf>) {
         let after_save = self.after_save.take();
+        let account_data = if dialog == Dialog::AccountData {
+            self.account_data.take()
+        } else {
+            None
+        };
         let Some(path) = path else {
             return;
         };
@@ -823,7 +1070,20 @@ impl App {
                 }
             }
             Dialog::Export => self.export_to(&path),
+            Dialog::Export3dTiles => self.export_3dtiles_to(&path),
             Dialog::ImportCloud => self.import_cloud(path),
+            Dialog::ImportFootprints => self.open_footprints(&path),
+            Dialog::ImportDem => self.open_dem(&path),
+            Dialog::AccountData => {
+                let written = write_atomic(&path, account_data.unwrap_or_default().as_bytes());
+                match written {
+                    Ok(()) => {
+                        self.error = None;
+                        self.notice = Some(tf("account.exported", &[&path.display()]));
+                    }
+                    Err(e) => self.error = Some(tf("account.failed", &[&e])),
+                }
+            }
         }
     }
 
@@ -833,7 +1093,9 @@ impl App {
     fn run_dialog(&mut self, dialog: Dialog) {
         let single = self.scene.project().single().is_some();
         let opened_at = std::time::Instant::now();
+        self.bar.suspend();
         let picked = dialog.window(self.source.path.as_deref(), single);
+        self.bar.resume();
         // rfd answers a missing portal and zenity the same as a cancel. Nobody
         // cancels this fast.
         // ponytail: timing guess, as rfd gives no error to read.
@@ -885,6 +1147,7 @@ impl App {
         let dirty = self.scene.take_dirty();
         if !dirty.is_empty() {
             self.refresh_lists();
+            self.validation.changed(self.scene.project());
             self.unsaved = true;
             self.autosave_stale = true;
             // Guides are in the overlay.
@@ -1235,7 +1498,7 @@ impl App {
                     ui.separator();
                 }
                 ui.label(t("panel.tag_new"));
-                ui.add(egui::TextEdit::singleline(&mut self.tag_name));
+                ui.add(egui::TextEdit::singleline(&mut self.tag_name).id(tag_name_id()));
                 if ui
                     .add_enabled(picked, egui::Button::new(t("panel.tag_create")))
                     .clicked()
@@ -1297,6 +1560,140 @@ impl App {
         if self.tool.picked_nodes().is_some() {
             self.on_picked(|s, t, n| s.delete_nodes(t, n));
         }
+    }
+
+    /// Runs a menu action. Menu clicks, native menu shortcuts and, without a native
+    /// menu, the Cmd/Ctrl keys all come here: one place per action.
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        if action.is_text_edit() && ctx.text_edit_focused() {
+            self.forward_to_text(ctx, action);
+            return;
+        }
+        // Windows that ask something own the input; these can still be used.
+        if self.modal() && !matches!(action, Action::Quit | Action::About | Action::SetLang(_)) {
+            return;
+        }
+        // Locked: the project can still be saved and exported (ADR-015), nothing else.
+        if self.account.locked()
+            && !matches!(
+                action,
+                Action::Quit
+                    | Action::SetLang(_)
+                    | Action::Save
+                    | Action::SaveAs
+                    | Action::Export
+                    | Action::Export3dTiles
+            )
+        {
+            return;
+        }
+        match action {
+            Action::New => self.leave(Leaving::New),
+            Action::Open => self.leave(Leaving::Open),
+            Action::Save => self.save(),
+            Action::SaveAs => self.dialog = Some(Dialog::SaveAs),
+            Action::Export => self.dialog = Some(Dialog::Export),
+            Action::Export3dTiles => self.dialog = Some(Dialog::Export3dTiles),
+            Action::ImportCloud => self.dialog = Some(Dialog::ImportCloud),
+            Action::ImportFootprints => self.dialog = Some(Dialog::ImportFootprints),
+            Action::ImportDem => self.dialog = Some(Dialog::ImportDem),
+            Action::ProjectCrs => self.open_crs_dialog(),
+            Action::Formats => self.formats_open = true,
+            Action::Validate => {
+                self.validation.open = true;
+                self.validation.run(self.scene.project());
+            }
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
+            Action::Delete => self.delete_picked(),
+            // Only a text box has anything to cut, copy, paste or select.
+            Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => {}
+            Action::Tool(i) => self.switch_tool(TOOLS[i].2),
+            Action::ZoomExtents => self.fit_pending = true,
+            Action::View(i) => {
+                let (_, yaw, pitch) = camera::VIEWS[i];
+                self.orbit.yaw = yaw;
+                self.orbit.pitch = pitch;
+                self.camera_moved();
+            }
+            Action::SetLang(lang) => self.set_lang(lang),
+            Action::About => self.about_open = true,
+            Action::Account => self.account.open_window(ctx),
+            Action::Quit => self.leave(Leaving::Close),
+        }
+    }
+
+    /// The OS menu took Cmd+Z and the like from the text box that has the keyboard:
+    /// the box gets the same input back, as egui would have made it.
+    fn forward_to_text(&mut self, ctx: &egui::Context, action: Action) {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let command = egui::Modifiers::COMMAND;
+        match action {
+            Action::Undo => self.forward.push(key(egui::Key::Z, command)),
+            Action::Redo => self
+                .forward
+                .push(key(egui::Key::Z, command | egui::Modifiers::SHIFT)),
+            Action::SelectAll => self.forward.push(key(egui::Key::A, command)),
+            Action::Cut => self.forward.push(egui::Event::Cut),
+            Action::Copy => self.forward.push(egui::Event::Copy),
+            // egui-winit reads the clipboard and sends the text next frame.
+            Action::Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    /// What the menu may do now.
+    fn menu_state(&self, ctx: &egui::Context) -> menu::Enabled {
+        // A text box has its own undo, which the menu key must reach.
+        let typing = ctx.text_edit_focused();
+        // A window that asks something holds the project's actions back (`apply`).
+        let free = !self.modal();
+        // Saving stays on while locked; editing does not.
+        let editing = free && !self.account.locked();
+        menu::Enabled {
+            save: free && (self.unsaved || self.source.path.is_none()),
+            undo: typing || (editing && self.scene.can_undo()),
+            redo: typing || (editing && self.scene.can_redo()),
+            delete: editing && !typing && self.tool.picked_nodes().is_some(),
+        }
+    }
+
+    /// The project's file name, or "new project".
+    fn project_name(&self) -> std::borrow::Cow<'_, str> {
+        self.source
+            .path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or(t("toolbar.new_project").into(), |n| n.to_string_lossy())
+    }
+
+    /// The window title: the project, and a dot while it has unsaved changes.
+    fn window_title(&self) -> String {
+        let dot = if self.unsaved { " \u{2022}" } else { "" };
+        format!("{}{dot} \u{2014} WangunGIS", self.project_name())
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.about_open;
+        egui::Window::new(t("menu.about"))
+            // Fixed: the title changes with the language, and so would the id.
+            .id(egui::Id::NULL.with("about_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading("WangunGIS");
+                ui.label(tf("about.version", &[&env!("CARGO_PKG_VERSION")]));
+                ui.label(t("about.license"));
+            });
+        self.about_open = open;
     }
 
     fn undo(&mut self) {
@@ -1368,9 +1765,34 @@ impl App {
         }
         self.ctrl_held = ctrl;
         // Only a text box keeps the keyboard, and it has no use for this one.
-        if ctx.text_edit_focused() {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-                self.save();
+        // Locked, the keys are for the lock window; only the shortcuts of `apply` go on.
+        if ctx.text_edit_focused() || self.account.locked() {
+            // A native menu has the Cmd/Ctrl shortcuts: the OS never sends them
+            // here. Without one, all but the text box's own (Undo, Cut...) work.
+            if !self.bar.native() {
+                let keys: Vec<_> = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } => Some((*key, *modifiers)),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                for (key, m) in keys {
+                    if let Some(action) = Self::shortcut_action(key, m)
+                        && !action.is_text_edit()
+                    {
+                        ctx.input_mut(|i| i.consume_key(m, key));
+                        self.apply(ctx, action);
+                    }
+                }
             }
             return;
         }
@@ -1400,26 +1822,38 @@ impl App {
                     repeat,
                     modifiers,
                     ..
-                } => self.handle_key(key, modifiers, repeat),
+                } => self.handle_key(ctx, key, modifiers, repeat),
                 _ => {}
             }
         }
     }
 
-    fn handle_key(&mut self, key: egui::Key, m: egui::Modifiers, repeat: bool) {
+    /// The menu action of a Cmd/Ctrl chord. Ctrl+Alt+key is not one.
+    fn shortcut_action(key: egui::Key, m: egui::Modifiers) -> Option<Action> {
+        (m.command && !m.alt)
+            .then(|| menu::shortcut(key, m.shift))
+            .flatten()
+    }
+
+    fn handle_key(
+        &mut self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        m: egui::Modifiers,
+        repeat: bool,
+    ) {
         use egui::Key as K;
         // Holding a key may repeat undo and backspace, nothing that ends a gesture.
         if repeat && !matches!(key, K::Z | K::Backspace) {
             return;
         }
         if m.command {
-            match (key, m.shift) {
-                (K::Z, false) => self.undo(),
-                (K::Z, true) => self.redo(),
-                (K::S, false) => self.save(),
-                (K::S, true) => self.dialog = Some(Dialog::SaveAs),
-                (K::O, false) => self.leave(Leaving::Open),
-                _ => {}
+            // With a native menu, the OS hands these keys to the menu, which runs
+            // the same action: running them here too would do it twice.
+            if !self.bar.native()
+                && let Some(action) = Self::shortcut_action(key, m)
+            {
+                self.apply(ctx, action);
             }
             return;
         }
@@ -1449,6 +1883,28 @@ impl App {
             K::ArrowLeft => self.feed(Input::LockAxis(Axis::Y)),
             K::ArrowUp => self.feed(Input::LockAxis(Axis::Z)),
             K::ArrowDown => self.feed(Input::LockNormal),
+            // The Roof tool reads these letters as the roof kind.
+            K::F | K::S | K::G | K::H | K::M
+                if self.typed.is_empty() && self.tool.roof_kind().is_some() =>
+            {
+                let kind = match key {
+                    K::F => "f",
+                    K::S => "s",
+                    K::G => "g",
+                    K::M => "m",
+                    _ => "h",
+                };
+                self.feed(Input::Typed(kind.into()));
+            }
+            // The Boolean tool reads these letters as the operation.
+            K::U | K::S | K::I if self.typed.is_empty() && self.tool.boolean_op().is_some() => {
+                let op = match key {
+                    K::U => "u",
+                    K::S => "s",
+                    _ => "i",
+                };
+                self.feed(Input::Typed(op.into()));
+            }
             // Letters that are units only count as tools with nothing typed.
             K::Space if self.typed.is_empty() => self.switch_tool(Tool::select),
             K::L if self.typed.is_empty() => self.switch_tool(Tool::line),
@@ -1731,7 +2187,13 @@ enum Dialog {
     Open,
     SaveAs,
     Export,
+    /// Picks an empty folder for a 3D Tiles tileset.
+    Export3dTiles,
     ImportCloud,
+    ImportFootprints,
+    ImportDem,
+    /// Saves the account data the server sent (Help > Account).
+    AccountData,
 }
 
 /// The ASPRS name of a LAS class (LAS 1.4). Literal keys, so that unused ones show.
@@ -1771,20 +2233,49 @@ struct QueuedCloud {
     hidden_classes: Vec<u8>,
 }
 
+/// What to do with a LAS whose header has been read.
+enum Fit {
+    Import,
+    /// The project has no CRS yet: the dialog sets it first.
+    Ask,
+    Refuse(String),
+}
+
+/// What `place_cloud` tells the user about how a cloud came in.
+struct ImportNotes {
+    no_crs: bool,
+    /// Already worded: from which CRS to which.
+    reprojected: Option<String>,
+}
+
+/// "EPSG:n", or the name of a CRS that has no code.
+fn crs_label(crs: &Crs) -> String {
+    crs.epsg()
+        .map_or_else(|| crs.name().to_owned(), |e| format!("EPSG:{e}"))
+}
+
 /// A LAS on its way to becoming a cache.
 struct CloudImport {
     queued: QueuedCloud,
+    no_crs: bool,
+    reprojected: Option<String>,
     progress: Arc<Progress>,
     done: Receiver<Result<CloudFile, ImportError>>,
 }
 
-/// The cache of `source` in `dir`, built first when there is none that opens.
+/// The cache of `source` in `dir` with its points in the CRS `target_epsg`, built first
+/// when there is none that opens.
 fn open_or_import_cloud(
     source: &Path,
     dir: &Path,
+    target_epsg: Option<u32>,
     progress: &Progress,
 ) -> Result<CloudFile, ImportError> {
-    let cache = wangungis_pointcloud::cache_path(source, dir).map_err(ImportError::Io)?;
+    let target = target_epsg
+        .map(|e| Crs::from_epsg(e).map_err(|e| ImportError::Reproject(e.to_string())))
+        .transpose()?;
+    let cache =
+        wangungis_pointcloud::cache_path(source, dir, target_epsg).map_err(ImportError::Io)?;
     if let Ok(file) = CloudFile::open(&cache) {
         // Mark it as used now, so pruning drops the caches nobody opens. Best effort.
         if let Ok(f) = std::fs::File::options().write(true).open(&cache) {
@@ -1792,7 +2283,7 @@ fn open_or_import_cloud(
         }
         return Ok(file);
     }
-    wangungis_pointcloud::import_las(source, &cache, progress)?;
+    wangungis_pointcloud::import_las(source, &cache, target.as_ref(), progress)?;
     CloudFile::open(&cache)
 }
 
@@ -1828,34 +2319,78 @@ impl Dialog {
                 .set_file_name(format!("{stem}.obj"))
                 .add_filter("Wavefront OBJ (.obj)", &["obj"])
                 .add_filter(t("format.filter_glb"), &["glb"])
-                .add_filter("glTF (.gltf)", &["gltf"])
                 .add_filter("STL (.stl)", &["stl"])
                 .add_filter("3MF (.3mf)", &["3mf"])
+                .add_filter("CityJSON (.city.json)", &["json"])
+                .add_filter("CityGML 2.0 (.gml)", &["gml"])
                 .save_file(),
+            Dialog::Export3dTiles => window
+                .set_title(t("dialog.export_3dtiles_title"))
+                .pick_folder(),
             Dialog::ImportCloud => window
                 .set_title(t("dialog.import_title"))
                 .add_filter(t("format.filter_las"), &["las", "LAS"])
                 .pick_file(),
+            Dialog::ImportFootprints => window
+                .set_title(t("dialog.footprint_title"))
+                .add_filter(
+                    "GeoJSON (.geojson, .json)",
+                    &["geojson", "json", "GEOJSON", "JSON"],
+                )
+                .add_filter("Shapefile (.shp)", &["shp", "SHP"])
+                .add_filter("DXF (.dxf)", &["dxf", "DXF"])
+                .pick_file(),
+            Dialog::AccountData => window
+                .set_title(t("account.export_title"))
+                .set_file_name("wangungis-account.json")
+                .add_filter("JSON (.json)", &["json"])
+                .save_file(),
+            Dialog::ImportDem => window
+                .set_title(t("dialog.dem_title"))
+                .add_filter("GeoTIFF (.tif, .tiff)", &["tif", "tiff", "TIF", "TIFF"])
+                .pick_file(),
             Dialog::Export => window
                 .set_title(t("dialog.export_title"))
                 .set_file_name(format!("{stem}.obj"))
-                .add_filter(t("format.filter_obj_multi"), &["obj"])
+                .add_filter("Wavefront OBJ (.obj)", &["obj"])
+                .add_filter("CityJSON (.city.json)", &["json"])
+                .add_filter("CityGML 2.0 (.gml)", &["gml"])
                 .save_file(),
         }
     }
 }
 
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 8] = [
+const FILE_FORMATS: [(&str, &str, &str); 11] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
     ("format.action_export", ".glb", "format.glb"),
-    ("format.action_export", ".gltf", "format.gltf"),
     ("format.action_export", ".stl", "format.stl"),
     ("format.action_export", ".3mf", "format.3mf"),
+    ("format.action_export", ".city.json", "format.cityjson"),
+    ("format.action_export", ".gml", "format.gml"),
     ("format.action_import", ".las", "format.las"),
+    (
+        "format.action_import",
+        ".geojson, .shp, .dxf",
+        "format.footprint",
+    ),
+    ("format.action_import", ".tif, .tiff", "format.dem"),
 ];
+
+/// Where a sidecar goes: `.prj` replaces the export's last extension (`house.obj` -> `house.prj`);
+/// anything else is appended to the full name (`house.obj.origin.json`), so formats do not clash.
+fn sidecar_path(target: &Path, suffix: &str) -> PathBuf {
+    let base = if suffix == ".prj" {
+        target.with_extension("")
+    } else {
+        target.to_path_buf()
+    };
+    let mut name = base.into_os_string();
+    name.push(suffix);
+    name.into()
+}
 
 /// Writes through a temporary file, so a failed write cannot damage `target`.
 fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1928,8 +2463,20 @@ impl eframe::App for App {
             ui.ctx()
                 .set_fonts(fonts::definitions(wangungis_i18n::current()));
         }
+        let ctx = ui.ctx().clone();
+        for action in self.bar.poll() {
+            self.apply(&ctx, action);
+        }
         self.shell(ui);
+        // After the frame, so that what it changed (Undo became possible) shows now.
+        let on = self.menu_state(&ctx);
+        self.bar.sync(on);
     }
+}
+
+/// The Tags panel's new-tag box. Fixed so that the tests can give it the keyboard.
+fn tag_name_id() -> egui::Id {
+    egui::Id::NULL.with("tag_name")
 }
 
 /// A square toolbar button drawn from `icons`. The tooltip and the accessible
@@ -1975,6 +2522,14 @@ impl App {
         if self.closing {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        let title = self.window_title();
+        if title != self.title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        let forward = std::mem::take(&mut self.forward);
+        ui.ctx().input_mut(|i| i.events.extend(forward));
         self.run_autosave(now);
         if self.autosave_stale {
             ui.ctx()
@@ -1986,49 +2541,35 @@ impl App {
             ui.ctx().input_mut(|i| i.events.clear());
         }
         self.handle_keys(ui.ctx());
+        if !self.bar.native() {
+            let on = self.menu_state(ui.ctx());
+            let picked = egui::Panel::top("menubar")
+                .show(ui, |ui| {
+                    egui::MenuBar::new()
+                        .ui(ui, |ui| {
+                            let picked = menu::show(ui, on);
+                            ui.label(format!(
+                                "{}{}",
+                                self.project_name(),
+                                if self.unsaved { " *" } else { "" }
+                            ));
+                            picked
+                        })
+                        .inner
+                })
+                .inner;
+            if let Some(action) = picked {
+                self.apply(ui.ctx(), action);
+            }
+        }
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                self.file_menu(ui);
-                ui.label(format!(
-                    "{}{}",
-                    self.source
-                        .path
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .map_or(t("toolbar.new_project").into(), |n| n.to_string_lossy()),
-                    if self.unsaved { " *" } else { "" }
-                ));
-                ui.separator();
-                for (label, icon, make) in [
-                    (
-                        t("toolbar.select"),
-                        Icon::Select,
-                        Tool::select as fn(f64) -> Tool,
-                    ),
-                    (t("toolbar.line"), Icon::Line, Tool::line),
-                    (t("toolbar.rectangle"), Icon::Rectangle, Tool::rectangle),
-                    (t("toolbar.circle"), Icon::Circle, Tool::circle),
-                    (t("toolbar.polygon"), Icon::Polygon, Tool::polygon),
-                    (t("toolbar.arc"), Icon::Arc, Tool::arc),
-                    (t("toolbar.push_pull"), Icon::PushPull, Tool::push_pull),
-                    (t("toolbar.offset"), Icon::Offset, Tool::offset),
-                    (t("toolbar.follow_me"), Icon::FollowMe, Tool::follow_me),
-                    (t("toolbar.tape"), Icon::Tape, Tool::tape),
-                    (t("toolbar.move"), Icon::Move, Tool::move_tool),
-                    (t("toolbar.rotate"), Icon::Rotate, Tool::rotate),
-                    (t("toolbar.scale"), Icon::Scale, Tool::scale),
-                    (t("toolbar.paint"), Icon::Paint, Tool::paint),
-                    (
-                        t("toolbar.cloud_slice"),
-                        Icon::CloudSlice,
-                        Tool::cloud_slice,
-                    ),
-                    (t("toolbar.cloud_move"), Icon::CloudMove, Tool::cloud_move),
-                    (t("toolbar.erase"), Icon::Eraser, Tool::eraser),
-                ] {
-                    if icon_button(ui, icon, label, self.tool.same_kind(&make(0.0)), true).clicked()
+                let ctx = ui.ctx().clone();
+                for (i, (key, icon, make)) in TOOLS.into_iter().enumerate() {
+                    if icon_button(ui, icon, t(key), self.tool.same_kind(&make(0.0)), true)
+                        .clicked()
                     {
-                        self.switch_tool(make);
+                        self.apply(&ctx, Action::Tool(i));
                     }
                 }
                 ui.separator();
@@ -2041,6 +2582,8 @@ impl App {
                 )
                 .clicked()
                 {
+                    // Not `apply`: a click took the keyboard from any text box, so this is the
+                    // project's undo, never a text box's.
                     self.undo();
                 }
                 if icon_button(
@@ -2103,16 +2646,13 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.fit_pending = true;
+                    self.apply(&ctx, Action::ZoomExtents);
                 }
                 ui.separator();
-                for (key, yaw, pitch) in camera::VIEWS {
+                for (i, (key, ..)) in camera::VIEWS.into_iter().enumerate() {
                     let icon = Icon::view(key).expect("every view has an icon");
-                    let clicked = icon_button(ui, icon, t(key), false, true).clicked();
-                    if clicked {
-                        self.orbit.yaw = yaw;
-                        self.orbit.pitch = pitch;
-                        self.camera_moved();
+                    if icon_button(ui, icon, t(key), false, true).clicked() {
+                        self.apply(&ctx, Action::View(i));
                     }
                 }
             });
@@ -2122,6 +2662,17 @@ impl App {
         }
         egui::Panel::bottom("hint").show(ui, |ui| {
             ui.label(self.tool.hint());
+        });
+        // Coordinates are always metres, whatever unit lengths are shown in.
+        let origin = self.scene.project().origin;
+        if let Some(o) = origin
+            && self.readout.as_ref().is_none_or(|r| r.epsg != o.epsg)
+        {
+            self.readout = Some(crs::Readout::new(o.epsg));
+        }
+        let coord = self.tool.preview().snap.map(|hit| {
+            let p = hit.snap.position;
+            crs::label([p.x, p.y, p.z], origin.as_ref(), self.readout.as_ref())
         });
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -2164,6 +2715,17 @@ impl App {
                     ui.label(hit_label(&hit));
                     ui.separator();
                 }
+                if let Some(coord) = &coord {
+                    ui.label(coord);
+                    ui.separator();
+                }
+                if let account::Gate::Warn(days) = self.account.gate() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(200, 120, 0),
+                        tf("account.expiry_warning", &[&days]),
+                    );
+                    ui.separator();
+                }
                 if let Some(e) = &self.error {
                     ui.colored_label(egui::Color32::RED, e);
                     ui.separator();
@@ -2181,17 +2743,11 @@ impl App {
                     ],
                 ));
                 ui.separator();
-                match self.scene.project().origin {
-                    Some(o) => ui.label(tf(
-                        "status.origin",
-                        &[
-                            &o.epsg,
-                            &format!("{:.3}", o.origin[0]),
-                            &format!("{:.3}", o.origin[1]),
-                            &format!("{:.3}", o.origin[2]),
-                        ],
-                    )),
-                    None => ui.label(t("status.no_origin")),
+                match (origin, &self.readout) {
+                    (Some(o), Some(r)) => ui
+                        .label(tf("status.crs", &[&o.epsg]))
+                        .on_hover_text(&r.name),
+                    _ => ui.label(t("status.no_origin")),
                 };
                 if self.split_on_open {
                     ui.separator();
@@ -2243,7 +2799,7 @@ impl App {
                 {
                     self.view_rect = rect;
                 }
-                if !self.modal() {
+                if !self.modal() && !self.account.locked() {
                     self.navigate(ui, &resp, size);
                     // The panels above were drawn before this input: show it now.
                     if self.pointer_input(&resp, rect, size) {
@@ -2433,67 +2989,6 @@ impl App {
             });
     }
 
-    /// The File menu. Every entry says what it reads or writes.
-    fn file_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t("menu.file"), |ui| {
-            let item = |ui: &mut egui::Ui, label: &str, hint: &str| {
-                let clicked = ui.button(label).on_hover_text(hint).clicked();
-                if clicked {
-                    ui.close();
-                }
-                clicked
-            };
-            if item(ui, t("menu.new"), t("menu.new_tip")) {
-                self.leave(Leaving::New);
-            }
-            if item(ui, t("menu.open"), t("menu.open_tip")) {
-                self.leave(Leaving::Open);
-            }
-            if item(ui, t("menu.save"), t("menu.save_tip")) {
-                self.save();
-            }
-            if item(ui, t("menu.save_as"), t("menu.save_as_tip")) {
-                self.dialog = Some(Dialog::SaveAs);
-            }
-            if item(ui, t("menu.export"), t("menu.export_tip")) {
-                self.dialog = Some(Dialog::Export);
-            }
-            if item(ui, t("menu.import_cloud"), t("menu.import_cloud_tip")) {
-                self.dialog = Some(Dialog::ImportCloud);
-            }
-            ui.separator();
-            if item(ui, t("menu.formats"), t("menu.formats_tip")) {
-                self.formats_open = true;
-            }
-            ui.separator();
-            // Fixed text in both languages, so that anyone can find it.
-            ui.menu_button("Bahasa / Language", |ui| {
-                for lang in Lang::ALL {
-                    let name = if lang.machine_draft() {
-                        format!("{} *", lang.native_name())
-                    } else {
-                        lang.native_name().to_owned()
-                    };
-                    let radio = ui.radio(wangungis_i18n::current() == lang, name);
-                    // Fixed text too: the draft language may be the one in doubt.
-                    let radio = if lang.machine_draft() {
-                        radio.on_hover_text(
-                            "Draf terjemahan mesin, belum ditinjau penutur asli.\nMachine-translated draft, not yet reviewed by a native speaker.",
-                        )
-                    } else {
-                        radio
-                    };
-                    if radio.clicked() {
-                        self.set_lang(lang);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.weak("* draf mesin / machine draft");
-            });
-        });
-    }
-
     /// How far an import has come, with its way out.
     fn import_window(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.cloud_import else {
@@ -2558,13 +3053,440 @@ impl App {
         self.formats_open = open;
     }
 
+    /// The account windows: the lock screen, and Help > Account.
+    fn account_windows(&mut self, ctx: &egui::Context) {
+        self.account.update(ctx);
+        if self.dialog.is_none()
+            && let Some(json) = self.account.take_export()
+        {
+            self.account_data = Some(json);
+            self.dialog = Some(Dialog::AccountData);
+        }
+        // The lock screen covers the Account window, and has the same answer.
+        if let Some(action) = self.account.lock_window(ctx) {
+            self.apply(ctx, action);
+        } else if !self.account.locked() {
+            self.account.account_window(ctx);
+        }
+    }
+
     fn modal(&self) -> bool {
-        self.recovery || self.leaving.is_some()
+        self.recovery
+            || self.leaving.is_some()
+            || self.crs_dialog.is_some()
+            || self.footprint_dialog.is_some()
+            || self.dem_dialog.is_some()
+    }
+
+    /// Nothing in the project yet: no file, no edit, no cloud read or coming.
+    fn blank_project(&self) -> bool {
+        self.source.path.is_none()
+            && !self.unsaved
+            && !self.scene.can_undo()
+            && self.scene.clouds.is_empty()
+            && self.cloud_import.is_none()
+            && self.cloud_queue.is_empty()
+            && !self
+                .crs_dialog
+                .as_ref()
+                .is_some_and(|d| d.pending.is_some())
+            && self.footprint_dialog.is_none()
+            && self.dem_dialog.is_none()
+    }
+
+    /// The File menu's coordinate system window.
+    // ponytail: the CRS is set only on a blank project. Ceiling: geolocating work that
+    // exists needs an origin write outside Hew's undo history (see `place_cloud`).
+    fn open_crs_dialog(&mut self) {
+        // One window at a time: it may hold a cloud.
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
+        {
+            return;
+        }
+        self.crs_dialog = Some(match self.scene.project().origin {
+            Some(o) => crs::CrsDialog::show_only(Some(o)),
+            None if self.blank_project() => crs::CrsDialog::edit(crs::Prefill::blank(), None),
+            None => crs::CrsDialog::show_only(None),
+        });
+    }
+
+    /// Reads a footprint file and opens the window that asks how it comes in.
+    fn open_footprints(&mut self, path: &Path) {
+        // The windows that ask something come first, one at a time.
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
+        {
+            return;
+        }
+        self.error = None;
+        self.notice = None;
+        let ext = |want| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(want))
+        };
+        let read = if ext("shp") {
+            wangungis_io::read_shapefile(path)
+        } else {
+            std::fs::read(path)
+                .map_err(|e| wangungis_io::FootprintError::Unreadable(e.to_string()))
+                .and_then(|bytes| {
+                    if ext("dxf") {
+                        wangungis_io::read_dxf(&bytes)
+                    } else {
+                        wangungis_io::read_geojson(&bytes)
+                    }
+                })
+        };
+        match read {
+            Ok(source) => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let epsg = self.scene.project().origin.map(|o| o.epsg);
+                self.footprint_dialog = Some(footprint::ImportDialog::new(name, source, epsg));
+            }
+            Err(e) => {
+                let (key, why) = match e {
+                    wangungis_io::FootprintError::Unreadable(why) => {
+                        ("footprint.read_unreadable", why)
+                    }
+                    wangungis_io::FootprintError::Parse(why) => ("footprint.read_parse", why),
+                };
+                self.error = Some(tf(key, &[&path.display(), &why]));
+            }
+        }
+    }
+
+    /// Reads a GeoTIFF DEM and opens the window that asks how it comes in.
+    // ponytail: read on the UI thread, like the footprints. Ceiling: a DEM near the
+    // 100 million pixel limit stalls the window for seconds (see ui/SPEC.md).
+    fn open_dem(&mut self, path: &Path) {
+        if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
+        {
+            return;
+        }
+        self.error = None;
+        self.notice = None;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match wangungis_io::read_geotiff(path) {
+            Ok(dem) => {
+                let epsg = self.scene.project().origin.map(|o| o.epsg);
+                self.dem_dialog = Some(dem::ImportDialog::new(name, dem, epsg));
+            }
+            Err(e) => self.error = Some(tf("dem.failed", &[&name, &e])),
+        }
+    }
+
+    /// The DEM window, and what it decided.
+    fn dem_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.dem_dialog.take() else {
+            return;
+        };
+        match d.show(ctx) {
+            dem::Answer::Open => self.dem_dialog = Some(d),
+            dem::Answer::Accept => self.dem_ok_with(d),
+            dem::Answer::Cancel => self.cancel_footprints(),
+        }
+    }
+
+    /// OK in the DEM window, which is only enabled for input that is valid.
+    fn dem_ok_with(&mut self, d: dem::ImportDialog) {
+        if let Some(job) = d.into_job() {
+            self.start_dem(job);
+        } else {
+            self.next_cloud_import();
+        }
+    }
+
+    /// Puts the terrain in the project, asking for its CRS first when it has none and
+    /// nothing in it. The imports held back by the DEM window go on unless the CRS
+    /// window now holds them.
+    fn start_dem(&mut self, job: dem::Job) {
+        if let Some(origin) = self.scene.project().origin {
+            self.place_dem(&job, origin);
+        } else if !self.blank_project() {
+            self.notice = None;
+            self.error = Some(tf("dem.crs_needs_origin", &[&job.name]));
+        } else if let Some((min, max)) = job.bbox() {
+            self.crs_dialog = Some(crs::CrsDialog::edit(
+                crs::prefill_box(Some(&job.from), min, max),
+                Some(crs::Pending::Dem(Box::new(job))),
+            ));
+        } else {
+            self.notice = None;
+            self.error = Some(tf("dem.failed", &[&job.name, &t("dem.empty")]));
+        }
+        self.next_cloud_import();
+    }
+
+    /// Cuts the DEM of `job` to terrain in the project, whose origin is `origin`: one
+    /// undo step.
+    fn place_dem(&mut self, job: &dem::Job, origin: ProjectOrigin) {
+        let patches = match wangungis_io::terrain(&job.dem, &job.from, &origin, job.step) {
+            Ok(p) if p.is_empty() => {
+                self.notice = None;
+                self.error = Some(tf("dem.failed", &[&job.name, &t("dem.empty")]));
+                return;
+            }
+            Ok(p) => p,
+            Err(e) => {
+                self.notice = None;
+                self.error = Some(tf("dem.failed", &[&job.name, &e]));
+                return;
+            }
+        };
+        let patches: Vec<_> = patches
+            .into_iter()
+            .map(|p| wangungis_tools::TerrainPatch {
+                tile: p.tile,
+                positions: p.positions,
+                triangles: p.triangles,
+            })
+            .collect();
+        match self.scene.add_terrain(&patches) {
+            Ok(report) => {
+                self.error = None;
+                if report.triangles > 0 {
+                    self.sync_edits();
+                    self.fit_pending = true;
+                }
+                self.notice = Some(tf("dem.added", &[&report.triangles, &report.failed.len()]));
+            }
+            Err(e) => {
+                self.notice = None;
+                self.error = Some(tf("dem.failed", &[&job.name, &e]));
+            }
+        }
+    }
+
+    /// The footprint window, and what it decided.
+    fn footprint_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.footprint_dialog.take() else {
+            return;
+        };
+        match d.show(ctx) {
+            footprint::Answer::Open => self.footprint_dialog = Some(d),
+            footprint::Answer::Accept(job) => self.start_footprints(*job),
+            footprint::Answer::Cancel => self.cancel_footprints(),
+        }
+    }
+
+    /// Cancel in the footprint window: nothing is imported, and the imports it held
+    /// back go on.
+    fn cancel_footprints(&mut self) {
+        self.notice = Some(t("cloud.cancelled").into());
+        self.next_cloud_import();
+    }
+
+    /// Puts the footprints in the project, asking for its CRS first when it has none
+    /// and nothing in it. The imports held back by the footprint window go on unless the
+    /// CRS window now holds them.
+    fn start_footprints(&mut self, job: footprint::Job) {
+        if let Some(origin) = self.scene.project().origin {
+            self.place_footprints(&job, origin);
+        } else if !self.blank_project() {
+            // Work but no origin: Hew's history has no room for one under it.
+            self.error = Some(tf("footprint.crs_needs_origin", &[&job.name]));
+        } else if let Some((min, max)) = job.bbox() {
+            self.crs_dialog = Some(crs::CrsDialog::edit(
+                crs::prefill_box(Some(&job.from), min, max),
+                Some(crs::Pending::Footprints(Box::new(job))),
+            ));
+        } else {
+            // No vertex with finite coordinates: nothing to place.
+            self.error = Some(t("footprint.none").into());
+        }
+        self.next_cloud_import();
+    }
+
+    /// Extrudes the footprints of `job` in the project, whose origin is `origin`: one
+    /// undo step.
+    fn place_footprints(&mut self, job: &footprint::Job, origin: ProjectOrigin) {
+        let built = footprint::build(job, &origin);
+        match self.scene.add_footprints(&built.prisms) {
+            Ok(report) => {
+                let mut skipped = built.skipped;
+                skipped.extend(report.failed.iter().map(|(_, e)| footprint::refused_key(e)));
+                // A prism the scene refused did not get a height at all.
+                let defaulted = built
+                    .defaulted
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, d)| **d && !report.failed.iter().any(|(f, _)| f == i))
+                    .count();
+                if report.added > 0 {
+                    self.sync_edits();
+                    self.fit_pending = true;
+                }
+                self.notice = Some(footprint::report(report.added, &skipped, defaulted));
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// What the one selected object says about itself: its `wangungis` attributes.
+    fn entity_rows(&self) -> Option<Vec<(String, String)>> {
+        let (tile, nodes) = self.tool.picked_nodes()?;
+        let [node] = nodes[..] else {
+            return None;
+        };
+        let doc = self.scene.project().tiles.get(&tile)?;
+        Some(footprint::entity_rows(doc, node))
+    }
+
+    /// Entity Info: shown while exactly one object is selected. Read-only.
+    fn info_window(&mut self, ctx: &egui::Context) {
+        let Some(rows) = self.entity_rows() else {
+            return;
+        };
+        egui::Window::new(t("info.title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -40.0))
+            .show(ctx, |ui| {
+                if rows.is_empty() {
+                    ui.weak(t("info.none"));
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("entity-info")
+                            .max_col_width(260.0)
+                            .show(ui, |ui| {
+                                for (key, value) in &rows {
+                                    ui.label(key);
+                                    ui.add(egui::Label::new(value).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+    }
+
+    /// What the footprint window's OK button does, as far as the input allows.
+    #[cfg(test)]
+    fn footprint_ok(&mut self) {
+        let Some(mut d) = self.footprint_dialog.take() else {
+            return;
+        };
+        match d.take_job() {
+            Ok(job) => self.start_footprints(job),
+            Err(_) => self.footprint_dialog = Some(d),
+        }
+    }
+
+    /// What the footprint window's Cancel button does.
+    #[cfg(test)]
+    fn footprint_cancel(&mut self) {
+        if self.footprint_dialog.take().is_some() {
+            self.cancel_footprints();
+        }
+    }
+
+    /// What the DEM window's OK button does, as far as the input allows.
+    #[cfg(test)]
+    fn dem_ok(&mut self) {
+        if self
+            .dem_dialog
+            .as_ref()
+            .is_some_and(|d| d.validate().is_ok())
+            && let Some(d) = self.dem_dialog.take()
+        {
+            self.dem_ok_with(d);
+        }
+    }
+
+    /// What the DEM window's Cancel button does.
+    #[cfg(test)]
+    fn dem_cancel(&mut self) {
+        if self.dem_dialog.take().is_some() {
+            self.cancel_footprints();
+        }
+    }
+
+    /// What the dialog's OK button does, as far as the input allows.
+    #[cfg(test)]
+    fn crs_ok(&mut self) {
+        let Some(d) = self.crs_dialog.take() else {
+            return;
+        };
+        match d.resolve() {
+            Ok(origin) => self.accept_crs(d, origin),
+            Err(_) => self.crs_dialog = Some(d),
+        }
+    }
+
+    /// Starts the project over on `origin`, then imports the cloud that waited,
+    /// reprojected to it.
+    fn accept_crs(&mut self, mut d: crs::CrsDialog, origin: ProjectOrigin) {
+        match Project::new(Some(origin)) {
+            Ok(project) => {
+                let queue = std::mem::take(&mut self.cloud_queue);
+                self.adopt(Scene::new(project));
+                self.cloud_queue = queue;
+                self.unsaved = true;
+                self.autosave_stale = true;
+                match d.pending.take() {
+                    Some(crs::Pending::Cloud(b)) => {
+                        let (header, queued) = *b;
+                        self.start_import(queued, header);
+                    }
+                    Some(crs::Pending::Footprints(job)) => self.place_footprints(&job, origin),
+                    Some(crs::Pending::Dem(job)) => self.place_dem(&job, origin),
+                    None => {}
+                }
+                self.next_cloud_import();
+            }
+            Err(e) => {
+                self.error = Some(tf("error.origin_failed", &[&format!("{e:?}")]));
+                self.crs_dialog = Some(d);
+            }
+        }
+    }
+
+    /// The coordinate system window, and what it decided.
+    fn crs_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.crs_dialog.take() else {
+            return;
+        };
+        match d.show(ctx) {
+            crs::Answer::Open => self.crs_dialog = Some(d),
+            crs::Answer::Close => {}
+            crs::Answer::Accept(origin) => self.accept_crs(d, origin),
+            crs::Answer::Cancel => self.cancel_crs(&d),
+        }
+    }
+
+    /// Cancel on a dialog that holds a cloud cancels the import, and the ones behind it.
+    fn cancel_crs(&mut self, d: &crs::CrsDialog) {
+        match &d.pending {
+            Some(crs::Pending::Cloud(_)) => {
+                self.notice = Some(t("cloud.cancelled").into());
+                self.cloud_queue.clear();
+            }
+            Some(crs::Pending::Footprints(_) | crs::Pending::Dem(_)) => {
+                self.notice = Some(t("cloud.cancelled").into());
+            }
+            None => {}
+        }
+        self.next_cloud_import();
     }
 
     /// The questions that must be answered before going on.
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.formats_window(ctx);
+        if self.validation.open
+            && let Some((tile, node)) = self.validation.show(ctx, self.scene.project())
+        {
+            self.outline_pick(tile, node);
+        }
+        self.about_window(ctx);
+        self.crs_window(ctx);
+        self.footprint_window(ctx);
+        self.dem_window(ctx);
+        self.info_window(ctx);
+        self.account_windows(ctx);
         self.poll_cloud_import();
         self.import_window(ctx);
         let window = |title: &str| {
@@ -2785,6 +3707,21 @@ mod tests {
         assert_eq!(t(&new, "/d/b.hew", true), PathBuf::from("/d/b.hew"));
         assert_eq!(t(&new, "/d/b", true), PathBuf::from("/d/b.hew"));
         assert_eq!(t(&new, "/d/b.hew", false), PathBuf::from("/d/b.wangun"));
+    }
+
+    #[test]
+    fn sidecar_path_swaps_the_last_extension() {
+        let p = |t: &str, s: &str| sidecar_path(Path::new(t), s);
+        assert_eq!(p("/a/house.obj", ".prj"), Path::new("/a/house.prj"));
+        assert_eq!(p("/a/my.house.glb", ".prj"), Path::new("/a/my.house.prj"));
+        assert_eq!(
+            p("/a/house.obj", ".origin.json"),
+            Path::new("/a/house.obj.origin.json")
+        );
+        assert_ne!(
+            p("/a/house.stl", ".origin.json"),
+            p("/a/house.obj", ".origin.json")
+        );
     }
 
     #[test]

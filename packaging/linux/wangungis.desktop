@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=WangunGIS
+Comment=3D modeling for buildings and city models
+Exec=wangungis %f
+Icon=wangungis
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;

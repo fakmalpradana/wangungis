@@ -2,7 +2,7 @@
 
 WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LOD3. It follows a SketchUp-like workflow: draw faces, then Push/Pull them into solids. It runs on Windows, macOS and Linux from one Rust codebase (egui/eframe for the UI, wgpu for rendering). LAS point clouds can be imported and used as a reference to model on top of.
 
-**Status: pre-release / beta (v0.1.0, not yet published).** Expect rough edges, and keep backups of anything that matters.
+**Status: pre-release / beta (v0.2.0, not yet published).** Expect rough edges, and keep backups of anything that matters.
 
 ## Features
 
@@ -30,8 +30,15 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Snap to points while drawing, per-cloud point size, translate the cloud to align it
 - Slice box (clip to an area) to isolate one building
 
+**Terrain**
+- Import a single-band GeoTIFF DEM (File > Import DEM) as a terrain surface, thinned by a grid step to at most 500,000 triangles, in one undo step
+
+**Building footprints**
+- Import GeoJSON, Shapefile and DXF polygons as LOD1 blocks (File > Import building footprints), with height from an attribute or a fixed value, reprojected to the project CRS, in one undo step
+- Entity Info panel lists the attributes of the selected building
+
 **Files**
-- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`
+- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf` and CityJSON (`.city.json`)
 - Autosave every 60 seconds with crash recovery, and prompts before discarding unsaved changes
 
 **Languages**
@@ -41,9 +48,11 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 
 Download the archive for your OS from the [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases) page. Archives are named `wangungis-<commit>-<os>.tar.gz` (Linux, macOS) or `.zip` (Windows), each with a matching `.sha256` file. Builds are unsigned.
 
+Installers (`.dmg`, Windows setup `.exe`, `.deb`) are also on the Releases page; see the [installation guide](docs/user/instalasi.md) (Indonesian).
+
 **Windows (x86_64).** Extract the zip and run `wangungis.exe`. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. If you get an error about `VCRUNTIME140.dll`, install the Microsoft Visual C++ Redistributable (x64).
 
-**macOS (Apple Silicon only).** There is no Intel build yet. The binary is not notarized, so remove the quarantine flag, or right-click it and choose **Open**:
+**macOS (Apple Silicon only).** There is no Intel build yet. The binary is not notarized, so remove the quarantine flag (right-click → Open no longer works on macOS 15 and later):
 
 ```bash
 tar -xzf wangungis-<commit>-macos-arm64.tar.gz
@@ -78,7 +87,9 @@ cargo build --release -p wangungis --locked
 
 - Push/Pull preview is an outline, not a solid.
 - File dialogs on Windows and Linux have not been tested by a human yet.
-- Point clouds: `.las` only (no `.laz`), no reprojection (a different EPSG is rejected), no per-class filtering, and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
+- Footprints: GeoJSON, Shapefile and DXF polygons only (no points or lines). In DXF only closed polylines and circles in model space count; blocks (`INSERT`), hatches and open lines are skipped, a polygon with a hole must be drawn as separate shapes, and the file carries no CRS, so you choose the EPSG. Blocks always start at z = 0: heights in the file are not read as elevation. A polygon whose rings touch itself, or that is too small, is skipped and counted in the status bar. The project CRS cannot be set after work exists, so a project with drawings but no CRS refuses the import; import into an empty project. Entity Info is read-only.
+- DEM: single-band GeoTIFF only, at most 100 million pixels and 500,000 triangles after thinning. Heights are used as they are (no vertical datum change), buildings are not placed on the terrain, and the file is read on the UI thread. Like footprints, it needs a project without work or with a CRS.
+- Point clouds: `.las` only (no `.laz`), X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), no per-class filtering, and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
 - 14 of the 16 UI languages are unreviewed machine drafts. Arabic is not laid out right-to-left.
 - While a component is open for editing, its other copies are hidden.
 - You cannot draw on a plane that has geometry on the other side of a group boundary.
@@ -99,3 +110,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and workflow, and [ROADMAP.md](
 ## License
 
 [AGPL-3.0-only](LICENSE). The bundled Noto fonts are licensed under the SIL Open Font License 1.1 (see `ui/fonts/OFL-*.txt`).
+
+The name WangunGIS and its logo are not covered by the AGPL: see [TRADEMARK.md](TRADEMARK.md). Forks are welcome under their own name. Anyone who distributes a modified build, or runs it as a network service, must give its users the complete source (AGPL sections 6 and 13). Download official builds only from [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases) and check the `.sha256`.

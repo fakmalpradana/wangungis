@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["i18n", "scene", "render", "tools", "io", "pointcloud", "ui"]
+members = ["i18n", "scene", "render", "tools", "io", "pointcloud", "geo", "lod", "account", "ui"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/fakmalpradana/wangungis"
@@ -17,6 +17,9 @@ wangungis-render = { path = "render" }
 wangungis-tools = { path = "tools" }
 wangungis-io = { path = "io" }
 wangungis-pointcloud = { path = "pointcloud" }
+wangungis-geo = { path = "geo" }
+wangungis-lod = { path = "lod" }
+wangungis-account = { path = "account" }
 kernel = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
 tessellate = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
 inference = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
@@ -28,9 +31,37 @@ rfd = "0.17"
 las = "0.11"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 bytemuck = { version = "1", features = ["derive"] }
+# Native menu bar on macOS and Windows only; Linux uses the egui menu (ADR-013).
+muda = { version = "0.22", default-features = false }
+winit = { version = "0.30", default-features = false }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 pollster = "1"
 proptest = "1"
+# Straight skeleton for roofs on general footprints (ADR-016). Only the `lod` crate uses it.
+geo-straight-skeleton = "=0.1.1"
 # Already in the tree through `kernel`, with the same features (ADR-006).
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+quick-xml = "0.41"
 zip = { version = "9", default-features = false }
+# Pure-Rust CRS engine (ADR-012). Only the `geo` crate calls these.
+proj4rs = "0.3.1"
+crs-definitions = "0.6.0"
+proj4wkt = "0.2.0"
+# Footprint import (ADR-012, "dependensi impor"). Only the `io` crate uses these.
+geojson = { version = "1.0.0", default-features = false }
+shapefile = "0.9.0"
+i_overlay = "9.2.1"
+dxf = "0.6.2"
+# GeoTIFF DEM reading (ADR-012). Only the `io` crate uses it; pure-Rust codecs only.
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
+# Account client (ADR-015). Only the `account` crate uses these.
+# rustls with the `ring` provider (no cmake/NASM); ureq gets it explicitly, no global default.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ed25519-dalek = "3"
+sha2 = "0.11"
+base64 = "0.22"
+keyring = { version = "3", default-features = false }
+uuid = { version = "1", features = ["v4"] }

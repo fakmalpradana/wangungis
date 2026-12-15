@@ -110,12 +110,14 @@ Kriteria keluar:
 
 Fitur: #30, #37, #48, #57–#62, #65–#66, #82, #84–#85, #91, #94.
 
+Yang selesai di v0.2: #48, #57–#61, #65–#66, #82, #84, dan #91 (sebagian). Mesin CRS memakai `proj4rs` lewat crate `geo` ([ADR-012](../adr/ADR-012-crs.md)), bukan PROJ/GDAL. Impor DXF baru mencakup polyline tertutup dan lingkaran; garis terbuka dan INSERT menjadi issue GitHub #67. Yang dipindah menjadi issue GitHub: #37 (culling dan instancing) menjadi issue GitHub #71, #94 (CLI headless) menjadi issue GitHub #72, #30 (uji inference skala UTM) menjadi issue GitHub #73, #85 (impor CityJSON + round-trip) menjadi issue GitHub #74 (butuh pin Hew baru untuk semantik per face), dan #62 (impor OSM) menjadi issue GitHub #75.
+
 Kriteria keluar:
-- Impor 10.000 footprint (GeoJSON/Shapefile) + atribut tinggi menjadi LOD1 dalam ≤ 30 detik di M4.
-- Proyek dengan EPSG:32748/32749 (UTM zona Indonesia) dan EPSG:28992 (NL) bekerja tanpa drift (S2 sebagai test regresi).
-- Ekspor CityJSON 2.0 lolos `cjval` dan `val3dity` 100%.
-- Round-trip tile 3D BAG: impor → simpan → ekspor tanpa kehilangan atribut atau semantik.
-- FPS orbit ≥ 60 pada 1M face.
+- Impor 10.000 footprint (GeoJSON/Shapefile) + atribut tinggi menjadi LOD1 dalam ≤ 30 detik di M4. **Tercapai**: 0,16 detik (test mode rilis, Apple Silicon).
+- Proyek dengan EPSG:32748/32749 (UTM zona Indonesia) dan EPSG:28992 (NL) bekerja tanpa drift (S2 sebagai test regresi). **Tercapai**: UTM, TM-3, dan 3857 dalam 0,07 mm dari PROJ, EPSG:28992 dalam 6 mm (test di crate `geo`, proj4rs).
+- Ekspor CityJSON 2.0 lolos `cjval` dan `val3dity` 100%. **Tercapai**: job CI `validate-lod`.
+- Round-trip tile 3D BAG: impor → simpan → ekspor tanpa kehilangan atribut atau semantik. **Dipindah** ke versi dengan impor CityJSON (issue GitHub #74).
+- FPS orbit ≥ 60 pada 1M face. **Belum** diukur (issue GitHub #71).
 - Rilis `v0.2.0`.
 
 ## v0.3 — LOD2

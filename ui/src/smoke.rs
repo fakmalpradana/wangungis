@@ -60,15 +60,31 @@ struct Driver {
     ctx: egui::Context,
     app: App,
     time: f64,
+    /// Every text the last frame drew, one per line.
+    text: String,
+    /// Viewport commands the last frame sent, as `Debug` text.
+    commands: Vec<String>,
+    /// Texts the last frame put on the clipboard.
+    copied: Vec<String>,
 }
 
 impl Driver {
     /// `None` without a GPU.
     fn start() -> Option<Self> {
+        Self::start_with(account::Account::off())
+    }
+
+    /// With the account gate `account` stands for.
+    fn start_with(account: account::Account) -> Option<Self> {
+        let mut app = App::with_render_state(render_state()?);
+        app.account = account;
         let mut d = Driver {
             ctx: egui::Context::default(),
-            app: App::with_render_state(render_state()?),
+            app,
             time: 0.0,
+            text: String::new(),
+            commands: Vec::new(),
+            copied: Vec::new(),
         };
         // Panels take their size from the frame before: let the layout settle.
         for _ in 0..3 {
@@ -90,6 +106,29 @@ impl Driver {
         // Only the 3D view is under test, nothing paints the egui output.
         let mut output = self.ctx.run_ui(input, |ui| app.shell(ui));
         output.textures_delta.clear();
+        self.commands = output
+            .viewport_output
+            .values()
+            .flat_map(|v| v.commands.iter().map(|c| format!("{c:?}")))
+            .collect();
+        self.copied = output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        self.text = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     }
 
     /// A frame, and the text it drew with where it sits.
@@ -1245,7 +1284,7 @@ fn export_by_the_name_chosen() {
     assert!(!dir.join("kosong.obj").exists());
 
     draw_a_box(&mut d);
-    for name in ["m.obj", "m.glb", "m.gltf", "m.stl", "m.3mf"] {
+    for name in ["m.obj", "m.glb", "m.stl", "m.3mf", "m.city.json"] {
         d.app.dialog = Some(Dialog::Export);
         d.answer_dialog(Some(&dir.join(name)));
         assert_eq!(d.app.error, None, "{name}");
@@ -1254,11 +1293,56 @@ fn export_by_the_name_chosen() {
             "{name}"
         );
     }
+    let city: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("m.city.json")).unwrap()).unwrap();
+    assert_eq!(city["type"], "CityJSON");
+    assert_eq!(city["CityObjects"].as_object().unwrap().len(), 1);
     let saved_obj = std::fs::read(dir.join("m.obj")).unwrap();
     // The file window asked: replacing is fine.
     d.app.export_to(&dir.join("m.obj"));
     assert_eq!(d.app.error, None);
     assert_eq!(std::fs::read(dir.join("m.obj")).unwrap(), saved_obj);
+
+    // No origin, no georeference files.
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.ends_with(".prj") || n.ends_with(".origin.json"))
+    );
+
+    // With one, an OBJ gets both, named after it; CityJSON gets none.
+    let origin = ProjectOrigin {
+        epsg: 32749,
+        origin: [434_000.0, 9_312_000.0, 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(origin)).unwrap()));
+    draw_a_box(&mut d);
+    d.app.export_to(&dir.join("g.obj"));
+    assert_eq!(d.app.error, None);
+    assert!(dir.join("g.prj").exists() && dir.join("g.obj.origin.json").exists());
+    d.app.export_to(&dir.join("g.stl"));
+    assert!(dir.join("g.stl.origin.json").exists() && dir.join("g.obj.origin.json").exists());
+    d.app.export_to(&dir.join("g.city.json"));
+    assert!(!dir.join("g.city.prj").exists());
+    d.app.export_to(&dir.join("g.gml"));
+    assert!(d.app.error.is_none(), "{:?}", d.app.error);
+    let gml = std::fs::read_to_string(dir.join("g.gml")).unwrap();
+    assert!(gml.contains("<core:CityModel") && !dir.join("g.gml.origin.json").exists());
+    // A sidecar that cannot be written is reported, the mesh stays.
+    std::fs::create_dir(dir.join("h.prj")).unwrap();
+    d.app.export_to(&dir.join("h.obj"));
+    assert!(d.app.error.is_some() && d.app.notice.is_none());
+    assert!(dir.join("h.obj").exists());
+    assert!(d.app.error.as_ref().unwrap().contains("h.prj"));
+    assert!(
+        dir.join("h.obj.origin.json").exists(),
+        "the other sidecar is still tried"
+    );
 
     d.app.export_to(&dir.join("m.dxf"));
     assert!(d.app.error.is_some(), "not a format");
@@ -1266,17 +1350,73 @@ fn export_by_the_name_chosen() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 3D Tiles goes into an empty folder only.
+#[test]
+fn export_3dtiles_to_an_empty_folder() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("tiles3d");
+    let origin = ProjectOrigin {
+        epsg: 32749,
+        origin: [434_000.0, 9_312_000.0, 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(origin)).unwrap()));
+    draw_a_box(&mut d);
+    d.app.dialog = Some(Dialog::Export3dTiles);
+    d.answer_dialog(Some(&dir));
+    assert_eq!(d.app.error, None);
+    assert!(dir.join("tileset.json").exists());
+    assert!(dir.join("tiles").join("0_0.glb").exists());
+    // Now it is not empty.
+    d.app.export_3dtiles_to(&dir);
+    assert!(d.app.error.is_some() && d.app.notice.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The formats window lists every format the app really writes.
 #[test]
 fn the_formats_window_tells_the_truth() {
     for format in wangungis_io::FORMATS {
-        assert!(
-            FILE_FORMATS
-                .iter()
-                .any(|(_, f, _)| *f == format!(".{format}")),
-            "{format}"
-        );
+        let ext = if format == "cityjson" {
+            ".city.json".to_owned()
+        } else {
+            format!(".{format}")
+        };
+        assert!(FILE_FORMATS.iter().any(|(_, f, _)| *f == ext), "{format}");
     }
+}
+
+/// The Model check window opens from the menu, counts the solids, and re-checks
+/// after an edit while open.
+#[test]
+fn the_model_check_window_counts_solids_and_follows_edits() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::Validate);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let status = |problems: usize, checked: usize| tf("validate.status", &[&problems, &checked]);
+    assert!(d.text.contains(&status(0, 1)), "{}", d.text);
+    assert!(d.text.contains(t("validate.note")), "{}", d.text);
+    // A second box while the window is open: the count follows.
+    use egui::Key as K;
+    d.letter(K::M, "m");
+    d.click([4.5, 4.0, 3.0]);
+    d.letter(K::C, "c");
+    d.key(K::ArrowRight);
+    d.hover([10.0, 4.0, 3.0]);
+    d.value("7");
+    d.frame(vec![]);
+    assert!(d.text.contains(&status(0, 2)), "{}", d.text);
+    // Another project: the old report goes.
+    d.app.adopt(Scene::new(Project::new(None).unwrap()));
+    for _ in 0..2 {
+        d.frame(vec![]);
+    }
+    assert!(!d.text.contains(&status(0, 2)), "{}", d.text);
 }
 
 /// A LAS of a green roof at 12 m over a 40 x 40 m square, 1 m apart, far from zero.
@@ -1328,6 +1468,20 @@ fn settle_clouds(d: &mut Driver) {
     loop {
         d.frame(vec![]);
         d.frame(vec![]);
+        // The first LAS of a new project asks for its CRS: say yes to what it suggests.
+        if d.app
+            .crs_dialog
+            .as_ref()
+            .is_some_and(|c| c.pending.is_some())
+        {
+            d.app.crs_ok();
+            assert!(
+                d.app.crs_dialog.is_none(),
+                "the dialog refused the LAS's own suggestion"
+            );
+            // The cloud was placed outside a frame: let one plan its reads first.
+            continue;
+        }
         if d.app.cloud_import.is_none()
             && d.app.cloud_queue.is_empty()
             && !d.app.scene.clouds.busy()
@@ -1529,13 +1683,15 @@ fn a_las_that_cannot_come_in() {
             .is_some_and(|n| n.contains("origin"))
     );
 
-    // Another zone next to it: refused.
+    // Another zone next to it: reprojected to the first cloud's.
     let other = dir.join("utm49.las");
     write_roof_las(&other, Some(32749));
     d.app.import_cloud(other);
     settle_clouds(&mut d);
-    assert!(d.app.error.as_deref().is_some_and(|e| e.contains("32749")));
-    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 2);
+    let info = &d.app.scene.clouds.clouds()[1].info;
+    assert_eq!((info.epsg, info.source_epsg), (Some(32748), Some(32749)));
 
     // Moving on from the project stops what was under way.
     d.app.error = None;
@@ -2218,6 +2374,97 @@ fn a_rod_out_of_a_wall() {
     assert_eq!(d.app.error, None);
 }
 
+/// The Roof tool through the app: the letters pick the kind instead of a tool,
+/// a click on the top and a typed height make a gable, one undo takes it back.
+#[test]
+fn roof_tool_makes_a_gable_and_undo_restores() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let roof = |d: &Driver| {
+        let doc = &d.app.scene.project().tiles[&TileKey::ORIGIN];
+        let o = doc.visible_object_ids()[0];
+        doc.attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(o)))
+            .ok()
+            .flatten()
+            .and_then(|dict| dict.get(wangungis_scene::NS)?.get("roof").cloned())
+    };
+    let before = d.counts();
+    d.app.switch_tool(Tool::roof);
+    d.letter(K::H, "h");
+    assert_eq!(d.app.tool.roof_kind(), Some(wangungis_tools::RoofKind::Hip));
+    d.letter(K::M, "m");
+    assert_eq!(
+        d.app.tool.roof_kind(),
+        Some(wangungis_tools::RoofKind::Mansard)
+    );
+    d.letter(K::G, "g");
+    assert_eq!(
+        d.app.tool.roof_kind(),
+        Some(wangungis_tools::RoofKind::Gable)
+    );
+    assert!(
+        d.app.tool.hint().contains("Pelana"),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([4.5, 4.0, 3.0]);
+    assert!(d.app.tool.busy(), "the top is picked");
+    d.value("2");
+    assert_eq!(solids(&d), 1);
+    assert_eq!(roof(&d), Some(kernel::AttrValue::Text("gable".into())));
+    d.dump("roof-gable");
+    d.app.undo();
+    assert_eq!(roof(&d), None);
+    assert_eq!(d.counts(), before);
+}
+
+/// The Boolean tool through the app: the letters pick the operation, two clicks
+/// join two boxes into one solid, one undo gives both boxes back.
+#[test]
+fn boolean_tool_joins_two_boxes_and_undo_restores() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    // A second box against the east wall of the first.
+    d.letter(K::R, "r");
+    d.click([7.0, 2.0, 0.0]);
+    d.hover([9.0, 4.0, 0.0]);
+    d.value("4;4");
+    d.letter(K::P, "p");
+    d.click([9.0, 4.0, 0.0]);
+    d.value("3");
+    assert_eq!(solids(&d), 2);
+    let before = d.counts();
+    d.app.switch_tool(Tool::boolean);
+    d.letter(K::S, "s");
+    assert_eq!(
+        d.app.tool.boolean_op(),
+        Some(wangungis_tools::BooleanOp::Subtract)
+    );
+    d.letter(K::U, "u");
+    assert_eq!(
+        d.app.tool.boolean_op(),
+        Some(wangungis_tools::BooleanOp::Union)
+    );
+    assert!(
+        d.app.tool.hint().contains("gabung"),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([4.5, 4.0, 3.0]);
+    assert!(d.app.tool.busy(), "the first solid is picked");
+    d.click([9.0, 4.0, 3.0]);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.tool.busy());
+    assert_eq!(solids(&d), 1);
+    d.dump("boolean-union");
+    d.app.undo();
+    assert_eq!(d.counts(), before);
+}
+
 /// Uji asap step 20 without a big file: a long rectangle, and one past the border
 /// of its tile.
 #[test]
@@ -2469,16 +2716,1662 @@ fn opening_a_cached_cloud_marks_its_cache_as_recently_used() {
     let source = dir.join("atap.las");
     write_roof_las(&source, None);
     let progress = wangungis_pointcloud::Progress::default();
-    let cache = wangungis_pointcloud::cache_path(&source, &dir).unwrap();
-    super::open_or_import_cloud(&source, &dir, &progress).unwrap();
+    let cache = wangungis_pointcloud::cache_path(&source, &dir, None).unwrap();
+    super::open_or_import_cloud(&source, &dir, None, &progress).unwrap();
 
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
     let f = std::fs::File::options().write(true).open(&cache).unwrap();
     f.set_modified(old).unwrap();
     drop(f);
-    super::open_or_import_cloud(&source, &dir, &progress).unwrap();
+    super::open_or_import_cloud(&source, &dir, None, &progress).unwrap();
 
     let modified = std::fs::metadata(&cache).unwrap().modified().unwrap();
     assert!(modified > old + std::time::Duration::from_secs(24 * 3600));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// M2: a new project gets its CRS and origin through the dialog, and the status bar
+/// reads in them.
+#[test]
+fn the_crs_dialog_sets_the_origin_of_a_new_project() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    assert_eq!(d.app.scene.project().origin, None);
+    d.app.open_crs_dialog();
+    d.frame(vec![]);
+    let dialog = d.app.crs_dialog.as_mut().expect("the window opened");
+    assert!(matches!(dialog.kind, crs::Kind::Edit));
+    dialog.set_query("32749");
+    dialog.mode = crs::Mode::LatLon;
+    dialog.a = "-7.80".into();
+    dialog.b = "110.36".into();
+    d.frame(vec![]);
+    d.app.crs_ok();
+    d.frame(vec![]);
+    assert!(d.app.crs_dialog.is_none());
+    let origin = d.app.scene.project().origin.expect("the origin was set");
+    assert_eq!(origin.epsg, 32749);
+    assert!((4.0e5..4.8e5).contains(&origin.origin[0]), "{origin:?}");
+    assert!(d.text.contains("EPSG:32749"), "{}", d.text);
+
+    // A corner under the pointer reads in E, N, Z and in latitude and longitude.
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.hover([2.0, 2.0, 0.0]);
+    d.frame(vec![]);
+    let want = format!(
+        "E {:.3}  N {:.3}  Z 0.000",
+        origin.origin[0] + 2.0,
+        origin.origin[1] + 2.0
+    );
+    assert!(d.text.contains(&want), "{want} not in {}", d.text);
+    assert!(d.text.contains("°, "), "{}", d.text);
+
+    // Once set, the window only shows.
+    d.app.open_crs_dialog();
+    assert!(matches!(
+        d.app.crs_dialog.as_ref().map(|c| &c.kind),
+        Some(crs::Kind::Show(Some(_)))
+    ));
+}
+
+/// Without an origin the readout is local metres, and a project with work in it
+/// cannot be given a CRS in this version.
+#[test]
+fn a_project_with_work_only_shows_that_it_has_no_crs() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.hover([2.0, 2.0, 0.0]);
+    d.frame(vec![]);
+    assert!(d.text.contains("x 2.000  y 2.000  z 0.000"), "{}", d.text);
+    d.app.open_crs_dialog();
+    // A window is laid out on its first frame and drawn on the next.
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.text.contains(t("crs.locked_new_only")), "{}", d.text);
+    assert!(matches!(
+        d.app.crs_dialog.as_ref().map(|c| &c.kind),
+        Some(crs::Kind::Show(None))
+    ));
+    // Valid-looking fields change nothing on a window that only shows.
+    let dialog = d.app.crs_dialog.as_mut().unwrap();
+    dialog.selected = Some(32749);
+    dialog.a = "434000".into();
+    dialog.b = "9138000".into();
+    assert!(dialog.resolve().is_err());
+    d.app.crs_ok();
+    assert_eq!(d.app.scene.project().origin, None);
+}
+
+/// A first LAS no longer makes the origin silently: it asks, holding the cloud.
+#[test]
+fn a_first_las_asks_for_the_crs() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-crs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let wait = |d: &mut Driver| {
+        let start = std::time::Instant::now();
+        while d.app.crs_dialog.is_none() {
+            d.frame(vec![]);
+            assert!(start.elapsed().as_secs() < 60, "no dialog");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        d.frame(vec![]);
+    };
+
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32748));
+    d.app.import_cloud(source.clone());
+    wait(&mut d);
+    assert_eq!(d.app.scene.project().origin, None);
+    assert!(d.app.scene.clouds.is_empty(), "held back");
+    {
+        let dialog = d.app.crs_dialog.as_ref().unwrap();
+        assert_eq!(dialog.selected, Some(32748));
+        assert_eq!(
+            (dialog.a.as_str(), dialog.b.as_str()),
+            ("710020", "9316020")
+        );
+        assert_eq!(dialog.mode, crs::Mode::EastNorth);
+    }
+    // The LAS's own: the project begins there and the cloud comes in.
+    d.app.crs_dialog.as_mut().unwrap().selected = Some(32748);
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.epsg, 32748);
+    assert_eq!(origin.origin, [710_020.0, 9_316_020.0, 0.0]);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    assert_eq!(d.app.scene.clouds.frame, origin.origin);
+
+    // Cancel: nothing comes in, and a notice says so.
+    d.app.new_project();
+    d.app.import_cloud(source.clone());
+    wait(&mut d);
+    let dialog = d.app.crs_dialog.take().unwrap();
+    d.app.cancel_crs(&dialog);
+    assert!(d.app.scene.clouds.is_empty());
+    assert_eq!(d.app.scene.project().origin, None);
+    assert!(d.app.notice.is_some());
+
+    // A LAS without a CRS: nothing chosen, and OK has nothing to take.
+    d.app.new_project();
+    let bare = dir.join("bare.las");
+    write_roof_las(&bare, None);
+    d.app.import_cloud(bare);
+    wait(&mut d);
+    assert_eq!(d.app.crs_dialog.as_ref().unwrap().selected, None);
+    d.app.crs_ok();
+    assert!(d.app.crs_dialog.is_some());
+    d.app.crs_dialog.as_mut().unwrap().set_query("32748");
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A LAS whose CRS cannot be built is refused before any window opens, with the
+/// reason. Geographic and feet ones are not: they are reprojected.
+#[test]
+fn a_las_with_an_unusable_crs_is_refused_up_front() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-crsno-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("e65000.las");
+    write_roof_las(&source, Some(65_000));
+    d.app.import_cloud(source);
+    settle_clouds(&mut d);
+    assert!(d.app.crs_dialog.is_none(), "no dead end");
+    let e = d.app.error.as_deref().unwrap_or_default();
+    assert!(e.contains("e65000.las"), "{e:?}");
+    assert!(d.app.scene.clouds.is_empty());
+    assert_eq!(d.app.scene.project().origin, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A LAS of 40 x 40 points, 2.7 m apart, at 12 m, in longitude and latitude around
+/// Yogyakarta (110.36 E, 7.81 S).
+fn write_geo_las(path: &std::path::Path) {
+    use las::{Builder, Color, Point, Writer, point::Format};
+    let mut b = Builder::from((1, 4));
+    b.point_format = Format::new(7).unwrap();
+    b.transforms.x.scale = 1e-7;
+    b.transforms.y.scale = 1e-7;
+    b.transforms.z.scale = 0.001;
+    b.transforms.x.offset = 110.0;
+    b.transforms.y.offset = -8.0;
+    let mut header = b.into_header().unwrap();
+    let wkt = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433],AUTHORITY[\"EPSG\",\"4326\"]]";
+    header.set_wkt_crs(wkt.as_bytes().to_vec()).unwrap();
+    let mut w = Writer::from_path(path, header).unwrap();
+    for j in 0..40 {
+        for i in 0..40 {
+            w.write_point(Point {
+                x: 110.36 + f64::from(i) * 2.5e-5,
+                y: -7.81 + f64::from(j) * 2.5e-5,
+                z: 12.0,
+                gps_time: Some(0.0),
+                color: Some(Color::new(0, 60000, 0)),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+    }
+    w.close().unwrap();
+}
+
+/// M3: a LAS in degrees begins a project in UTM, and its points land where they belong.
+#[test]
+fn a_geographic_las_begins_a_utm_project() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-geo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("yogya.las");
+    write_geo_las(&source);
+    d.app.import_cloud(source);
+    let start = std::time::Instant::now();
+    while d.app.crs_dialog.is_none() {
+        d.frame(vec![]);
+        assert!(start.elapsed().as_secs() < 60, "no dialog");
+    }
+    d.frame(vec![]);
+    assert_eq!(d.app.error, None);
+    assert!(d.app.scene.clouds.is_empty(), "held back");
+    {
+        let dialog = d.app.crs_dialog.as_ref().unwrap();
+        assert_eq!(dialog.selected, Some(32749));
+        assert_eq!(dialog.mode, crs::Mode::LatLon);
+    }
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.expect("begun by the dialog");
+    assert_eq!(origin.epsg, 32749);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    let info = &d.app.scene.clouds.clouds()[0].info;
+    assert_eq!((info.epsg, info.source_epsg), (Some(32749), Some(4326)));
+    let notice = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("4326") && notice.contains("32749"),
+        "{notice}"
+    );
+
+    // The point of the 21st column and 21st row, looked at from straight above.
+    let mut want = [[110.36 + 20.0 * 2.5e-5, -7.81 + 20.0 * 2.5e-5]];
+    wangungis_geo::Transformer::new(
+        &wangungis_geo::Crs::wgs84(),
+        &wangungis_geo::Crs::from_epsg(32749).unwrap(),
+    )
+    .transform(&mut want)
+    .unwrap();
+    let local = [want[0][0] - origin.origin[0], want[0][1] - origin.origin[1]];
+    let (_, hit) = d
+        .app
+        .scene
+        .clouds
+        .pick([local[0], local[1], 100.0], [0.0, 0.0, -1.0], 0.01)
+        .expect("a point under the ray");
+    let miss = (hit[0] - local[0]).hypot(hit[1] - local[1]);
+    assert!(miss < 0.05, "{miss} m off: {hit:?} vs {local:?}");
+    assert!(
+        (hit[2] - 12.0).abs() < 0.05,
+        "heights are unchanged: {hit:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M3: a project with an origin takes a LAS in another CRS, reprojected, and one with
+/// work but no origin has no CRS to reproject to, so a LAS in degrees is refused.
+#[test]
+fn a_las_in_another_crs_is_reprojected_or_refused_by_the_project() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-reproj-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+
+    // Origin in zone 48, LAS in zone 49: no refusal, and the notice names both.
+    let begun = ProjectOrigin {
+        epsg: 32748,
+        origin: [500_000.0, 9_300_000.0, 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(begun)).unwrap()));
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32749));
+    d.app.import_cloud(source);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    let info = &d.app.scene.clouds.clouds()[0].info;
+    assert_eq!((info.epsg, info.source_epsg), (Some(32748), Some(32749)));
+    let notice = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("32749") && notice.contains("32748"),
+        "{notice}"
+    );
+    assert_eq!(d.app.scene.project().origin, Some(begun));
+
+    // Work but no origin: degrees cannot be taken for metres.
+    d.app.new_project();
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    let geo = dir.join("yogya.las");
+    write_geo_las(&geo);
+    d.app.import_cloud(geo);
+    settle_clouds(&mut d);
+    assert!(d.app.crs_dialog.is_none());
+    assert!(d.app.scene.clouds.is_empty());
+    let e = d.app.error.as_deref().unwrap_or_default();
+    assert!(e.contains("EPSG:4326") && e.contains("yogya.las"), "{e:?}");
+    // The same project takes one in metres as before.
+    d.app.error = None;
+    let bare = dir.join("bare.las");
+    write_roof_las(&bare, None);
+    d.app.import_cloud(bare);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A queued LAS that cannot start (here: no cache folder) is reported and does not
+/// stall the ones behind it; restoring ones are remembered as missing.
+#[test]
+fn a_cloud_that_cannot_start_does_not_stall_the_queue() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-stall-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = None;
+    for name in ["a.las", "b.las"] {
+        let source = dir.join(name);
+        write_roof_las(&source, None);
+        d.app.cloud_queue.push(QueuedCloud {
+            source,
+            visible: true,
+            restoring: true,
+            point_size: 2.0,
+            offset: [0.0; 3],
+            hidden_classes: Vec::new(),
+        });
+    }
+    d.app.next_cloud_import();
+    assert!(d.app.cloud_queue.is_empty(), "the queue drained");
+    assert!(d.app.cloud_import.is_none());
+    assert_eq!(d.app.clouds_missing.len(), 2);
+    assert!(d.app.error.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One window at a time, and the import queue waits for it and then goes on.
+#[test]
+fn the_crs_window_holds_the_queue_and_is_not_replaced() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-crsq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32748));
+
+    // A window from the menu: a second open does not replace it, imports wait.
+    d.app.open_crs_dialog();
+    d.app.crs_dialog.as_mut().unwrap().a = "keep".into();
+    d.app.open_crs_dialog();
+    assert_eq!(d.app.crs_dialog.as_ref().unwrap().a, "keep");
+    d.app.import_cloud(source.clone());
+    d.frame(vec![]);
+    assert!(d.app.cloud_import.is_none() && d.app.cloud_queue.len() == 1);
+    // Cancel: the queue goes on, and the LAS asks in its turn.
+    let dialog = d.app.crs_dialog.take().unwrap();
+    d.app.cancel_crs(&dialog);
+    // Nothing is read before the CRS is known: the LAS asks first.
+    assert!(d.app.cloud_import.is_none() && d.app.cloud_queue.is_empty());
+    assert!(
+        d.app.crs_dialog.as_ref().unwrap().pending.is_some(),
+        "resumed"
+    );
+    settle_clouds(&mut d);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+
+    // While a LAS waits for its answer, the menu cannot open another window.
+    d.app.new_project();
+    d.app.import_cloud(source);
+    let start = std::time::Instant::now();
+    while d.app.crs_dialog.is_none() {
+        d.frame(vec![]);
+        assert!(start.elapsed().as_secs() < 60, "no dialog");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!d.app.blank_project());
+    d.app.open_crs_dialog();
+    assert!(d.app.crs_dialog.as_ref().unwrap().pending.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ------------------------------------------------------------ footprints
+
+/// UTM 49S (EPSG:32749), as QGIS writes it in a `.prj`.
+const PRJ_UTM49S: &str = r#"PROJCS["WGS 84 / UTM zone 49S",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",111],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",10000000],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AUTHORITY["EPSG","32749"]]"#;
+
+/// Three squares near Yogyakarta, in WGS 84 (no `crs` member), one of them without a
+/// height, and a point that is no building.
+fn write_geojson(path: &Path) {
+    let square = |lon: f64, lat: f64, props: &str| {
+        let d = 0.0002;
+        format!(
+            r#"{{"type":"Feature","properties":{props},"geometry":{{"type":"Polygon","coordinates":[[[{lon},{lat}],[{},{lat}],[{},{}],[{lon},{}],[{lon},{lat}]]]}}}}"#,
+            lon + d,
+            lon + d,
+            lat + d,
+            lat + d
+        )
+    };
+    let text = format!(
+        r#"{{"type":"FeatureCollection","features":[{},{},{},{{"type":"Feature","properties":{{}},"geometry":{{"type":"Point","coordinates":[110.37,-7.8]}}}}]}}"#,
+        square(
+            110.3700,
+            -7.8000,
+            r#"{"height":9.5,"id":"B1","name":"Balai"}"#
+        ),
+        square(110.3705, -7.8000, r#"{"height":6,"id":"B2","name":"Pos"}"#),
+        square(110.3710, -7.8000, r#"{"id":"B3","name":"Gudang"}"#),
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+/// Corners of the two shapefile buildings, in UTM 49S, clockwise as ESRI wants.
+fn shp_squares() -> [[[f64; 2]; 4]; 2] {
+    let sq = |x: f64, y: f64, s: f64| [[x, y], [x, y + s], [x + s, y + s], [x + s, y]];
+    [
+        sq(430_000.0, 9_137_000.0, 20.0),
+        sq(430_060.0, 9_137_010.0, 10.0),
+    ]
+}
+
+/// A shapefile of `shp_squares()` with a `.dbf` (HEIGHT 12 and 6.5, NAME) and, if
+/// asked, the `.prj` of UTM 49S. Written by hand: the `shapefile` crate is not a
+/// dependency of this one.
+fn write_shapefile(dir: &Path, prj: bool) -> PathBuf {
+    let squares = shp_squares();
+    let be = |v: i32| v.to_be_bytes();
+    let le = |v: i32| v.to_le_bytes();
+    let mut records = Vec::new();
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for (i, sq) in squares.iter().enumerate() {
+        let mut ring: Vec<[f64; 2]> = sq.to_vec();
+        ring.push(sq[0]);
+        let (mut a, mut b) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &ring {
+            for k in 0..2 {
+                a[k] = a[k].min(p[k]);
+                b[k] = b[k].max(p[k]);
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let mut content = Vec::new();
+        content.extend(le(5));
+        for v in [a[0], a[1], b[0], b[1]] {
+            content.extend(v.to_le_bytes());
+        }
+        content.extend(le(1));
+        content.extend(le(ring.len() as i32));
+        content.extend(le(0));
+        for p in &ring {
+            content.extend(p[0].to_le_bytes());
+            content.extend(p[1].to_le_bytes());
+        }
+        records.extend(be(i as i32 + 1));
+        records.extend(be((content.len() / 2) as i32));
+        records.extend(content);
+    }
+    let mut shp = Vec::new();
+    shp.extend(be(9994));
+    shp.extend([0u8; 20]);
+    shp.extend(be(((100 + records.len()) / 2) as i32));
+    shp.extend(le(1000));
+    shp.extend(le(5));
+    for v in [lo[0], lo[1], hi[0], hi[1], 0.0, 0.0, 0.0, 0.0] {
+        shp.extend(v.to_le_bytes());
+    }
+    shp.extend(records);
+    let path = dir.join("bangunan.shp");
+    std::fs::write(&path, shp).unwrap();
+
+    // HEIGHT numeric (8, 2), NAME character (12).
+    let fields = [("HEIGHT", b'N', 8u8, 2u8), ("NAME", b'C', 12, 0)];
+    let record_len = 1 + fields.iter().map(|f| usize::from(f.2)).sum::<usize>();
+    let mut dbf = vec![0x03, 26, 12, 7];
+    dbf.extend((squares.len() as u32).to_le_bytes());
+    dbf.extend((32 + 32 * fields.len() as u16 + 1).to_le_bytes());
+    dbf.extend((record_len as u16).to_le_bytes());
+    dbf.extend([0u8; 20]);
+    for (name, kind, len, dec) in fields {
+        let mut field = [0u8; 32];
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        field[11] = kind;
+        field[16] = len;
+        field[17] = dec;
+        dbf.extend(field);
+    }
+    dbf.push(0x0D);
+    for (height, name) in [("   12.00", "Balai"), ("    6.50", "Pos")] {
+        dbf.push(b' ');
+        dbf.extend(&height.as_bytes()[height.len() - 8..]);
+        dbf.extend(format!("{name:<12}").bytes());
+    }
+    dbf.push(0x1A);
+    std::fs::write(dir.join("bangunan.dbf"), dbf).unwrap();
+    if prj {
+        std::fs::write(dir.join("bangunan.prj"), PRJ_UTM49S).unwrap();
+    }
+    path
+}
+
+/// The menu's route: the file window answers `path`.
+fn pick_footprints(d: &mut Driver, path: &Path) {
+    d.app.dialog = Some(Dialog::ImportFootprints);
+    d.answer_dialog(Some(path));
+}
+
+fn solids(d: &Driver) -> usize {
+    d.counts().0
+}
+
+/// A blank project, a GeoJSON in WGS 84: the window shows what the file holds, the CRS
+/// window suggests the UTM zone, and one undo takes every building away.
+#[test]
+fn geojson_footprints_into_a_blank_project() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-geojson");
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    // A new window takes a frame to measure itself.
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("bangunan.geojson"), "{}", d.text);
+    assert!(d.text.contains("3 poligon bisa diimpor, 1 dilewati"));
+    assert!(d.text.contains("EPSG:4326"), "{}", d.text);
+    let dialog = d.app.footprint_dialog.as_ref().unwrap();
+    assert_eq!(dialog.height_field.as_deref(), Some("height"));
+    assert_eq!(dialog.id_field.as_deref(), Some("id"));
+    assert!(d.app.modal());
+    // Nothing is in the project yet.
+    assert_eq!(solids(&d), 0);
+
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_none());
+    // A blank project asks for its CRS first, with the UTM zone of the place.
+    let asking = d.app.crs_dialog.as_ref().expect("the CRS window");
+    assert!(matches!(asking.pending, Some(crs::Pending::Footprints(_))));
+    assert_eq!(asking.selected, Some(32749));
+    assert_eq!(asking.mode, crs::Mode::LatLon);
+    assert_eq!(solids(&d), 0);
+    assert!(d.app.scene.project().origin.is_none());
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("bangunan.geojson"), "{}", d.text);
+
+    d.app.crs_ok();
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.expect("the origin is set");
+    assert_eq!(origin.epsg, 32749);
+    assert_eq!(origin.origin[2], 0.0);
+    assert!(origin.origin[..2].iter().all(|v| v.fract() == 0.0));
+    // The middle of the three squares, to the metre.
+    let mut mid = [[110.3705 + 0.0001, -7.8 + 0.0001]];
+    wangungis_geo::Transformer::new(&Crs::wgs84(), &Crs::from_epsg(32749).unwrap())
+        .transform(&mut mid)
+        .unwrap();
+    // Within the metre the dialog rounds to (its latitude and longitude carry 1e-7 degree).
+    assert!(
+        (origin.origin[0] - mid[0][0]).abs() <= 1.0,
+        "{origin:?} {mid:?}"
+    );
+    assert!(
+        (origin.origin[1] - mid[0][1]).abs() <= 1.0,
+        "{origin:?} {mid:?}"
+    );
+    assert_eq!(solids(&d), 3);
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        said.contains("3 bangunan ditambahkan, 1 dilewati"),
+        "{said}"
+    );
+    assert!(said.contains("1 memakai tinggi bawaan"), "{said}");
+    assert!(said.contains("1 bukan poligon"), "{said}");
+    assert!(d.app.unsaved);
+    // Zoom extents on the next frame: every building shows.
+    d.frame(vec![]);
+    assert!(d.model_pixels() > 200);
+
+    // One step takes all of them away, one redo brings them back.
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 0);
+    d.app.redo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project with a CRS takes a shapefile in another CRS without asking, and the
+/// buildings land where an independent transform puts them. Entity Info lists what
+/// the file said about the one that is selected.
+#[test]
+fn shapefile_footprints_in_another_crs_and_entity_info() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-shp");
+    let file = write_shapefile(&dir, true);
+
+    // The project is in UTM 48S, the file in 49S.
+    let utm49 = Crs::from_epsg(32749).unwrap();
+    let utm48 = Crs::from_epsg(32748).unwrap();
+    let to48 = wangungis_geo::Transformer::new(&utm49, &utm48);
+    let squares = shp_squares();
+    let mut all: Vec<[f64; 2]> = squares.iter().flatten().copied().collect();
+    to48.transform(&mut all).unwrap();
+    let centre = [all[0][0].round(), all[0][1].round()];
+    let origin = ProjectOrigin {
+        epsg: 32748,
+        origin: [centre[0], centre[1], 0.0],
+    };
+    d.app.adopt(Scene::new(Project::new(Some(origin)).unwrap()));
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("2 poligon bisa diimpor, 0 dilewati"));
+    assert!(d.text.contains("EPSG:32749"), "{}", d.text);
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    assert_eq!(dialog.height_field.as_deref(), Some("HEIGHT"));
+    dialog.id_field = Some("NAME".into());
+    d.app.footprint_ok();
+    // The project has its CRS: nothing to ask.
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.error, None);
+    assert_eq!(solids(&d), 2);
+    assert_eq!(d.app.scene.project().origin, Some(origin));
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(
+        said.contains("2 bangunan ditambahkan, 0 dilewati"),
+        "{said}"
+    );
+    d.frame(vec![]);
+
+    // Where they are: the corners moved to 48S by a transform of our own, minus the origin.
+    let local: Vec<[f64; 2]> = all
+        .iter()
+        .map(|p| [p[0] - origin.origin[0], p[1] - origin.origin[1]])
+        .collect();
+    let (lo, hi) = d.app.bounds().expect("buildings are drawn");
+    for k in 0..2 {
+        let want_lo = local.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+        let want_hi = local.iter().map(|p| p[k]).fold(f64::MIN, f64::max);
+        assert!((lo[k] - want_lo).abs() <= 1e-3, "{k}: {} {want_lo}", lo[k]);
+        assert!((hi[k] - want_hi).abs() <= 1e-3, "{k}: {} {want_hi}", hi[k]);
+    }
+    assert!(
+        lo[2].abs() <= 1e-3 && (hi[2] - 12.0).abs() <= 1e-3,
+        "{lo:?} {hi:?}"
+    );
+
+    // Nothing selected: no panel.
+    d.frame(vec![]);
+    assert!(!d.text.contains("Info entitas"), "{}", d.text);
+    // Select the first building by its roof.
+    let roof = [
+        local[..4].iter().map(|p| p[0]).sum::<f64>() / 4.0,
+        local[..4].iter().map(|p| p[1]).sum::<f64>() / 4.0,
+        12.0,
+    ];
+    d.letter(K::Space, " ");
+    d.click(roof);
+    assert_eq!(d.app.tool.picked_nodes().map(|p| p.1.len()), Some(1));
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("Info entitas"), "{}", d.text);
+    let rows = d.app.entity_rows().unwrap();
+    let row = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.as_str());
+    assert_eq!(row("attr.NAME"), Some("Balai"));
+    assert_eq!(row("attr.HEIGHT"), Some("12"));
+    assert_eq!(row("id"), Some("Balai"));
+    assert_eq!(row("class"), Some("Building"));
+    assert_eq!(row("lod"), Some("1"));
+    assert_eq!(row("height_m"), Some("12"));
+    assert_eq!(row("Permukaan"), Some("1 alas, 4 dinding, 1 atap"));
+    assert!(d.text.contains("attr.NAME") && d.text.contains("Balai"));
+    // Read-only: looking at it changes nothing.
+    assert!(!d.app.scene.can_redo());
+    // Two selected: no panel.
+    d.hold(egui::Modifiers::SHIFT);
+    let second = [
+        local[4..].iter().map(|p| p[0]).sum::<f64>() / 4.0,
+        local[4..].iter().map(|p| p[1]).sum::<f64>() / 4.0,
+        6.5,
+    ];
+    d.click(second);
+    d.hold(egui::Modifiers::NONE);
+    assert_eq!(d.app.tool.picked_nodes().map(|p| p.1.len()), Some(2));
+    d.frame(vec![]);
+    assert!(!d.text.contains("Info entitas"), "{}", d.text);
+    assert!(d.app.entity_rows().is_none());
+    // Looking and selecting added no step: one undo still takes every building away.
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 0);
+    assert!(!d.app.scene.can_undo());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A shapefile without `.prj`: the window does not let go until an EPSG is chosen, and
+/// the origin is the middle of the data in that CRS, to the metre.
+#[test]
+fn a_shapefile_without_a_crs_waits_for_an_epsg() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-noprj");
+    let file = write_shapefile(&dir, false);
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("Berkas tidak menyebut CRS"), "{}", d.text);
+    // OK does nothing yet: the window stays.
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_some());
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(
+        d.app.footprint_dialog.as_ref().unwrap().validate().err(),
+        Some(footprint::Problem::Crs)
+    );
+    // A bad height blocks it too.
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    dialog.set_query("EPSG:32749");
+    assert_eq!(dialog.selected, Some(32749));
+    dialog.height_field = None;
+    dialog.height_text = "0".into();
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_some());
+    // The comma of Indonesian is a decimal mark, and the height is fixed for both.
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    dialog.height_text = "2,5".into();
+    d.app.footprint_ok();
+    assert!(d.app.footprint_dialog.is_none());
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.epsg, 32749);
+    // Data from 430000 to 430070 east, 9137000 to 9137020 north.
+    assert_eq!(origin.origin, [430_035.0, 9_137_010.0, 0.0]);
+    assert_eq!(solids(&d), 2);
+    d.frame(vec![]);
+    let (_, hi) = d.app.bounds().unwrap();
+    assert!((hi[2] - 2.5).abs() <= 1e-3, "{hi:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A DXF in millimeters, without a CRS: the unit is prefilled from the file, the window
+/// waits for an EPSG, and the buildings come out scaled to meters.
+#[test]
+fn dxf_footprints_in_millimeters() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-dxf");
+    let file = dir.join("denah.dxf");
+    // One closed LWPOLYLINE of 20 m x 10 m, drawn in millimeters, and a LINE.
+    let text = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+        0\nLWPOLYLINE\n8\nGEDUNG\n90\n4\n70\n1\n10\n430000000\n20\n9137000000\n10\n430020000\n20\n9137000000\n\
+        10\n430020000\n20\n9137010000\n10\n430000000\n20\n9137010000\n\
+        0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&file, text).unwrap();
+
+    pick_footprints(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(
+        d.text.contains("1 poligon bisa diimpor, 1 dilewati"),
+        "{}",
+        d.text
+    );
+    assert!(d.text.contains("Berkas tidak menyebut CRS"), "{}", d.text);
+    let dialog = d.app.footprint_dialog.as_mut().unwrap();
+    assert_eq!(dialog.unit_m, Some(0.001));
+    dialog.set_query("EPSG:32749");
+    d.app.footprint_ok();
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    assert_eq!(solids(&d), 1);
+    d.frame(vec![]);
+    let (lo, hi) = d.app.bounds().unwrap();
+    assert!((hi[0] - lo[0] - 20.0).abs() <= 1e-3, "{lo:?} {hi:?}");
+    assert!((hi[1] - lo[1] - 10.0).abs() <= 1e-3, "{lo:?} {hi:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Work but no CRS: refused with the reason, nothing added. The same file goes into an
+/// empty project. Cancel at the CRS window imports nothing.
+#[test]
+fn footprints_are_refused_without_a_crs_and_cancel_imports_nothing() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-refuse");
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+
+    // (d) Something drawn, no origin.
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    let before = solids(&d);
+    pick_footprints(&mut d, &file);
+    d.app.footprint_ok();
+    assert!(d.app.crs_dialog.is_none() && d.app.footprint_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("bangunan.geojson") && e.contains("belum punya CRS"),
+        "{e}"
+    );
+    assert_eq!(solids(&d), before);
+    assert!(d.app.scene.project().origin.is_none());
+
+    // (f) A blank project: cancel at the CRS window.
+    d.app.new_project();
+    pick_footprints(&mut d, &file);
+    d.app.footprint_ok();
+    let asking = d.app.crs_dialog.take().expect("the CRS window");
+    d.app.cancel_crs(&asking);
+    assert!(d.app.crs_dialog.is_none());
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert_eq!(solids(&d), 0);
+    assert!(d.app.scene.project().origin.is_none());
+    assert!(!d.app.scene.can_undo() && !d.app.unsaved);
+    // Cancel in the footprint window itself, by the path its button takes.
+    d.app.notice = None;
+    pick_footprints(&mut d, &file);
+    assert!(d.app.footprint_dialog.is_some());
+    d.app.footprint_cancel();
+    assert!(d.app.footprint_dialog.is_none() && d.app.crs_dialog.is_none());
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert_eq!(solids(&d), 0);
+    assert!(d.app.scene.project().origin.is_none());
+    // A window at a time: a second file does not replace the first.
+    pick_footprints(&mut d, &file);
+    let first = d.app.footprint_dialog.as_ref().unwrap().height_text.clone();
+    d.app.footprint_dialog.as_mut().unwrap().height_text = "7".into();
+    pick_footprints(&mut d, &file);
+    assert_ne!(d.app.footprint_dialog.as_ref().unwrap().height_text, first);
+
+    // A file that is not there, or not GeoJSON, is reported and opens nothing.
+    d.app.footprint_dialog = None;
+    pick_footprints(&mut d, &dir.join("tidak-ada.geojson"));
+    assert!(d.app.footprint_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("tidak-ada.geojson") && e.contains("tidak terbaca"),
+        "{e}"
+    );
+    let junk = dir.join("rusak.geojson");
+    std::fs::write(&junk, "bukan json").unwrap();
+    pick_footprints(&mut d, &junk);
+    assert!(d.app.footprint_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("rusak.geojson") && e.contains("bukan GeoJSON"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The words after an import, in the language of the moment.
+#[test]
+fn the_footprint_report_counts_by_reason() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = BackToIndonesian;
+    assert_eq!(
+        footprint::report(5, &[], 0),
+        "5 bangunan ditambahkan, 0 dilewati."
+    );
+    let some = footprint::report(
+        2,
+        &[
+            "footprint.skip_empty",
+            "footprint.skip_refused",
+            "footprint.skip_empty",
+        ],
+        1,
+    );
+    assert!(some.starts_with("2 bangunan ditambahkan, 3 dilewati. 1 memakai tinggi bawaan."));
+    assert!(some.contains("2 kosong; 1 ditolak saat dibangun"), "{some}");
+    wangungis_i18n::set(wangungis_i18n::Lang::En);
+    assert_eq!(
+        footprint::report(5, &[], 0),
+        "5 buildings added, 0 skipped."
+    );
+}
+
+/// A LAS queued while the footprint window is open waits for it, so it cannot give the
+/// blank project its CRS first; Cancel lets it go on, and OK on a project with a CRS too.
+#[test]
+fn a_las_waits_for_the_footprint_window() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-las");
+    d.app.cache_dir = Some(dir.join("cache"));
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+    let las = dir.join("atap.las");
+    write_roof_las(&las, Some(32748));
+
+    pick_footprints(&mut d, &file);
+    d.app.import_cloud(las.clone());
+    d.frame(vec![]);
+    assert!(d.app.cloud_import.is_none() && d.app.crs_dialog.is_none());
+    assert_eq!(d.app.cloud_queue.len(), 1, "held back");
+    assert!(d.app.scene.project().origin.is_none());
+    // Cancel: the LAS goes on and asks for its CRS in its turn.
+    d.app.footprint_cancel();
+    assert!(d.app.cloud_queue.is_empty());
+    assert!(matches!(
+        d.app.crs_dialog.as_ref().and_then(|c| c.pending.as_ref()),
+        Some(crs::Pending::Cloud(_))
+    ));
+    settle_clouds(&mut d);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+
+    // OK on a project that has its CRS: the footprints go in, the queue goes on.
+    d.app.new_project();
+    pick_footprints(&mut d, &file);
+    d.app.footprint_ok();
+    d.app.crs_ok();
+    assert_eq!(solids(&d), 3);
+    pick_footprints(&mut d, &file);
+    d.app.import_cloud(las);
+    assert_eq!(d.app.cloud_queue.len(), 1);
+    d.app.footprint_ok();
+    assert!(d.app.cloud_queue.is_empty(), "the LAS started");
+    settle_clouds(&mut d);
+    assert_eq!(solids(&d), 6);
+    assert_eq!(d.app.scene.clouds.clouds().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ------------------------------------------------------------ DEM
+
+/// A single-band f32 GeoTIFF of `w` x `h` pixels of `pixel` metres (or degrees), its
+/// top-left corner at `corner`, with the given GeoKey (key, value) when there is one.
+fn write_dem(
+    path: &Path,
+    (w, h): (u32, u32),
+    pixel: f64,
+    corner: [f64; 2],
+    key: Option<(u16, u16)>,
+    z: impl Fn(u32, u32) -> f32,
+) {
+    use tiff::encoder::{TiffEncoder, colortype::Gray32Float};
+    use tiff::tags::Tag;
+    let data: Vec<f32> = (0..h)
+        .flat_map(|r| (0..w).map(move |c| (c, r)))
+        .map(|(c, r)| z(c, r))
+        .collect();
+    let mut file = std::fs::File::create(path).unwrap();
+    let mut enc = TiffEncoder::new(&mut file).unwrap();
+    let mut img = enc.new_image::<Gray32Float>(w, h).unwrap();
+    let dir = img.encoder();
+    dir.write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+        .unwrap();
+    dir.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, corner[0], corner[1], 0.0][..],
+    )
+    .unwrap();
+    if let Some((k, v)) = key {
+        // PixelIsArea, then the CRS key.
+        let keys = [1u16, 1, 0, 2, 1025, 0, 1, 1, k, 0, 1, v];
+        dir.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap();
+    }
+    img.write_data(&data).unwrap();
+}
+
+/// 40 x 30 pixels of 2 m in UTM 49S, rising 0.5 m per column: pixel centres run
+/// 430001..430079 east and 9137001..9137059 north.
+fn write_utm_dem(path: &Path, key: Option<(u16, u16)>) {
+    write_dem(
+        path,
+        (40, 30),
+        2.0,
+        [430_000.0, 9_137_060.0],
+        key,
+        |c, _| 0.5 * c as f32,
+    );
+}
+
+fn pick_dem(d: &mut Driver, path: &Path) {
+    d.app.dialog = Some(Dialog::ImportDem);
+    d.answer_dialog(Some(path));
+}
+
+/// A blank project, a GeoTIFF in UTM 49S: the window shows the file, the CRS window
+/// suggests its code and the middle of the DEM, the terrain lands where the file says,
+/// is selectable as Terrain, and one undo takes it away.
+#[test]
+fn dem_into_a_blank_project() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-blank");
+    let file = dir.join("medan.tif");
+    write_utm_dem(&file, Some((3072, 32749)));
+
+    pick_dem(&mut d, &file);
+    assert_eq!(d.app.error, None);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("medan.tif"), "{}", d.text);
+    assert!(d.text.contains("40 × 30 piksel"), "{}", d.text);
+    assert!(d.text.contains("EPSG:32749"), "{}", d.text);
+    // 39 x 29 cells, two triangles each, and a point every 2 m.
+    assert!(d.text.contains("Perkiraan 2262 segitiga"), "{}", d.text);
+    assert!(d.text.contains("sekitar 2 m"), "{}", d.text);
+    assert!(d.app.modal());
+    assert_eq!(solids(&d), 0);
+
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_none());
+    let asking = d.app.crs_dialog.as_ref().expect("the CRS window");
+    assert!(matches!(asking.pending, Some(crs::Pending::Dem(_))));
+    assert_eq!(asking.selected, Some(32749));
+    assert_eq!(asking.mode, crs::Mode::EastNorth);
+    assert_eq!(
+        (asking.a.as_str(), asking.b.as_str()),
+        ("430040", "9137030")
+    );
+    assert_eq!(solids(&d), 0);
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.origin, [430_040.0, 9_137_030.0, 0.0]);
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(said.contains("2262 segitiga, 0 bagian ditolak"), "{said}");
+    assert_eq!(d.counts().1, 2262);
+    d.frame(vec![]);
+    assert!(d.model_pixels() > 200);
+    let (lo, hi) = d.app.bounds().unwrap();
+    for (got, want) in [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]
+        .into_iter()
+        .zip([-39.0, -29.0, 0.0, 39.0, 29.0, 19.5])
+    {
+        assert!((got - want).abs() <= 1e-3, "{lo:?} {hi:?}");
+    }
+
+    // Select it by a vertex (column 20, row 15): Entity Info says Terrain.
+    d.letter(K::Space, " ");
+    d.click([1.0, -1.0, 10.0]);
+    assert_eq!(d.app.tool.picked_nodes().map(|p| p.1.len()), Some(1));
+    let rows = d.app.entity_rows().unwrap();
+    assert!(rows.iter().any(|r| r.0 == "class" && r.1 == "Terrain"));
+
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 0);
+    d.app.redo();
+    d.frame(vec![]);
+    assert_eq!(solids(&d), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project in UTM 48S takes a DEM in 49S without asking, thinned by the step typed.
+/// A file without a CRS waits for an EPSG, and a step that is not a number.
+#[test]
+fn dem_in_a_project_with_a_crs_and_its_checks() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-crs");
+    let utm49 = dir.join("a.TIF");
+    write_utm_dem(&utm49, Some((3072, 32749)));
+    let bare = dir.join("b.tif");
+    write_utm_dem(&bare, None);
+
+    d.app.open_crs_dialog();
+    d.app.crs_dialog.as_mut().unwrap().set_query("32748");
+    // The place of the DEM in 48S, to the metre.
+    let mut place = [[430_040.0, 9_137_030.0]];
+    wangungis_geo::Transformer::new(
+        &Crs::from_epsg(32749).unwrap(),
+        &Crs::from_epsg(32748).unwrap(),
+    )
+    .transform(&mut place)
+    .unwrap();
+    d.app.crs_dialog.as_mut().unwrap().a = place[0][0].round().to_string();
+    d.app.crs_dialog.as_mut().unwrap().b = place[0][1].round().to_string();
+    d.app.crs_ok();
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+
+    pick_dem(&mut d, &utm49);
+    d.app.dem_dialog.as_mut().unwrap().step_text = "x".into();
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_some(), "a bad step keeps the window");
+    d.app.dem_dialog.as_mut().unwrap().step_text = "2".into();
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_none() && d.app.crs_dialog.is_none());
+    assert_eq!(d.app.error, None);
+    // 20 x 15 cells.
+    assert_eq!(d.counts().1, 600);
+    let said = d.app.notice.clone().unwrap_or_default();
+    assert!(said.contains("600 segitiga"), "{said}");
+    d.app.undo();
+    assert_eq!(solids(&d), 0);
+
+    // No CRS in the file: the project's is offered, and a code that is not chosen blocks.
+    pick_dem(&mut d, &bare);
+    assert_eq!(d.app.dem_dialog.as_ref().unwrap().selected, Some(32748));
+    d.app.dem_dialog.as_mut().unwrap().selected = None;
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("Berkas tidak menyebut CRS"), "{}", d.text);
+    d.app.dem_ok();
+    assert!(d.app.dem_dialog.is_some());
+    d.app.dem_dialog.as_mut().unwrap().set_query("32749");
+    d.app.dem_ok();
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts().1, 2262);
+
+    // A file that is no GeoTIFF: a red error with the name, no window.
+    let junk = dir.join("c.tif");
+    std::fs::write(&junk, b"not a tiff").unwrap();
+    pick_dem(&mut d, &junk);
+    assert!(d.app.dem_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(e.contains("c.tif") && e.contains("tidak diimpor"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Work but no CRS: refused with the reason. Cancel at either window imports nothing and
+/// the LAS that waited goes on.
+#[test]
+fn dem_is_refused_without_a_crs_and_cancel_imports_nothing() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-refuse");
+    let file = dir.join("medan.tif");
+    write_utm_dem(&file, Some((3072, 32749)));
+
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    let before = solids(&d);
+    pick_dem(&mut d, &file);
+    d.app.dem_ok();
+    assert!(d.app.crs_dialog.is_none() && d.app.dem_dialog.is_none());
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(
+        e.contains("medan.tif") && e.contains("belum punya CRS"),
+        "{e}"
+    );
+    assert_eq!(solids(&d), before);
+
+    // Cancel at the CRS window.
+    d.app.new_project();
+    pick_dem(&mut d, &file);
+    d.app.dem_ok();
+    let asking = d.app.crs_dialog.take().expect("the CRS window");
+    d.app.cancel_crs(&asking);
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert!(d.app.scene.project().origin.is_none() && !d.app.unsaved);
+    // Cancel in the DEM window; a second file does not replace the window; a LAS waits.
+    d.app.notice = None;
+    pick_dem(&mut d, &file);
+    d.app.dem_dialog.as_mut().unwrap().step_text = "7".into();
+    pick_dem(&mut d, &file);
+    assert_eq!(d.app.dem_dialog.as_ref().unwrap().step_text, "7");
+    let las = dir.join("atap.las");
+    write_roof_las(&las, Some(32748));
+    d.app.import_cloud(las);
+    assert_eq!(d.app.cloud_queue.len(), 1, "held back");
+    d.app.dem_cancel();
+    assert_eq!(d.app.notice.as_deref(), Some("Impor dibatalkan."));
+    assert!(d.app.cloud_queue.is_empty(), "the LAS went on");
+    assert!(d.app.dem_dialog.is_none());
+    assert_eq!(solids(&d), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A terrain at the budget (about 500 thousand triangles) renders. The frame time is
+/// printed, not asserted: run with
+/// `WANGUNGIS_REQUIRE_GPU=1 cargo test --release -p wangungis dem_render -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn dem_render_cost_at_the_budget() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("dem-big");
+    let file = dir.join("besar.tif");
+    // 501 x 501 pixels of 1 m: 500 x 500 cells, 500 thousand triangles at step 1.
+    write_dem(
+        &file,
+        (501, 501),
+        1.0,
+        [430_000.0, 9_137_500.0],
+        Some((3072, 32749)),
+        |c, r| 20.0 * ((c as f32 / 40.0).sin() + (r as f32 / 55.0).cos()),
+    );
+    // The read blocks the window: time it on a 4000 x 4000 file (16 million pixels).
+    let large = dir.join("luas.tif");
+    write_dem(
+        &large,
+        (4000, 4000),
+        1.0,
+        [430_000.0, 9_141_000.0],
+        None,
+        |c, r| (c ^ r) as f32 * 0.01,
+    );
+    let t = std::time::Instant::now();
+    wangungis_io::read_geotiff(&large).unwrap();
+    eprintln!("read 4000 x 4000: {:?}", t.elapsed());
+    pick_dem(&mut d, &file);
+    assert_eq!(d.app.dem_dialog.as_ref().unwrap().step(), Some(1));
+    let t = std::time::Instant::now();
+    d.app.dem_ok();
+    d.app.crs_ok();
+    eprintln!("place (terrain + ingest + sync): {:?}", t.elapsed());
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts().1, 500_000);
+    let t = std::time::Instant::now();
+    d.frame(vec![]);
+    eprintln!("first frame with it: {:?}", t.elapsed());
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let t = std::time::Instant::now();
+    let n = 20;
+    for _ in 0..n {
+        d.frame(vec![]);
+        d.model_pixels();
+    }
+    eprintln!("frame + GPU readback, mean of {n}: {:?}", t.elapsed() / n);
+    assert!(d.model_pixels() > 200);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Menu actions go through `App::apply` to the same code as the keys and buttons.
+#[test]
+fn menu_actions_run_the_app_functions() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let _reset = BackToIndonesian;
+    let ctx = d.ctx.clone();
+
+    // The egui menu bar is the one drawn without a native menu.
+    assert!(!d.app.bar.native());
+    assert!(d.text.contains(t("menu.file")) && d.text.contains(t("menu.tools")));
+    assert_eq!(d.app.title, "Proyek baru \u{2014} WangunGIS");
+
+    draw_a_box(&mut d);
+    d.frame(vec![]);
+    assert_eq!(d.app.title, "Proyek baru \u{2022} \u{2014} WangunGIS");
+    d.app.apply(&ctx, Action::Undo);
+    d.frame(vec![]);
+    assert_eq!(
+        d.counts(),
+        (0, 4),
+        "the push/pull is undone, the rectangle stays"
+    );
+    d.app.apply(&ctx, Action::Redo);
+    d.frame(vec![]);
+    assert_eq!(d.counts(), (1, 12));
+
+    let line = TOOLS.iter().position(|t| t.0 == "toolbar.line").unwrap();
+    d.app.apply(&ctx, Action::Tool(line));
+    assert!(d.app.tool.same_kind(&Tool::line(0.0)));
+
+    d.app.apply(&ctx, Action::View(1));
+    assert_eq!(
+        (d.app.orbit.yaw, d.app.orbit.pitch),
+        (camera::VIEWS[1].1, camera::VIEWS[1].2)
+    );
+
+    d.app.apply(&ctx, Action::SetLang(wangungis_i18n::Lang::En));
+    assert_eq!(wangungis_i18n::current(), wangungis_i18n::Lang::En);
+
+    d.app.apply(&ctx, Action::ProjectCrs);
+    assert!(d.app.crs_dialog.is_some());
+    // A window that asks something holds the rest back, but not Language or Quit.
+    d.app.apply(&ctx, Action::Undo);
+    assert_eq!(d.counts(), (1, 12));
+    d.app.apply(&ctx, Action::SetLang(wangungis_i18n::Lang::Id));
+    assert_eq!(wangungis_i18n::current(), wangungis_i18n::Lang::Id);
+}
+
+#[test]
+fn new_and_the_cmd_n_key_ask_before_losing_work() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::New);
+    assert_eq!(d.app.leaving, None, "a clean project starts over at once");
+    draw_a_box(&mut d);
+    // Without a native menu the key reaches egui, and goes to the same action.
+    d.key_with(egui::Key::N, COMMAND);
+    assert_eq!(d.app.leaving, Some(Leaving::New));
+    assert_eq!(d.counts(), (1, 12));
+    d.app.leaving = None;
+    d.app.apply(&ctx, Action::New);
+    assert_eq!(d.app.leaving, Some(Leaving::New));
+}
+
+/// The OS menu takes Cmd+Z from a text box: Undo must reach the box, not the model.
+#[test]
+fn a_menu_undo_goes_to_the_focused_text_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    draw_a_box(&mut d);
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    assert!(ctx.text_edit_focused());
+    d.frame(vec![egui::Event::Text("abc".into())]);
+    assert_eq!(d.app.tag_name, "abc");
+    // Let the box's own history settle on "abc".
+    for _ in 0..40 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.menu_state(&ctx).undo && d.app.menu_state(&ctx).redo);
+    assert!(!d.app.menu_state(&ctx).delete);
+    d.app.apply(&ctx, Action::Undo);
+    assert_eq!(d.app.forward.len(), 1);
+    d.frame(vec![]);
+    assert_eq!(d.app.tag_name, "", "the text box undid");
+    assert_eq!(d.counts(), (1, 12), "the model did not");
+    assert!(d.app.scene.can_undo());
+    d.app.apply(&ctx, Action::Redo);
+    d.frame(vec![]);
+    assert_eq!(d.app.tag_name, "abc");
+    assert_eq!(d.counts(), (1, 12));
+    // Cut, Copy and Select All work on the box; Paste asks egui to read the clipboard.
+    d.app.apply(&ctx, Action::SelectAll);
+    d.app.apply(&ctx, Action::Cut);
+    d.frame(vec![]);
+    assert_eq!(d.app.tag_name, "");
+    // Without a focused box they do nothing to the project.
+    ctx.memory_mut(|m| m.surrender_focus(tag_name_id()));
+    d.frame(vec![]);
+    d.app.apply(&ctx, Action::Cut);
+    d.app.apply(&ctx, Action::SelectAll);
+    assert!(d.app.forward.is_empty());
+    assert_eq!(d.counts(), (1, 12));
+}
+
+/// Quit asks like closing the window does, and is the one action a question allows.
+#[test]
+fn quit_asks_before_losing_work() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::Quit);
+    assert!(d.app.closing, "a clean project closes at once");
+    d.app.closing = false;
+
+    draw_a_box(&mut d);
+    d.app.apply(&ctx, Action::Quit);
+    assert!(!d.app.closing);
+    assert_eq!(d.app.leaving, Some(Leaving::Close));
+    // Quit while that question is open asks again, and does not run anything else.
+    d.app.apply(&ctx, Action::Undo);
+    assert_eq!(d.counts(), (1, 12));
+    d.app.apply(&ctx, Action::Quit);
+    assert_eq!(d.app.leaving, Some(Leaving::Close));
+    assert!(!d.app.menu_state(&ctx).save && !d.app.menu_state(&ctx).undo);
+
+    // A clean project with a modal window open still quits.
+    let mut d2 = Driver::start().unwrap();
+    d2.app.apply(&ctx, Action::ProjectCrs);
+    assert!(d2.app.modal());
+    d2.app.apply(&d2.ctx.clone(), Action::Quit);
+    assert!(d2.app.closing);
+}
+
+#[test]
+fn delete_about_and_the_toolbar_undo_with_a_text_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    draw_a_box(&mut d);
+    assert!(!d.app.menu_state(&ctx).delete, "nothing picked yet");
+    d.key(egui::Key::Space);
+    d.click([4.5, 4.0, 3.0]);
+    assert!(d.app.menu_state(&ctx).delete);
+    d.app.apply(&ctx, Action::Delete);
+    d.frame(vec![]);
+    assert_eq!(d.counts(), (0, 0));
+
+    d.app.apply(&ctx, Action::About);
+    // A window sizes itself on its first frame, and shows on the next.
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.about_open);
+    assert!(d.text.contains(env!("CARGO_PKG_VERSION")), "{}", d.text);
+    assert!(d.text.contains("AGPL-3.0-only"));
+
+    // The toolbar's Undo button: a text box has the keyboard, the click takes it
+    // away, and the project is what gets undone.
+    draw_a_box(&mut d);
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    assert!(ctx.text_edit_focused());
+    let mut buttons: Vec<egui::Rect> = ctx.viewport(|v| {
+        v.prev_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, w)| w.iter())
+            .filter(|w| w.sense.senses_click() && w.rect.size() == egui::vec2(30.0, 30.0))
+            .map(|w| w.rect)
+            .collect()
+    });
+    buttons.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+    // After the 17 tools comes Undo.
+    d.click_at(buttons[TOOLS.len()].center());
+    assert_eq!(d.counts(), (0, 4), "the push/pull is undone");
+}
+
+#[test]
+fn copy_and_paste_reach_the_focused_text_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    d.frame(vec![egui::Event::Text("abc".into())]);
+    d.app.apply(&ctx, Action::SelectAll);
+    d.app.apply(&ctx, Action::Copy);
+    d.frame(vec![]);
+    assert_eq!(d.copied, ["abc"], "the box's text went to the clipboard");
+    assert_eq!(d.app.tag_name, "abc");
+    d.app.apply(&ctx, Action::Paste);
+    d.frame(vec![]);
+    assert!(
+        d.commands.iter().any(|c| c.contains("RequestPaste")),
+        "{:?}",
+        d.commands
+    );
+}
+
+/// A gate with the test key and a store in a temp dir. `left`: seconds the stored
+/// licence still has (negative: it ran out); `None`: nobody signed in.
+fn gated_account(name: &str, left: Option<i64>) -> account::Account {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    use ed25519_dalek::{Signer, SigningKey};
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let pubkey = B64.encode(sk.verifying_key().to_bytes());
+    // Nothing listens on port 9: no test reaches a real server.
+    let cfg =
+        wangungis_account::Config::parse("http://127.0.0.1:9", &format!("k1:{pubkey}")).unwrap();
+    let store = wangungis_account::Store::open_with_file_secrets(temp_dir(name)).unwrap();
+    if let Some(left) = left {
+        let now = wangungis_account::unix_now() as i64;
+        let payload = format!(
+            r#"{{"v":1,"kid":"k1","sub":"acc1","dev":"{}","plan":"free","iat":{},"exp":{}}}"#,
+            store.device_id().unwrap(),
+            now - 60,
+            now + left
+        );
+        let sig = sk.sign(payload.as_bytes()).to_bytes();
+        let token = format!("{}.{}", B64.encode(&payload), B64.encode(sig));
+        store.set_licence(&token).unwrap();
+    }
+    account::Account::new(Some(cfg), Ok(store))
+}
+
+#[test]
+fn without_account_settings_the_app_runs_as_before() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    assert!(!d.text.contains(t("account.lock_title")));
+    draw_a_box(&mut d);
+    assert_eq!(
+        d.app.scene.project().occupied().count(),
+        1,
+        "modelling works"
+    );
+    // Help > Account says there is no service.
+    d.app.apply(&ctx, Action::Account);
+    // A new window shows itself on the second frame.
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.window_open());
+    assert!(d.text.contains(t("account.not_configured")), "{}", d.text);
+    assert!(!d.text.contains(t("account.lock_title")));
+}
+
+#[test]
+fn a_missing_or_expired_licence_locks_but_the_project_can_be_saved() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, left) in [("lock-none", None), ("lock-expired", Some(-10))] {
+        let Some(mut d) = Driver::start_with(gated_account(name, left)) else {
+            return;
+        };
+        let ctx = d.ctx.clone();
+        assert!(d.app.account.locked(), "{name}");
+        assert!(
+            d.text.contains(t("account.lock_title")),
+            "{name}: {}",
+            d.text
+        );
+        assert!(d.text.contains(t("account.consent")), "{name}");
+        assert!(d.text.contains(t("account.sign_google")), "{name}");
+        assert!(d.text.contains(t("account.sign_github")), "{name}");
+        assert!(d.text.contains(t("account.keep_data")), "{name}");
+        // Modelling is blocked: the tool key and the clicks do nothing.
+        d.letter(egui::Key::R, "r");
+        d.click([2.0, 2.0, 0.0]);
+        assert!(!d.app.tool.busy(), "{name}: no drawing while locked");
+        d.app.apply(&ctx, Action::Tool(2));
+        assert!(!d.app.tool.same_kind(&Tool::rectangle(0.0)), "{name}");
+        d.app.apply(&ctx, Action::Account);
+        assert!(!d.app.account.window_open(), "{name}");
+        // Saving and exporting still go through, the same way as from the File menu.
+        d.app.apply(&ctx, Action::Save);
+        assert_eq!(d.app.dialog.take(), Some(Dialog::SaveAs), "{name}");
+        d.app.apply(&ctx, Action::Export);
+        assert_eq!(d.app.dialog.take(), Some(Dialog::Export), "{name}");
+        // And the account window stays closed under the lock.
+        assert!(!d.app.account.window_open(), "{name}");
+    }
+}
+
+#[test]
+fn a_device_signed_out_elsewhere_sees_why() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("lock-revoked", Some(7 * 86400))) else {
+        return;
+    };
+    assert!(!d.app.account.locked());
+    d.app.account.set_status(wangungis_account::Status::Revoked);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.locked());
+    assert!(d.text.contains(t("account.lock_revoked")), "{}", d.text);
+}
+
+#[test]
+fn a_valid_licence_shows_no_lock_and_the_account_window_has_its_rows() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("valid", Some(7 * 86400))) else {
+        return;
+    };
+    let ctx = d.ctx.clone();
+    assert_eq!(d.app.account.gate(), account::Gate::Open);
+    assert!(!d.text.contains(t("account.lock_title")));
+    assert!(!d.text.contains("2 hari"), "no warning");
+    draw_a_box(&mut d);
+    assert_eq!(d.app.scene.project().occupied().count(), 1);
+    d.app.apply(&ctx, Action::Account);
+    // A new window shows itself on the second frame.
+    d.frame(vec![]);
+    d.frame(vec![]);
+    for key in [
+        "account.plan",
+        "account.valid_until",
+        "account.devices",
+        "account.signout",
+    ] {
+        assert!(d.text.contains(t(key)), "{key}: {}", d.text);
+    }
+    assert!(d.text.contains(t("account.export")));
+    assert!(d.text.contains(t("account.delete_confirm")));
+    // Sign out: the lock screen comes, the window goes.
+    d.app.account.sign_out();
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.locked());
+    assert!(d.text.contains(t("account.lock_title")));
+    assert!(!d.app.account.window_open());
+}
+
+#[test]
+fn under_two_days_left_warns_in_the_status_bar() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("warn", Some(86400 + 3600))) else {
+        return;
+    };
+    assert_eq!(d.app.account.gate(), account::Gate::Warn(2));
+    assert!(!d.app.account.locked());
+    d.frame(vec![]);
+    assert!(
+        d.text.contains(&tf("account.expiry_warning", &[&2])),
+        "{}",
+        d.text
+    );
+    assert!(!d.text.contains(t("account.lock_title")));
+}
+
+#[test]
+fn account_data_goes_to_the_file_the_user_picked() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("account-data");
+    d.app.account_data = Some(r#"{"email":"a@b.c"}"#.into());
+    d.app.dialog = Some(Dialog::AccountData);
+    d.answer_dialog(Some(&dir.join("data.json")));
+    assert_eq!(d.app.error, None);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("data.json")).unwrap(),
+        r#"{"email":"a@b.c"}"#
+    );
+    // Cancelled: nothing is kept.
+    d.app.account_data = Some("x".into());
+    d.app.dialog = Some(Dialog::AccountData);
+    d.answer_dialog(None);
+    assert_eq!(d.app.account_data, None);
 }
