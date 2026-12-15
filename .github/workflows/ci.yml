@@ -129,7 +129,7 @@ jobs:
       - name: Validate 3D Tiles export
         if: runner.os == 'Linux'
         run: |
-          npm install -g 3d-tiles-validator
+          npm install -g 3d-tiles-validator@0.6.1
           npm ls -g --depth 0
           rc=0
           3d-tiles-validator --tilesetFile "${{ runner.temp }}/lod/tiles3d-sample/tileset.json" --reportFile "${{ runner.temp }}/lod/tiles3d-report.json" || rc=$?
