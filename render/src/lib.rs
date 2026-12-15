@@ -38,11 +38,13 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location
 
 /// Point cloud chunks: one quad per point, its corners from the vertex index. The
 /// instance holds position as a fraction of the chunk and a color. A point outside
-/// the slice goes outside clip space, where nothing rasterizes.
+/// the slice, or of a hidden LAS class (the fourth component), goes outside clip
+/// space, where nothing rasterizes.
 const CLOUD_SHADER: &str = r#"
 struct C {
   view_proj: mat4x4<f32>, offset: vec4<f32>, scale: vec4<f32>,
   slice_min: vec4<f32>, slice_max: vec4<f32>, half_px: vec4<f32>,
+  hidden: array<vec4<u32>, 2>,
 };
 @group(0) @binding(0) var<uniform> c: C;
 struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
@@ -50,7 +52,10 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
   var o: O;
   o.color = color.rgb;
   let rel = c.offset.xyz + q.xyz * c.scale.xyz;
-  if (c.slice_min.w > 0.0 && (any(rel < c.slice_min.xyz) || any(rel > c.slice_max.xyz))) {
+  let k = u32(round(q.w * 65535.0)) & 255u;
+  let word = k / 32u;
+  let hidden = ((c.hidden[word / 4u][word % 4u] >> (k % 32u)) & 1u) == 1u;
+  if (hidden || (c.slice_min.w > 0.0 && (any(rel < c.slice_min.xyz) || any(rel > c.slice_max.xyz)))) {
     o.p = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return o;
   }
@@ -92,6 +97,8 @@ struct CloudUniform {
     slice_min: [f32; 4],
     slice_max: [f32; 4],
     half_px: [f32; 4],
+    /// `DrawChunk::hidden_classes`; the shader reads it as two `vec4<u32>`.
+    hidden: [u32; 8],
 }
 
 /// CPU-side merged geometry of one tile, in the tile's own frame.
@@ -783,6 +790,7 @@ impl Renderer {
                 slice_min,
                 slice_max,
                 half_px,
+                hidden: d.hidden_classes,
             };
             queue.write_buffer(&c.ub, 0, bytemuck::bytes_of(&u));
             self.cloud_draws.push(*d);
