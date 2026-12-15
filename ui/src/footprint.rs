@@ -494,24 +494,41 @@ pub fn entity_rows(doc: &Document, node: NodeId) -> Vec<(String, String)> {
                 .map(|p| [p.x, p.y, p.z])
                 .collect::<Vec<_>>()
         });
-        let [ground, wall, roof] = surface_counts(rings);
-        rows.push((
-            t("info.surfaces").to_owned(),
-            tf("info.surfaces_value", &[&ground, &wall, &roof]),
-        ));
+        // Only a solid roofed with an overhang has an outer ceiling; any
+        // other solid keeps the plain rule (a stepped bottom is ground).
+        let overhang = matches!(keys.get("roof_overhang"), Some(AttrValue::Float(o)) if *o > 0.0);
+        let [ground, wall, roof, ceiling] = surface_counts(rings, overhang);
+        let text = if overhang {
+            tf("info.surfaces_value_oh", &[&ground, &wall, &roof, &ceiling])
+        } else {
+            tf("info.surfaces_value", &[&ground, &wall, &roof])
+        };
+        rows.push((t("info.surfaces").to_owned(), text));
     }
     rows
 }
 
-/// Faces that are ground, wall and roof, from their outer rings (counter-clockwise
-/// seen from outside). A face without a surface kind counts nowhere.
-fn surface_counts(rings: impl Iterator<Item = Vec<[f64; 3]>>) -> [usize; 3] {
-    let mut n = [0; 3];
-    for ring in rings {
-        match wangungis_lod::classify(wangungis_lod::newell_normal(&ring)) {
+/// Faces that are ground, wall, roof and (with `overhang`, for a solid roofed
+/// with an eave overhang) outer ceiling, from their outer rings
+/// (counter-clockwise seen from outside). A face without a surface kind counts
+/// nowhere.
+fn surface_counts(rings: impl Iterator<Item = Vec<[f64; 3]>>, overhang: bool) -> [usize; 4] {
+    let rings: Vec<_> = rings.collect();
+    let z_of = |r: &[[f64; 3]]| r.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+    let low = rings.iter().map(|r| z_of(r)).fold(f64::INFINITY, f64::min);
+    let mut n = [0; 4];
+    for ring in &rings {
+        let normal = wangungis_lod::newell_normal(ring);
+        let kind = if overhang {
+            wangungis_lod::classify_at(normal, z_of(ring), low)
+        } else {
+            wangungis_lod::classify(normal)
+        };
+        match kind {
             Some(Surface::Ground) => n[0] += 1,
             Some(Surface::Wall) => n[1] += 1,
             Some(Surface::Roof) => n[2] += 1,
+            Some(Surface::OuterCeiling) => n[3] += 1,
             None => {}
         }
     }
@@ -575,14 +592,43 @@ mod tests {
         );
         assert_eq!(rows(&s, plain), None);
         // With a gable roof: 1 ground, 4 walls (two are gables), 2 roof planes.
-        let roofed = s.apply_roof(key, building, RoofKind::Gable, 2.5).unwrap();
+        let roofed = s
+            .apply_roof(key, building, RoofKind::Gable, 2.5, 0.0)
+            .unwrap();
         assert_eq!(
             rows(&s, roofed),
             Some(tf("info.surfaces_value", &[&1, &4, &2]))
         );
         // A roofed solid that is not a building gets no row.
-        let roofed = s.apply_roof(key, plain, RoofKind::Gable, 2.5).unwrap();
+        let roofed = s.apply_roof(key, plain, RoofKind::Gable, 2.5, 0.0).unwrap();
         assert_eq!(rows(&s, roofed), None);
+    }
+
+    #[test]
+    fn entity_rows_count_the_soffit_of_an_overhang() {
+        use wangungis_scene::project::Project;
+        use wangungis_tools::{RoofKind, Scene};
+        let origin = ProjectOrigin {
+            epsg: 32749,
+            origin: [430_000.0, 9_150_000.0, 0.0],
+        };
+        let mut s = Scene::new(Project::new(Some(origin)).unwrap());
+        s.add_footprints(&[Prism {
+            outer: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]],
+            holes: vec![],
+            height: 3.0,
+            attrs: vec![("class".to_owned(), AttrValue::Text("Building".into()))],
+        }])
+        .unwrap();
+        let key = *s.project().tiles.keys().next().unwrap();
+        let id = s.project().tiles[&key].visible_object_ids()[0];
+        let roofed = s.apply_roof(key, id, RoofKind::Gable, 2.5, 0.5).unwrap();
+        let row = entity_rows(&s.project().tiles[&key], NodeId::Object(roofed))
+            .into_iter()
+            .find(|r| r.0 == t("info.surfaces"))
+            .map(|r| r.1);
+        // 1 ground, 4 walls + 2 gable ends on the grown outline, 2 roof planes, 1 soffit.
+        assert_eq!(row, Some(tf("info.surfaces_value_oh", &[&1, &6, &2, &1])));
     }
 
     #[test]
@@ -595,6 +641,7 @@ mod tests {
                 3.0,
                 kind,
                 ridge,
+                0.0,
             )
             .unwrap();
             p.faces
@@ -604,12 +651,33 @@ mod tests {
         };
         // Gable: bottom; two long walls and two gable walls; two roof planes.
         let gable = rings(wangungis_lod::RoofKind::Gable, 2.5);
-        assert_eq!(surface_counts(gable.into_iter()), [1, 4, 2]);
+        assert_eq!(surface_counts(gable.into_iter(), false), [1, 4, 2, 0]);
         let flat = rings(wangungis_lod::RoofKind::Flat, 0.0);
-        assert_eq!(surface_counts(flat.into_iter()), [1, 4, 1]);
+        assert_eq!(surface_counts(flat.into_iter(), false), [1, 4, 1, 0]);
+        // A raised downward face: ground under the plain rule, outer ceiling
+        // only when the solid has an overhang.
+        let raised = vec![
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+            vec![
+                [0.0, 0.0, 2.0],
+                [0.0, 1.0, 2.0],
+                [1.0, 1.0, 2.0],
+                [1.0, 0.0, 2.0],
+            ],
+        ];
+        assert_eq!(
+            surface_counts(raised.clone().into_iter(), false),
+            [2, 0, 0, 0]
+        );
+        assert_eq!(surface_counts(raised.into_iter(), true), [1, 0, 0, 1]);
         // A ring with no area counts nowhere.
         let line = vec![vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]];
-        assert_eq!(surface_counts(line.into_iter()), [0, 0, 0]);
+        assert_eq!(surface_counts(line.into_iter(), false), [0, 0, 0, 0]);
     }
 
     fn names(list: &[&str]) -> Vec<String> {

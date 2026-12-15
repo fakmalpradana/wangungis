@@ -125,8 +125,19 @@ pub fn roof_plan() -> Vec<Plan> {
             rect(260.0, 0.0, 10.0, 6.0),
             vec![],
         ),
+        // 0.5 m eave overhang (see `OVERHANG_ID`): soffit with a hole.
+        (
+            OVERHANG_ID,
+            RoofKind::Gable,
+            rect(280.0, 0.0, 10.0, 6.0),
+            vec![],
+        ),
     ]
 }
+
+/// The building of [`roof_plan`] roofed with a 0.5 m eave overhang.
+pub const OVERHANG_ID: &str = "gable-overhang";
+pub const OVERHANG_M: f64 = 0.5;
 
 pub fn roofed() -> Scene {
     let mut s = Scene::new(project());
@@ -164,7 +175,8 @@ pub fn roofed() -> Scene {
             other => panic!("{other:?}"),
         };
         let kind = plan.iter().find(|p| p.0 == id).unwrap().1;
-        s.apply_roof(key, o, kind, RIDGE).unwrap();
+        let oh = if id == OVERHANG_ID { OVERHANG_M } else { 0.0 };
+        s.apply_roof(key, o, kind, RIDGE, oh).unwrap();
     }
     s
 }
@@ -191,7 +203,7 @@ pub fn boolean_scenes() -> Vec<(&'static str, Scene)> {
             .next()
             .map(|(k, d)| (*k, d.visible_object_ids()[0]))
             .unwrap();
-        let a = s.apply_roof(key, a, RoofKind::Hip, RIDGE).unwrap();
+        let a = s.apply_roof(key, a, RoofKind::Hip, RIDGE, 0.0).unwrap();
         s.add_footprints(&[building(wing, vec![], h, &[])]).unwrap();
         let b = *s.project().tiles[&key].visible_object_ids().last().unwrap();
         s.boolean((key, a), (key, b), op).unwrap();

@@ -23,6 +23,8 @@ pub const WALL_MAX_Z: f64 = 1e-6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Surface {
     Ground,
+    /// The underside of an eave overhang (`bldg:OuterCeilingSurface`).
+    OuterCeiling,
     Roof,
     Wall,
 }
@@ -32,6 +34,7 @@ impl Surface {
     pub fn cityjson_type(self) -> &'static str {
         match self {
             Surface::Ground => "GroundSurface",
+            Surface::OuterCeiling => "OuterCeilingSurface",
             Surface::Roof => "RoofSurface",
             Surface::Wall => "WallSurface",
         }
@@ -62,7 +65,7 @@ pub fn newell_normal(ring: &[[f64; 3]]) -> [f64; 3] {
 /// [`ROOF_MIN_Z`], wall otherwise. `None` for a zero or non-finite normal.
 ///
 /// The underside of an overhang (downward, unit z under -0.99) reads as
-/// ground. Overhangs are not built yet (M8), so that is a non-goal.
+/// ground here; [`classify_at`] tells it apart for solids with an overhang.
 pub fn classify(normal: [f64; 3]) -> Option<Surface> {
     if normal.iter().any(|c| !c.is_finite()) {
         return None;
@@ -81,6 +84,23 @@ pub fn classify(normal: [f64; 3]) -> Option<Surface> {
     } else {
         Surface::Wall
     })
+}
+
+/// A downward face whose lowest point is within this height (m) of the
+/// solid's lowest point is ground; a higher one is an outer ceiling.
+pub const GROUND_LEVEL_M: f64 = 1e-3;
+
+/// [`classify`] for a solid with an eave overhang (`wangungis.roof_overhang`
+/// above 0): a downward face is [`Surface::OuterCeiling`] when its lowest
+/// point `face_z_min` is more than [`GROUND_LEVEL_M`] above `solid_z_min`,
+/// else [`Surface::Ground`]. Other faces as [`classify`]. Use it only for
+/// such solids: on a solid with stepped bottoms (boolean, import) a height
+/// rule would misread a lower bottom as a ceiling.
+pub fn classify_at(normal: [f64; 3], face_z_min: f64, solid_z_min: f64) -> Option<Surface> {
+    match classify(normal)? {
+        Surface::Ground if face_z_min - solid_z_min > GROUND_LEVEL_M => Some(Surface::OuterCeiling),
+        s => Some(s),
+    }
 }
 
 /// The LOD of a solid: 2 when it has a known roof kind (`wangungis.roof`),

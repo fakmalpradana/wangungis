@@ -94,7 +94,7 @@ proptest! {
         let before = s.project().save();
         let ridge = frac * l.min(w);
 
-        let made = s.apply_roof(key, old, kind, ridge).unwrap();
+        let made = s.apply_roof(key, old, kind, ridge, 0.0).unwrap();
         assert_healthy(s.project());
         let all = objects(s.project());
         prop_assert_eq!(all.len(), 1);
@@ -132,7 +132,7 @@ fn tags_and_name_carry_over() {
     let (key, old) = objects(s.project())[0];
     s.tag_nodes(key, &[NodeId::Object(old)], "Block/A").unwrap();
     s.rename_node(key, NodeId::Object(old), "House").unwrap();
-    let made = s.apply_roof(key, old, RoofKind::Gable, 2.5).unwrap();
+    let made = s.apply_roof(key, old, RoofKind::Gable, 2.5, 0.0).unwrap();
     let doc = &s.project().tiles[&key];
     assert_eq!(doc.object_name(made), Some("House"));
     assert_eq!(
@@ -154,7 +154,7 @@ fn refused(s: &mut Scene, key: TileKey, o: ObjectId, kind: RoofKind, r: f64, wan
         }
         n
     };
-    assert_eq!(s.apply_roof(key, o, kind, r), Err(want));
+    assert_eq!(s.apply_roof(key, o, kind, r, 0.0), Err(want));
     assert_eq!(s.project().save(), before);
     let mut n = 0;
     while s.can_undo() {
@@ -206,7 +206,7 @@ fn refusals_change_nothing() {
         .unwrap();
     let (kb, ob) = objects(s.project())[0];
     // A solid that already has a roof is not an upright prism.
-    let roofed = s.apply_roof(kb, ob, RoofKind::Gable, 2.0).unwrap();
+    let roofed = s.apply_roof(kb, ob, RoofKind::Gable, 2.0, 0.0).unwrap();
     for kind in KINDS {
         refused(
             &mut s,
@@ -229,7 +229,7 @@ fn refusals_change_nothing() {
         );
     }
     // A flat roof needs no ridge.
-    assert!(s.apply_roof(kb, ob, RoofKind::Flat, f64::NAN).is_ok());
+    assert!(s.apply_roof(kb, ob, RoofKind::Flat, f64::NAN, 0.0).is_ok());
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn an_outline_the_roof_cannot_follow_is_refused() {
 fn roof_round_trip(s: &mut Scene, kind: RoofKind, ridge: f64) {
     let (key, old) = objects(s.project())[0];
     let before = s.project().save();
-    let made = s.apply_roof(key, old, kind, ridge).unwrap();
+    let made = s.apply_roof(key, old, kind, ridge, 0.0).unwrap();
     assert_healthy(s.project());
     assert_eq!(objects(s.project()), vec![(key, made)]);
     let doc = &s.project().tiles[&key];
@@ -310,7 +310,7 @@ fn an_l_shaped_prism_with_a_hip_roof_has_the_expected_shape() {
     let mut s = scene();
     s.add_footprints(&[l_prism(0.0, 0.0, 4.0)]).unwrap();
     let (key, old) = objects(s.project())[0];
-    let made = s.apply_roof(key, old, RoofKind::Hip, 3.0).unwrap();
+    let made = s.apply_roof(key, old, RoofKind::Hip, 3.0, 0.0).unwrap();
     let doc = &s.project().tiles[&key];
     let obj = doc.object(made).unwrap();
     // 1 bottom + 6 walls + 6 roof faces.
@@ -597,12 +597,12 @@ fn a_roof_makes_the_solid_lod_2_and_undo_gives_lod_1_back() {
         attr(&s.project().tiles[&key], old, "lod"),
         Some(AttrValue::Int(1))
     );
-    let made = s.apply_roof(key, old, RoofKind::Flat, 0.0).unwrap();
+    let made = s.apply_roof(key, old, RoofKind::Flat, 0.0, 0.0).unwrap();
     let doc = &s.project().tiles[&key];
     assert_eq!(attr(doc, made, "lod"), Some(AttrValue::Int(2)));
     assert_eq!(attr(doc, made, "roof"), roof_text("flat"));
     // A flat-roofed solid is still a prism: a gable replaces the flat roof.
-    let gable = s.apply_roof(key, made, RoofKind::Gable, 2.0).unwrap();
+    let gable = s.apply_roof(key, made, RoofKind::Gable, 2.0, 0.0).unwrap();
     let doc = &s.project().tiles[&key];
     assert_eq!(attr(doc, gable, "roof"), roof_text("gable"));
     assert_eq!(attr(doc, gable, "lod"), Some(AttrValue::Int(2)));
@@ -634,7 +634,7 @@ fn a_roof_steeper_than_80_degrees_is_refused_and_changes_nothing() {
         attr(&s.project().tiles[&key], o, "lod"),
         Some(AttrValue::Int(1))
     );
-    assert!(s.apply_roof(key, o, RoofKind::Gable, 2.5).is_ok());
+    assert!(s.apply_roof(key, o, RoofKind::Gable, 2.5, 0.0).is_ok());
 }
 
 #[test]
@@ -666,4 +666,97 @@ fn a_mansard_roof_fits_a_rectangle_only() {
         2.0,
         EditError::Unsupported("error.roof_rect_only"),
     );
+}
+
+#[test]
+fn an_overhang_is_stored_and_undone_with_the_roof() {
+    let mut s = scene();
+    s.add_footprints(&[prism(30.0, -20.0, 12.0, 8.0, 0.6, 4.0)])
+        .unwrap();
+    let (key, old) = objects(s.project())[0];
+    let before = s.project().save();
+    let made = s.apply_roof(key, old, RoofKind::Gable, 2.5, 0.5).unwrap();
+    assert_healthy(s.project());
+    let doc = &s.project().tiles[&key];
+    assert_eq!(
+        attr(doc, made, "roof_overhang"),
+        Some(AttrValue::Float(0.5))
+    );
+    assert_eq!(attr(doc, made, "roof"), roof_text("gable"));
+    // Soffit with one hole: a face with one inner loop.
+    let obj = doc.object(made).unwrap();
+    let holes: Vec<usize> = obj.faces().values().map(|f| f.inner_loops.len()).collect();
+    assert_eq!(holes.iter().filter(|&&n| n == 1).count(), 1, "{holes:?}");
+    let after = s.project().save();
+    s.undo().unwrap();
+    assert_eq!(s.project().save(), before);
+    s.redo().unwrap();
+    assert_eq!(s.project().save(), after);
+    // Save and open keep it.
+    let back = Project::open(&after).unwrap();
+    assert_healthy(&back);
+    let o = objects(&back);
+    assert_eq!(
+        attr(&back.tiles[&o[0].0], o[0].1, "roof_overhang"),
+        Some(AttrValue::Float(0.5))
+    );
+}
+
+#[test]
+fn bad_overhangs_are_refused_and_change_nothing() {
+    let mut s = scene();
+    s.add_footprints(&[prism(0.0, 0.0, 10.0, 6.0, 0.3, 4.0)])
+        .unwrap();
+    let (key, o) = objects(s.project())[0];
+    let before = s.project().save();
+    let want = Err(EditError::Unsupported("error.roof_overhang"));
+    for (kind, r, oh) in [
+        (RoofKind::Flat, 0.0, 0.5),
+        (RoofKind::Gable, 2.0, -1.0),
+        (RoofKind::Gable, 2.0, 0.005),
+        (RoofKind::Gable, 2.0, f64::NAN),
+        // Clearance: 0.05 * 0.04 / 3 under 1 cm.
+        (RoofKind::Gable, 0.04, 0.05),
+    ] {
+        assert_eq!(s.apply_roof(key, o, kind, r, oh), want, "{kind:?} {oh}");
+    }
+    assert_eq!(s.project().save(), before);
+}
+
+#[test]
+fn the_roof_tool_takes_ridge_and_overhang() {
+    let mut s = boxed();
+    let mut t = Tool::roof(APERTURE);
+    t.handle(&mut s, Input::Click(down(6.0, 4.0))).unwrap();
+    t.handle(&mut s, Input::Typed("2.5;0.4".into())).unwrap();
+    assert!(!t.busy());
+    let (key, o) = objects(s.project())[0];
+    assert_eq!(
+        attr(&s.project().tiles[&key], o, "roof_overhang"),
+        Some(AttrValue::Float(0.4))
+    );
+    assert_healthy(s.project());
+}
+
+#[test]
+fn a_boolean_drops_the_overhang_with_the_roof() {
+    let mut s = scene();
+    s.add_footprints(&[
+        prism(0.0, 0.0, 12.0, 8.0, 0.0, 4.0),
+        prism(6.0, 0.0, 12.0, 8.0, 0.0, 9.0),
+    ])
+    .unwrap();
+    let all = objects(s.project());
+    let (key, a) = all[0];
+    let roofed = s.apply_roof(key, a, RoofKind::Gable, 2.5, 0.5).unwrap();
+    let b = objects(s.project())
+        .into_iter()
+        .find(|x| x.1 != roofed)
+        .unwrap();
+    let made = s
+        .boolean((key, roofed), b, wangungis_tools::BooleanOp::Union)
+        .unwrap();
+    let doc = &s.project().tiles[&key];
+    assert_eq!(attr(doc, made, "roof_overhang"), None);
+    assert_eq!(attr(doc, made, "roof"), None);
 }

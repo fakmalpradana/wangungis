@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Object, Transform};
 use serde_json::{Map, Value, json};
 use wangungis_geo::{Crs, Transformer};
-use wangungis_lod::{RoofKind, Surface, classify, lod_of};
+use wangungis_lod::{RoofKind, Surface, classify, classify_at, lod_of};
 use wangungis_scene::NS;
 use wangungis_scene::project::{Project, TileKey, node_visible};
 
@@ -338,10 +338,23 @@ fn exported_form(r: &Raw, translate: [f64; 3]) -> Option<(Quant, Vec<Surface>)> 
         return None;
     }
     let q = quantize(&r.faces, translate)?;
+    // Only a solid roofed with an eave overhang has an outer ceiling; any
+    // other solid keeps the plain rule, so a stepped bottom stays ground.
+    let overhang = matches!(r.attrs.get("roof_overhang"), Some(AttrValue::Float(o)) if *o > 0.0);
+    let z_min = |face: &[Vec<[i64; 3]>]| face[0].iter().map(|p| p[2]).min().unwrap_or(0);
+    let low = q.faces.iter().map(|f| z_min(f)).min().unwrap_or(0);
     let kinds = q
         .faces
         .iter()
-        .map(|face| surface(&face[0]))
+        .map(|face| {
+            if overhang {
+                let n = normal(&face[0]).map(|c| c as f64);
+                // Integer difference first: no rounding at the 1 mm boundary.
+                classify_at(n, (z_min(face) - low) as f64 * SCALE, 0.0)
+            } else {
+                surface(&face[0])
+            }
+        })
         .collect::<Option<Vec<Surface>>>()?;
     Some((q, kinds))
 }

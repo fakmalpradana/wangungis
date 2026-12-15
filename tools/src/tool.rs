@@ -2552,7 +2552,7 @@ impl Tool {
                 None => {
                     if let Some(a) = Self::roof_pick(scene, ray) {
                         if *kind == RoofKind::Flat {
-                            Self::commit_roof(scene, &a, *kind, 0.0)?;
+                            Self::commit_roof(scene, &a, *kind, 0.0, 0.0)?;
                         } else {
                             *armed = Some(a);
                         }
@@ -2564,7 +2564,7 @@ impl Tool {
                 Some(a) => {
                     pull_to(scene, ray, aperture, a);
                     if *kind == RoofKind::Flat || a.distance >= MIN_LEN {
-                        Self::commit_roof(scene, a, *kind, a.distance)?;
+                        Self::commit_roof(scene, a, *kind, a.distance, 0.0)?;
                         *armed = None;
                     }
                 }
@@ -2577,10 +2577,13 @@ impl Tool {
                 let Some(a) = armed else {
                     return Err(needs("error.click_face_first"));
                 };
-                let Some(Vcb::One(h)) = vcb::parse_in(&text, unit) else {
-                    return Err(needs("error.roof_needs_height"));
+                // "ridge" or "ridge;overhang" (a comma is a decimal mark).
+                let (h, overhang) = match vcb::parse_in(&text, unit) {
+                    Some(Vcb::One(h)) => (h, 0.0),
+                    Some(Vcb::Two(h, o)) => (h, o),
+                    _ => return Err(needs("error.roof_needs_height")),
                 };
-                Self::commit_roof(scene, a, *kind, h)?;
+                Self::commit_roof(scene, a, *kind, h, overhang)?;
                 *armed = None;
             }
             Input::ClickAdd(_)
@@ -2620,13 +2623,14 @@ impl Tool {
         top: &Armed,
         kind: RoofKind,
         ridge_h: f64,
+        overhang: f64,
     ) -> Result<(), EditError> {
         let Target::Solid { tile, source } = top.target else {
             return Err(needs("error.roof_not_box"));
         };
         // A flat roof has no ridge, whatever the cursor or the typed value says.
         let ridge_h = if kind == RoofKind::Flat { 0.0 } else { ridge_h };
-        scene.apply_roof(tile, source.object, kind, ridge_h)?;
+        scene.apply_roof(tile, source.object, kind, ridge_h, overhang)?;
         Ok(())
     }
 

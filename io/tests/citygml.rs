@@ -534,6 +534,23 @@ fn elements_follow_the_schema_sequence() {
         assert_eq!(s.kids[0].name, "bldg:lod2MultiSurface");
         assert_eq!(s.kids[0].kids[0].name, "gml:MultiSurface");
     }
+    // An eave overhang adds the soffit as an outer ceiling, in schema order
+    // (ground, outer ceiling, roof, wall).
+    let o = building_el(&root, "gable-overhang");
+    let surfaces: Vec<&str> = o
+        .kids("bldg:boundedBy")
+        .iter()
+        .map(|k| k.kids[0].name.as_str())
+        .collect();
+    assert_eq!(
+        surfaces,
+        [
+            "bldg:GroundSurface",
+            "bldg:OuterCeilingSurface",
+            "bldg:RoofSurface",
+            "bldg:WallSurface"
+        ]
+    );
     // The solid is a composite surface of references only.
     let solid = b.first("bldg:lod2Solid");
     assert_eq!(solid.kids[0].name, "gml:Solid");
@@ -718,7 +735,7 @@ fn an_object_id_equal_to_a_derived_id_still_gives_unique_ids() {
         let tile = TileKey::ORIGIN;
         let ids = s.project().tiles[&tile].visible_object_ids();
         let pick = if roofed_first { ids[0] } else { ids[3] };
-        s.apply_roof(tile, pick, wangungis_tools::RoofKind::Hip, 2.5)
+        s.apply_roof(tile, pick, wangungis_tools::RoofKind::Hip, 2.5, 0.0)
             .unwrap();
         assert_parity("clash", s.project(), None);
         let root = parse(&export_citygml(s.project(), None).unwrap());

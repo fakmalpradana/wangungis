@@ -524,10 +524,12 @@ fn prism_of(doc: &Document, object: ObjectId) -> Option<PrismRings> {
 }
 
 /// Hew's import recipe for one roofed solid: `poly` as one mesh object, with
-/// the old object's attributes (plus `wangungis.roof`), tags and name.
+/// the old object's attributes (plus `wangungis.roof`, and
+/// `wangungis.roof_overhang` when `overhang` is above 0), tags and name.
 fn roof_scene(
     poly: &wangungis_lod::Polyhedron,
     kind: RoofKind,
+    overhang: f64,
     attrs: kernel::AttrDict,
     tags: Vec<Vec<String>>,
 ) -> ImportScene {
@@ -554,6 +556,10 @@ fn roof_scene(
     let ns = attrs.entry(wangungis_scene::NS.to_string()).or_default();
     ns.insert("roof".into(), AttrValue::Text(kind.as_str().into()));
     ns.insert("lod".into(), AttrValue::Int(2));
+    ns.remove("roof_overhang");
+    if overhang > 0.0 {
+        ns.insert("roof_overhang".into(), AttrValue::Float(overhang));
+    }
     let mut scene = ImportScene {
         materials: Vec::new(),
         defs: Vec::new(),
@@ -2787,7 +2793,8 @@ impl Scene {
     /// (L, T, U, courtyards): see `wangungis_lod::roof_solid_polygon`. `ridge_h` is the height of the highest point over
     /// the old top (ignored for a flat roof). The new solid keeps the old
     /// object's `wangungis` attributes, tags and name, and gets `wangungis.roof`
-    /// = the kind; face paint is not kept. ONE undo step; a refusal changes
+    /// = the kind (and `wangungis.roof_overhang` = `overhang` metres when above
+    /// 0; rectangles only, see `wangungis_lod::roof_solid`); face paint is not kept. ONE undo step; a refusal changes
     /// nothing and records nothing. Refused while a group or component is open.
     pub fn apply_roof(
         &mut self,
@@ -2795,6 +2802,7 @@ impl Scene {
         object: ObjectId,
         kind: RoofKind,
         ridge_h: f64,
+        overhang: f64,
     ) -> Result<ObjectId, EditError> {
         if self.session().is_some() {
             return Err(EditError::OutOfScope);
@@ -2810,15 +2818,17 @@ impl Scene {
         }
         let (rings, z_bottom, z_top) =
             prism_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
-        let poly = wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h)
-            .map_err(|e| {
-                EditError::Unsupported(match e {
-                    wangungis_lod::RoofError::BadHeight => "error.roof_height",
-                    wangungis_lod::RoofError::TooSteep => "error.roof_steep",
-                    wangungis_lod::RoofError::RectangleOnly => "error.roof_rect_only",
-                    _ => "error.roof_footprint",
-                })
-            })?;
+        let poly =
+            wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h, overhang)
+                .map_err(|e| {
+                    EditError::Unsupported(match e {
+                        wangungis_lod::RoofError::BadHeight => "error.roof_height",
+                        wangungis_lod::RoofError::TooSteep => "error.roof_steep",
+                        wangungis_lod::RoofError::RectangleOnly => "error.roof_rect_only",
+                        wangungis_lod::RoofError::BadOverhang => "error.roof_overhang",
+                        _ => "error.roof_footprint",
+                    })
+                })?;
         let c = key.center();
         for p in &poly.positions {
             check_local([p[0] + c[0], p[1] + c[1], p[2] + c[2]])
@@ -2838,7 +2848,7 @@ impl Scene {
             .cloned()
             .unwrap_or_default();
         let name = doc.object_name(object).map(str::to_owned);
-        let scene = roof_scene(&poly, kind, attrs, doc.node_tags(node).to_vec());
+        let scene = roof_scene(&poly, kind, overhang, attrs, doc.node_tags(node).to_vec());
 
         let doc = self.project.tile_mut(key)?;
         let before = doc.undo_depth();
@@ -2906,7 +2916,7 @@ impl Scene {
     /// (`Union`, `Subtract` = `a` minus `b`, `Intersect`) and hides the
     /// operands. The result must be a single closed solid: an empty result,
     /// separate pieces or an inner cavity are refused. It takes `a`'s
-    /// attributes, tags and name, except `wangungis.roof` (the shape changed);
+    /// attributes, tags and name, except `wangungis.roof` and `wangungis.roof_overhang` (the shape changed);
     /// `wangungis.height_m`, when `a` has it, becomes the result's z-span.
     /// ONE undo step; a refusal changes nothing and records nothing. The
     /// result is first built and checked on copies of the operands, so a
@@ -2974,7 +2984,7 @@ impl Scene {
             for (ns, entries) in &attrs {
                 for (k, v) in entries {
                     let own = ns == wangungis_scene::NS;
-                    if own && k == "roof" {
+                    if own && (k == "roof" || k == "roof_overhang") {
                         continue;
                     }
                     let v = if own && k == "height_m" {

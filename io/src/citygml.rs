@@ -247,6 +247,7 @@ fn member(out: &mut String, used: &mut BTreeSet<String>, o: &PObject, t: [f64; 3
 fn surface_element(kind: Surface) -> &'static str {
     match kind {
         Surface::Ground => "GroundSurface",
+        Surface::OuterCeiling => "OuterCeilingSurface",
         Surface::Wall => "WallSurface",
         Surface::Roof => "RoofSurface",
     }
