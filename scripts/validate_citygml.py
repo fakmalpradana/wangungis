@@ -25,9 +25,14 @@ WRAPPER = f"""<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 def load_schema():
     for attempt in range(1, 4):
         try:
-            return xmlschema.XMLSchema(WRAPPER)
+            # lax: the OGC GML 3.1.1 schemas contain restrictions that strict XSD 1.0
+            # checking rejects (e.g. AbstractCoordinateSystemBaseType); the schema is
+            # still built and instance documents are validated in full.
+            return xmlschema.XMLSchema(WRAPPER, validation="lax")
         except (TypeError, AttributeError, NameError):
             raise  # a bug in this script, not a network problem
+        except xmlschema.XMLSchemaParseError:
+            raise  # a schema defect is not fixed by retrying
         except Exception as e:  # network or schema fetch failure: try again
             print(f"schema load failed (try {attempt}/3): {e}", file=sys.stderr)
             if attempt < 3:
