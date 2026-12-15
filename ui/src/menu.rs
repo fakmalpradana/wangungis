@@ -20,6 +20,7 @@ pub enum Action {
     Save,
     SaveAs,
     Export,
+    Validate,
     ImportCloud,
     ImportFootprints,
     ImportDem,
@@ -62,6 +63,7 @@ impl Action {
             Save,
             SaveAs,
             Export,
+            Validate,
             ImportCloud,
             ImportFootprints,
             ImportDem,
@@ -188,6 +190,7 @@ pub fn tree(mac: bool) -> Vec<Menu> {
             .tip("menu.save_as_tip")
             .cmd_shift(K::S)),
         I(Item::new(Action::Export, "menu.export").tip("menu.export_tip")),
+        I(Item::new(Action::Validate, "menu.validate").tip("menu.validate_tip")),
         I(Item::new(Action::ImportCloud, "menu.import_cloud").tip("menu.import_cloud_tip")),
         I(Item::new(Action::ImportFootprints, "menu.import_footprint")
             .tip("menu.import_footprint_tip")),

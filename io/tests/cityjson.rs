@@ -7,11 +7,13 @@ use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Plane, Point3, 
 use proptest::prelude::*;
 use serde_json::Value;
 use wangungis_geo::{Crs, Transformer};
-use wangungis_io::{ExportError, export, export_cityjson, export_cityjson_report};
+use wangungis_io::{
+    ExportError, check, export, export_cityjson, export_cityjson_report, validate_project,
+};
 use wangungis_lod::{Surface, classify, newell_normal};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{Prism, RoofKind, Scene};
+use wangungis_tools::{Prism, RoofKind, Scene, TerrainPatch};
 
 const ORIGIN: ProjectOrigin = ProjectOrigin {
     epsg: 32749,
@@ -464,6 +466,7 @@ fn skipped_solids_are_counted_and_all_skipped_is_degenerate() {
     );
     let (bytes, report) = export_cityjson_report(&p, None).unwrap();
     assert_eq!((report.objects, report.skipped), (1, 1));
+    assert_eq!(report.skipped_ids, ["wg-0-0-0"]);
     let v = json(&bytes);
     assert_hygiene(&v);
     assert_eq!(objects(&v).len(), 1);
@@ -888,6 +891,199 @@ fn a_roofed_object_that_is_no_building_is_lod_2_without_semantics() {
         o.get("attributes")
             .is_none_or(|a| a.get("roofType").is_none())
     );
+}
+
+/// The exported file's solids, read back and run through the checker.
+fn assert_checker_clean(p: &Project) {
+    let v = json(&export_cityjson(p, None).unwrap());
+    let verts = vertices(&v);
+    for o in objects(&v) {
+        let faces: Vec<Vec<Vec<[i64; 3]>>> = surfaces(o)
+            .iter()
+            .map(|f| {
+                f.iter()
+                    .map(|r| r.iter().map(|&i| verts[i]).collect())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(check(&faces, 0.001), Ok(vec![]));
+    }
+    let r = validate_project(p);
+    assert_eq!(r.problems, vec![]);
+}
+
+#[test]
+fn what_the_exporter_writes_passes_the_checker() {
+    let mut cube = project();
+    add_box(
+        cube.tile_mut(TileKey::ORIGIN).unwrap(),
+        1.0,
+        2.0,
+        5.0,
+        4.0,
+        3.0,
+    );
+    assert_checker_clean(&cube);
+    assert_eq!(validate_project(&cube).checked, 1);
+
+    let roofs = roofed();
+    assert_checker_clean(roofs.project());
+    assert_eq!(validate_project(roofs.project()).checked, 11);
+
+    let mut s = Scene::new(project());
+    let mut hole = rect(30.0, 5.0, 12.0, 12.0);
+    hole.reverse();
+    s.add_footprints(&[building(rect(20.0, 0.0, 30.0, 30.0), vec![hole], 6.0, &[])])
+        .unwrap();
+    assert_checker_clean(s.project());
+}
+
+#[test]
+fn a_mirrored_instance_is_no_problem() {
+    let mut p = project();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    let c = add_box(doc, 100.0, 0.0, 2.0, 2.0, 2.0);
+    let (def, _, _) = doc.make_component(&[c]).unwrap();
+    doc.place_instance(def, Transform::scale(Vec3::new(-1.0, 1.0, 1.0)))
+        .unwrap();
+    doc.place_instance(def, Transform::scale(Vec3::new(1.0, 1.0, -1.0)))
+        .unwrap();
+    let r = validate_project(&p);
+    assert_eq!(r.checked, 3);
+    assert_eq!(r.problems, vec![]);
+}
+
+#[test]
+fn a_solid_the_export_leaves_out_is_listed_with_its_node_and_id() {
+    let mut p = project();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    // 0.4 mm wide: collapses on the 1 mm grid, so it is left out and the checker
+    // sees rings that are too short.
+    let thin = add_box(doc, 1.0, 2.0, 0.0004, 4.0, 3.0);
+    add_box(doc, 10.0, 2.0, 5.0, 4.0, 3.0);
+    let r = validate_project(&p);
+    assert_eq!(r.checked, 2);
+    assert_eq!(r.problems.len(), 1);
+    let bad = &r.problems[0];
+    assert_eq!(
+        (bad.node, bad.id.as_str(), bad.exported),
+        (thin, "wg-0-0-0", false)
+    );
+    assert!(bad.issues.iter().any(|i| i.code == 101 || i.code == 102));
+}
+
+#[test]
+fn a_roof_attribute_on_a_box_is_no_warning_since_its_top_is_a_roof() {
+    let mut s = Scene::new(project());
+    let attrs = [("roof", AttrValue::Text("gable".into()))];
+    s.add_footprints(&[building(rect(0.0, 0.0, 10.0, 6.0), vec![], 3.0, &attrs)])
+        .unwrap();
+    assert_eq!(validate_project(s.project()).problems, vec![]);
+}
+
+#[test]
+fn an_open_surface_is_checked_too_and_not_exported() {
+    // A 2 x 2 grid of cells, two triangles each: open, so 302.
+    let mut s = Scene::new(project());
+    let mut positions = Vec::new();
+    for y in 0..3 {
+        for x in 0..3 {
+            positions.push([f64::from(x) * 10.0, f64::from(y) * 10.0, 0.0]);
+        }
+    }
+    let mut triangles = Vec::new();
+    for y in 0..2u32 {
+        for x in 0..2u32 {
+            let i = y * 3 + x;
+            triangles.push([i, i + 1, i + 4]);
+            triangles.push([i, i + 4, i + 3]);
+        }
+    }
+    s.add_terrain(&[TerrainPatch {
+        tile: TileKey::ORIGIN,
+        positions,
+        triangles,
+    }])
+    .unwrap();
+    let r = validate_project(s.project());
+    assert_eq!((r.checked, r.problems.len()), (1, 1));
+    let bad = &r.problems[0];
+    assert!(!bad.exported);
+    assert_eq!(
+        bad.issues,
+        [wangungis_io::Issue {
+            code: 302,
+            face: None
+        }]
+    );
+}
+
+#[test]
+fn a_far_open_patch_leaves_the_box_clean_in_a_project_without_origin() {
+    let mut p = Project::new(None).unwrap();
+    add_box(
+        p.tile_mut(TileKey::ORIGIN).unwrap(),
+        1.0,
+        2.0,
+        5.0,
+        4.0,
+        3.0,
+    );
+    let mut s = Scene::new(p);
+    let far = TileKey { i: 40, j: -7 };
+    let positions = vec![
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let report = s
+        .add_terrain(&[TerrainPatch {
+            tile: far,
+            positions,
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        }])
+        .unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let r = validate_project(s.project());
+    assert_eq!(r.checked, 2);
+    assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+    assert_eq!(r.problems[0].tile, far);
+}
+
+#[test]
+fn a_solid_beyond_the_checkable_span_is_flagged_not_misjudged() {
+    let mut p = project();
+    // 5000 km long: past 2^32 mm. Not exported, no wrong code.
+    add_box(
+        p.tile_mut(TileKey::ORIGIN).unwrap(),
+        0.0,
+        0.0,
+        5.0e6,
+        4.0,
+        3.0,
+    );
+    let r = validate_project(&p);
+    assert_eq!(r.problems.len(), 1);
+    assert!(!r.problems[0].exported);
+    assert!(r.problems[0].issues.is_empty());
+    assert_eq!(r.problems[0].warnings, [wangungis_io::Warning::TooLarge]);
+    assert!(matches!(
+        export(&p, "cityjson"),
+        Err(ExportError::Degenerate)
+    ));
+}
+
+#[test]
+fn solid_count_matches_what_is_checked() {
+    let mut p = project();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    add_box(doc, 0.0, 0.0, 2.0, 2.0, 2.0);
+    let c = add_box(doc, 10.0, 0.0, 2.0, 2.0, 2.0);
+    let (def, _, _) = doc.make_component(&[c]).unwrap();
+    doc.place_instance(def, Transform::scale(Vec3::new(-1.0, 1.0, 1.0)))
+        .unwrap();
+    assert_eq!(wangungis_io::solid_count(&p), validate_project(&p).checked);
 }
 
 /// Writes validation samples for `scripts/validate_lod.py --generated`.
