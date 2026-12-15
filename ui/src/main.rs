@@ -1006,6 +1006,43 @@ impl App {
         }
     }
 
+    /// Writes the project as a 3D Tiles tileset into the empty folder `dir`.
+    fn export_3dtiles_to(&mut self, dir: &Path) {
+        self.notice = None;
+        let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none());
+        if !empty.as_ref().is_ok_and(|e| *e) {
+            self.error = Some(match empty {
+                Ok(_) => tf("error.export_folder_not_empty", &[&dir.display()]),
+                Err(e) => e.to_string(),
+            });
+            return;
+        }
+        let written = wangungis_io::export_3dtiles(self.scene.project())
+            .map_err(|e| match e {
+                wangungis_io::ExportError::NothingToExport => t("error.export_nothing").to_string(),
+                other => tf("error.export_failed", &[&format!("{other:?}")]),
+            })
+            .and_then(|files| {
+                // Tiles first, tileset.json (first in the list) last: a failure part way
+                // leaves no tileset pointing at missing tiles.
+                for (name, bytes) in files.iter().rev() {
+                    let path = dir.join(name);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    write_atomic(&path, bytes).map_err(|e| e.to_string())?;
+                }
+                Ok(files.len() - 1)
+            });
+        match written {
+            Ok(tiles) => {
+                self.error = None;
+                self.notice = Some(tf("status.exported_3dtiles", &[&dir.display(), &tiles]));
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// Acts on what a file window answered. `None`: it was cancelled.
     fn answer_dialog(&mut self, dialog: Dialog, path: Option<PathBuf>) {
         let after_save = self.after_save.take();
@@ -1026,6 +1063,7 @@ impl App {
                 }
             }
             Dialog::Export => self.export_to(&path),
+            Dialog::Export3dTiles => self.export_3dtiles_to(&path),
             Dialog::ImportCloud => self.import_cloud(path),
             Dialog::ImportFootprints => self.open_footprints(&path),
             Dialog::ImportDem => self.open_dem(&path),
@@ -1532,7 +1570,12 @@ impl App {
         if self.account.locked()
             && !matches!(
                 action,
-                Action::Quit | Action::SetLang(_) | Action::Save | Action::SaveAs | Action::Export
+                Action::Quit
+                    | Action::SetLang(_)
+                    | Action::Save
+                    | Action::SaveAs
+                    | Action::Export
+                    | Action::Export3dTiles
             )
         {
             return;
@@ -1543,6 +1586,7 @@ impl App {
             Action::Save => self.save(),
             Action::SaveAs => self.dialog = Some(Dialog::SaveAs),
             Action::Export => self.dialog = Some(Dialog::Export),
+            Action::Export3dTiles => self.dialog = Some(Dialog::Export3dTiles),
             Action::ImportCloud => self.dialog = Some(Dialog::ImportCloud),
             Action::ImportFootprints => self.dialog = Some(Dialog::ImportFootprints),
             Action::ImportDem => self.dialog = Some(Dialog::ImportDem),
@@ -2135,6 +2179,8 @@ enum Dialog {
     Open,
     SaveAs,
     Export,
+    /// Picks an empty folder for a 3D Tiles tileset.
+    Export3dTiles,
     ImportCloud,
     ImportFootprints,
     ImportDem,
@@ -2243,6 +2289,9 @@ impl Dialog {
                 .add_filter("CityJSON (.city.json)", &["json"])
                 .add_filter("CityGML 2.0 (.gml)", &["gml"])
                 .save_file(),
+            Dialog::Export3dTiles => window
+                .set_title(t("dialog.export_3dtiles_title"))
+                .pick_folder(),
             Dialog::ImportCloud => window
                 .set_title(t("dialog.import_title"))
                 .add_filter(t("format.filter_las"), &["las", "LAS"])

@@ -124,6 +124,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 56. **Ekspor CityGML.** Dengan proyek ber-CRS dan beberapa bangunan (satu beratap, hasil langkah 53), **Berkas > Ekspor**, pilih jenis `CityGML 2.0 (.gml)`, simpan sebagai `kota.gml`. Status bar menyebut berkas tertulis. Buka di editor teks: baris pertama `<?xml ...?>`, lalu `core:CityModel` dengan `srsName` berisi `EPSG::` dan kode CRS proyek. Bangunan beratap punya `bldg:roofType` dan bagian `bldg:boundedBy` (lantai, atap, dinding). Bila ada, buka juga di QGIS (lapisan vektor) atau FZK Viewer: bangunan muncul di tempat yang sama dengan berkas CityJSON dari proyek yang sama.
 
+57. **Ekspor 3D Tiles.** Dengan proyek ber-CRS (mis. UTM 49S) dan beberapa bangunan, **Berkas > Ekspor 3D Tiles 1.1 (folder)**, pilih folder kosong. Folder berisi `tileset.json` dan `tiles/*.glb`; folder yang tidak kosong ditolak dengan pesan. Bila CesiumJS atau viewer 3D Tiles lain tersedia, muat `tileset.json` (lewat server lokal): bangunan harus berada di lokasi yang benar di bumi, tegak, dan tidak terbalik. Catatan: tinggi dianggap tinggi elipsoid WGS84 (tanpa geoid), jadi bila Z proyek adalah elevasi di atas permukaan laut, bangunan bisa melayang atau terbenam beberapa puluh meter; itu bukan galat ekspor.
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 
