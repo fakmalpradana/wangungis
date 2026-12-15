@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Nhập dấu chân tòa nhà",
   "format.footprint": "Dấu chân tòa nhà: GeoJSON (.geojson, .json), DXF (.dxf) hoặc Shapefile (.shp kèm .dbf và .prj bên cạnh). Trở thành khối LOD1 từ z = 0, giữ cả thuộc tính.",
   "format.cityjson": "Mô hình thành phố cho công cụ GIS: các tòa nhà cùng thuộc tính, theo tọa độ thực (CRS của dự án). Có thể nhiều ô. Chỉ khối đặc, không có bản phác.",
+  "format.gml": "CityGML 2.0 cho công cụ GIS: cùng nội dung với CityJSON (tòa nhà LOD 1 hoặc 2, thuộc tính, CRS của dự án), dạng XML. Chỉ khối đặc, không có bản phác.",
   "footprint.read_unreadable": "Không đọc được dấu chân trong {0}: {1}",
   "footprint.read_parse": "{0} không phải GeoJSON, DXF hoặc Shapefile hợp lệ: {1}",
   "footprint.counts": "Có thể nhập {0} đa giác, đã bỏ qua {1} khi đọc.",

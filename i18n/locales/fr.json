@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Importer des emprises de bâtiments",
   "format.footprint": "Emprises de bâtiments : GeoJSON (.geojson, .json), DXF (.dxf) ou Shapefile (.shp avec ses .dbf et .prj à côté). Elles deviennent des blocs LOD1 à partir de z = 0, avec leurs attributs.",
   "format.cityjson": "Modèle de ville pour les outils SIG : bâtiments avec leurs attributs, en coordonnées réelles (le SCR du projet). Plusieurs tuiles possibles. Solides uniquement, sans esquisses.",
+  "format.gml": "CityGML 2.0 pour les outils SIG : le même contenu que CityJSON (bâtiments en LOD 1 ou 2, attributs, SCR du projet), en XML. Solides uniquement, sans esquisses.",
   "footprint.read_unreadable": "Impossible de lire les emprises de {0} : {1}",
   "footprint.read_parse": "{0} n'est pas un GeoJSON, DXF ou un Shapefile valide : {1}",
   "footprint.counts": "{0} polygones importables, {1} ignorés à la lecture.",

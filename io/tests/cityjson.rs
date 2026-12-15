@@ -1,9 +1,12 @@
 //! CityJSON export read back: coordinates, vertex hygiene, semantics, CRS.
 //! With `WANGUNGIS_LOD_OUT=<dir>` it also writes samples for `scripts/validate_lod.py`.
 
+mod common;
+
 use std::collections::BTreeSet;
 
-use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Plane, Point3, Transform, Vec3};
+use common::*;
+use kernel::{AttrTarget, AttrValue, EntityRef, NodeId, Plane, Point3, Transform, Vec3};
 use proptest::prelude::*;
 use serde_json::Value;
 use wangungis_geo::{Crs, Transformer};
@@ -11,32 +14,8 @@ use wangungis_io::{
     ExportError, check, export, export_cityjson, export_cityjson_report, validate_project,
 };
 use wangungis_lod::{Surface, classify, newell_normal};
-use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{BooleanOp, Prism, RoofKind, Scene, TerrainPatch};
-
-const ORIGIN: ProjectOrigin = ProjectOrigin {
-    epsg: 32749,
-    origin: [430_000.123, 9_150_000.456, 12.0],
-};
-
-fn project() -> Project {
-    Project::new(Some(ORIGIN)).unwrap()
-}
-
-/// A box of x..x+w, y..y+d, 0..h in tile-local meters; its top-level node.
-fn add_box(doc: &mut Document, x: f64, y: f64, w: f64, d: f64, h: f64) -> NodeId {
-    let p = |a: f64, b: f64| Point3::new(a, b, 0.0);
-    let ring = [p(x, y), p(x + w, y), p(x + w, y + d), p(x, y + d)];
-    let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
-    let sketch = doc.sketch_mut(sk).unwrap();
-    for k in 0..4 {
-        sketch.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
-    }
-    let region = doc.extrudable_regions(sk).unwrap()[0];
-    doc.extrude_region(sk, region, h).unwrap();
-    *doc.top_level_nodes().last().unwrap()
-}
+use wangungis_tools::{Prism, RoofKind, Scene, TerrainPatch};
 
 fn json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap()
@@ -205,30 +184,6 @@ fn solids_in_several_tiles_land_in_place() {
         ids.contains("wg-1-0-0") && ids.contains("wg--2-3-0"),
         "{ids:?}"
     );
-}
-
-fn rect(x: f64, y: f64, w: f64, d: f64) -> Vec<[f64; 2]> {
-    vec![[x, y], [x + w, y], [x + w, y + d], [x, y + d]]
-}
-
-fn building(
-    outer: Vec<[f64; 2]>,
-    holes: Vec<Vec<[f64; 2]>>,
-    h: f64,
-    extra: &[(&str, AttrValue)],
-) -> Prism {
-    let mut attrs = vec![
-        ("lod".to_owned(), AttrValue::Int(1)),
-        ("class".to_owned(), AttrValue::Text("Building".into())),
-        ("height_m".to_owned(), AttrValue::Float(h)),
-    ];
-    attrs.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
-    Prism {
-        outer,
-        holes,
-        height: h,
-        attrs,
-    }
 }
 
 fn kinds(o: &Value) -> Vec<String> {
@@ -597,114 +552,6 @@ proptest! {
         assert_hygiene(&v);
         prop_assert_eq!(objects(&v).len(), added);
     }
-}
-
-/// Footprints for [`roofed`], from `(x, 0)`: 10 x 6 rectangle, L, U and a
-/// 20 x 16 block with a courtyard.
-fn l_outline(x: f64) -> Vec<[f64; 2]> {
-    vec![
-        [x, 0.0],
-        [x + 12.0, 0.0],
-        [x + 12.0, 5.0],
-        [x + 5.0, 5.0],
-        [x + 5.0, 12.0],
-        [x, 12.0],
-    ]
-}
-
-fn u_outline(x: f64) -> Vec<[f64; 2]> {
-    vec![
-        [x, 0.0],
-        [x + 16.0, 0.0],
-        [x + 16.0, 10.0],
-        [x + 11.0, 10.0],
-        [x + 11.0, 4.0],
-        [x + 5.0, 4.0],
-        [x + 5.0, 10.0],
-        [x, 10.0],
-    ]
-}
-
-/// Eleven buildings, 4 m to the eave, with a 2.5 m ridge (flat has none), side
-/// by side in one tile: a 10 x 6 m rectangle with each roof kind, an L with a
-/// hip roof, a U with a gable roof, and a block with a courtyard with a flat
-/// roof and with a hip roof, and an L with a flat, a shed and a gable roof. Their `id` is the name used by the tests.
-type Plan = (&'static str, RoofKind, Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>);
-
-/// Eave height (m) and ridge height (m) of [`roofed`].
-const EAVE: f64 = 4.0;
-const RIDGE: f64 = 2.5;
-
-fn roof_plan() -> Vec<Plan> {
-    let courtyard = |x: f64| {
-        let mut hole = rect(x + 6.0, 5.0, 8.0, 6.0);
-        hole.reverse();
-        (rect(x, 0.0, 20.0, 16.0), vec![hole])
-    };
-    vec![
-        ("flat", RoofKind::Flat, rect(0.0, 0.0, 10.0, 6.0), vec![]),
-        ("shed", RoofKind::Shed, rect(20.0, 0.0, 10.0, 6.0), vec![]),
-        ("gable", RoofKind::Gable, rect(40.0, 0.0, 10.0, 6.0), vec![]),
-        ("hip", RoofKind::Hip, rect(60.0, 0.0, 10.0, 6.0), vec![]),
-        ("l-hip", RoofKind::Hip, l_outline(80.0), vec![]),
-        ("u-gable", RoofKind::Gable, u_outline(100.0), vec![]),
-        (
-            "courtyard-flat",
-            RoofKind::Flat,
-            courtyard(130.0).0,
-            courtyard(130.0).1,
-        ),
-        (
-            "courtyard-hip",
-            RoofKind::Hip,
-            courtyard(160.0).0,
-            courtyard(160.0).1,
-        ),
-        ("l-flat", RoofKind::Flat, l_outline(200.0), vec![]),
-        ("l-shed", RoofKind::Shed, l_outline(220.0), vec![]),
-        ("l-gable", RoofKind::Gable, l_outline(240.0), vec![]),
-    ]
-}
-
-fn roofed() -> Scene {
-    let mut s = Scene::new(project());
-    let plan = roof_plan();
-    let prisms: Vec<Prism> = plan
-        .iter()
-        .map(|(id, _, outer, holes)| {
-            building(
-                outer.clone(),
-                holes.clone(),
-                EAVE,
-                &[("id", AttrValue::Text((*id).into()))],
-            )
-        })
-        .collect();
-    let r = s.add_footprints(&prisms).unwrap();
-    assert_eq!((r.added, r.failed.len()), (plan.len(), 0), "{:?}", r.failed);
-    let key = TileKey::ORIGIN;
-    let objs: Vec<_> = s.project().tiles[&key]
-        .top_level_nodes()
-        .into_iter()
-        .filter_map(|n| match n {
-            NodeId::Object(o) => Some(o),
-            _ => None,
-        })
-        .collect();
-    for o in objs {
-        let id = match s.project().tiles[&key]
-            .attr_get(&AttrTarget::Entity(EntityRef::Object(o)))
-            .unwrap()
-            .unwrap()["wangungis"]["id"]
-            .clone()
-        {
-            AttrValue::Text(t) => t,
-            other => panic!("{other:?}"),
-        };
-        let kind = plan.iter().find(|p| p.0 == id).unwrap().1;
-        s.apply_roof(key, o, kind, RIDGE).unwrap();
-    }
-    s
 }
 
 #[test]
@@ -1086,46 +933,6 @@ fn solid_count_matches_what_is_checked() {
     assert_eq!(wangungis_io::solid_count(&p), validate_project(&p).checked);
 }
 
-/// A hip-roofed L building plus a box, as a union and as a corner notch.
-fn boolean_scenes() -> Vec<(&'static str, Scene)> {
-    let l = vec![
-        [0.0, 0.0],
-        [20.0, 0.0],
-        [20.0, 8.0],
-        [8.0, 8.0],
-        [8.0, 20.0],
-        [0.0, 20.0],
-    ];
-    let make = |wing: Vec<[f64; 2]>, h: f64, op: BooleanOp| {
-        let mut s = Scene::new(project());
-        let id = [("id", AttrValue::Text("b-1".into()))];
-        s.add_footprints(&[building(l.clone(), vec![], EAVE, &id)])
-            .unwrap();
-        let (key, a) = s
-            .project()
-            .tiles
-            .iter()
-            .next()
-            .map(|(k, d)| (*k, d.visible_object_ids()[0]))
-            .unwrap();
-        let a = s.apply_roof(key, a, RoofKind::Hip, RIDGE).unwrap();
-        s.add_footprints(&[building(wing, vec![], h, &[])]).unwrap();
-        let b = *s.project().tiles[&key].visible_object_ids().last().unwrap();
-        s.boolean((key, a), (key, b), op).unwrap();
-        s
-    };
-    vec![
-        (
-            "boolean-union",
-            make(rect(18.0, 2.0, 8.0, 4.0), 3.0, BooleanOp::Union),
-        ),
-        (
-            "boolean-notch",
-            make(rect(14.0, -2.0, 10.0, 6.0), 9.0, BooleanOp::Subtract),
-        ),
-    ]
-}
-
 #[test]
 fn boolean_results_pass_the_checker_and_export_as_lod_2() {
     for (name, s) in boolean_scenes() {
@@ -1138,7 +945,8 @@ fn boolean_results_pass_the_checker_and_export_as_lod_2() {
     }
 }
 
-/// Writes validation samples for `scripts/validate_lod.py --generated`.
+/// Writes validation samples for `scripts/validate_lod.py --generated`: each as
+/// `<name>.city.json` and, for the CityGML schema check, `<name>.gml`.
 #[test]
 fn writes_samples_when_asked() {
     let Some(dir) = std::env::var_os("WANGUNGIS_LOD_OUT") else {
@@ -1146,75 +954,11 @@ fn writes_samples_when_asked() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let write = |name: &str, p: &Project| {
-        let bytes = export(p, "cityjson").unwrap();
-        std::fs::write(dir.join(format!("{name}.city.json")), bytes).unwrap();
-    };
-
-    let mut cube = project();
-    add_box(
-        cube.tile_mut(TileKey::ORIGIN).unwrap(),
-        1.0,
-        2.0,
-        5.0,
-        4.0,
-        3.0,
-    );
-    write("cube", &cube);
-
-    let mut tiles = project();
-    for (k, x, y) in [
-        (TileKey { i: 1, j: 0 }, 10.0, 20.0),
-        (TileKey { i: -2, j: 3 }, -30.0, 5.0),
-        (TileKey::ORIGIN, 1.0, 1.0),
-    ] {
-        add_box(tiles.tile_mut(k).unwrap(), x, y, 5.0, 4.0, 3.0);
+    for (name, s, target) in samples() {
+        let p = s.project();
+        let json = export_cityjson(p, target.as_ref()).unwrap();
+        std::fs::write(dir.join(format!("{name}.city.json")), json).unwrap();
+        let gml = wangungis_io::export_citygml(p, target.as_ref()).unwrap();
+        std::fs::write(dir.join(format!("{name}.gml")), gml).unwrap();
     }
-    write("multi-tile", &tiles);
-
-    let mut s = Scene::new(project());
-    let mut hole = rect(30.0, 5.0, 12.0, 12.0);
-    hole.reverse();
-    s.add_footprints(&[building(rect(20.0, 0.0, 30.0, 30.0), vec![hole], 6.0, &[])])
-        .unwrap();
-    write("courtyard", s.project());
-
-    let mut s = Scene::new(project());
-    let city: Vec<Prism> = (0..50)
-        .map(|n| {
-            let (i, j) = (f64::from(n % 10), f64::from(n / 10));
-            let id = [("id", AttrValue::Text(format!("c{n}")))];
-            building(
-                rect(
-                    i * 40.0 - 200.0,
-                    j * 40.0 - 100.0,
-                    15.0 + f64::from(n % 7),
-                    12.0,
-                ),
-                vec![],
-                4.0 + f64::from(n % 5),
-                &id,
-            )
-        })
-        .collect();
-    assert_eq!(s.add_footprints(&city).unwrap().added, 50);
-    write("city", s.project());
-
-    let mut inst = project();
-    let doc = inst.tile_mut(TileKey::ORIGIN).unwrap();
-    let c = add_box(doc, 100.0, 0.0, 2.0, 2.0, 2.0);
-    let (def, _, _) = doc.make_component(&[c]).unwrap();
-    doc.place_instance(def, Transform::translation(Vec3::new(50.0, 0.0, 0.0)))
-        .unwrap();
-    doc.place_instance(def, Transform::scale(Vec3::new(-1.0, 1.0, 1.0)))
-        .unwrap();
-    write("instance", &inst);
-    write("roofs", roofed().project());
-    for (name, s) in boolean_scenes() {
-        write(name, s.project());
-    }
-
-    let target = Crs::from_epsg(32748).unwrap();
-    let bytes = export_cityjson(&cube, Some(&target)).unwrap();
-    std::fs::write(dir.join("cube-utm48s.city.json"), bytes).unwrap();
 }

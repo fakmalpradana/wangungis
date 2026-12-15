@@ -337,6 +337,7 @@
   "dialog.footprint_title": "นำเข้าฟุตพรินต์อาคาร",
   "format.footprint": "ฟุตพรินต์อาคาร: GeoJSON (.geojson, .json), DXF (.dxf) หรือ Shapefile (.shp พร้อม .dbf และ .prj ข้างกัน) กลายเป็นบล็อก LOD1 จาก z = 0 พร้อมแอตทริบิวต์",
   "format.cityjson": "โมเดลเมืองสำหรับเครื่องมือ GIS: อาคารพร้อมแอตทริบิวต์ ในพิกัดจริง (CRS ของโปรเจกต์) ใช้ได้หลายไทล์ เฉพาะของแข็ง ไม่รวมสเก็ตช์",
+  "format.gml": "CityGML 2.0 สำหรับเครื่องมือ GIS: เนื้อหาเดียวกับ CityJSON (อาคาร LOD 1 หรือ 2 แอตทริบิวต์ CRS ของโปรเจกต์) เป็น XML เฉพาะของแข็ง ไม่รวมสเก็ตช์",
   "footprint.read_unreadable": "อ่านฟุตพรินต์ใน {0} ไม่ได้: {1}",
   "footprint.read_parse": "{0} ไม่ใช่ GeoJSON, DXF หรือ Shapefile ที่ถูกต้อง: {1}",
   "footprint.counts": "นำเข้าได้ {0} รูปหลายเหลี่ยม ข้ามตอนอ่าน {1}",

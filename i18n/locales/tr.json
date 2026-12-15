@@ -337,6 +337,7 @@
   "dialog.footprint_title": "Bina izlerini içe aktar",
   "format.footprint": "Bina izleri: GeoJSON (.geojson, .json), DXF (.dxf) veya Shapefile (yanında .dbf ve .prj bulunan .shp). z = 0'dan başlayan LOD1 bloklarına, öznitelikleriyle birlikte dönüşür.",
   "format.cityjson": "GIS araçları için şehir modeli: öznitelikleriyle binalar, gerçek dünya koordinatlarında (projenin KBS'si). Birden çok karo olabilir. Yalnızca katılar, eskiz yok.",
+  "format.gml": "GIS araçları için CityGML 2.0: CityJSON ile aynı içerik (LOD 1 veya 2 binalar, öznitelikler, projenin KBS'si), XML olarak. Yalnızca katılar, eskiz yok.",
   "footprint.read_unreadable": "{0} içindeki izler okunamadı: {1}",
   "footprint.read_parse": "{0} geçerli bir GeoJSON, DXF ya da Shapefile değil: {1}",
   "footprint.counts": "{0} poligon içe aktarılabilir, okuma sırasında {1} atlandı.",

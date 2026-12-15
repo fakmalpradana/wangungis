@@ -13,7 +13,7 @@ use crate::ExportError;
 use crate::val3d::{self, Issue, normal, sub, volume6};
 
 /// Vertex grid of the file: 1 mm.
-const SCALE: f64 = 0.001;
+pub(crate) const SCALE: f64 = 0.001;
 /// Largest distance (grid units, so mm) of a face vertex from its outer ring's plane.
 /// val3dity's own limit is 1 cm.
 const PLANAR_TOL: f64 = 1.0;
@@ -383,7 +383,7 @@ fn attributes(attrs: &BTreeMap<String, AttrValue>, building: bool) -> Map<String
     out
 }
 
-fn unique(used: &mut BTreeSet<String>, base: String) -> String {
+pub(crate) fn unique(used: &mut BTreeSet<String>, base: String) -> String {
     let mut key = base.clone();
     let mut n = 2;
     while !used.insert(key.clone()) {
@@ -393,17 +393,54 @@ fn unique(used: &mut BTreeSet<String>, base: String) -> String {
     key
 }
 
+/// One exported solid, as both writers (CityJSON, CityGML) see it.
+pub(crate) struct PObject {
+    /// Unique among the objects of the file.
+    pub id: String,
+    pub building: bool,
+    /// 1 or 2.
+    pub lod: u8,
+    /// Faces: outer ring then holes, integer 1 mm grid vertices.
+    pub faces: Vec<Vec<Vec<[i64; 3]>>>,
+    /// Surface kind of each face.
+    pub kinds: Vec<Surface>,
+    /// What CityJSON writes as `attributes`, `roofType` and `measuredHeight` included.
+    pub attrs: Map<String, Value>,
+    /// The CityGML code behind `attrs["roofType"]`, when the object has a roof kind.
+    pub roof_type: Option<&'static str>,
+}
+
+/// What an export writes, before any format: the same solids, ids, lod, grid vertices
+/// and semantics for every writer.
+pub(crate) struct Prepared {
+    /// The EPSG code the file states.
+    pub epsg: Option<u32>,
+    /// Grid origin: real = translate + grid * [`SCALE`].
+    pub translate: [f64; 3],
+    pub objects: Vec<PObject>,
+    pub skipped_ids: Vec<String>,
+    /// `[min x, y, z, max x, y, z]`, rounded outward to 0.1 mm.
+    pub extent: Vec<f64>,
+}
+
+impl Prepared {
+    pub(crate) fn report(&self) -> CityJsonReport {
+        CityJsonReport {
+            objects: self.objects.len(),
+            skipped: self.skipped_ids.len(),
+            skipped_ids: self.skipped_ids.clone(),
+        }
+    }
+}
+
 /// `project` as CityJSON 2.0. `target`: a projected, metric CRS with an EPSG code,
 /// to write in instead of the project's; needs a project origin.
 pub fn export_cityjson(project: &Project, target: Option<&Crs>) -> Result<Vec<u8>, ExportError> {
     export_cityjson_report(project, target).map(|(bytes, _)| bytes)
 }
 
-/// [`export_cityjson`] and what it left out.
-pub fn export_cityjson_report(
-    project: &Project,
-    target: Option<&Crs>,
-) -> Result<(Vec<u8>, CityJsonReport), ExportError> {
+/// The solids an export writes, and the grid they sit on.
+pub(crate) fn prepare(project: &Project, target: Option<&Crs>) -> Result<Prepared, ExportError> {
     let crs_err = |e: &dyn std::fmt::Display| ExportError::Crs(e.to_string());
     let mut epsg = project.origin.map(|o| o.epsg);
     let mut transformer = None;
@@ -463,69 +500,44 @@ pub fn export_cityjson_report(
         (None, _) => min_corner(raw.iter()),
     };
 
-    let mut vertices: Vec<[i64; 3]> = Vec::new();
-    let mut index: HashMap<[i64; 3], usize> = HashMap::new();
     let mut used = BTreeSet::new();
-    let mut objects = Map::new();
+    let mut objects = Vec::new();
     for r in &raw {
-        let Some((q, kinds_of_faces)) = exported_form(r, translate) else {
+        let Some((q, kinds)) = exported_form(r, translate) else {
             skipped_ids.push(base_id(r));
             continue;
         };
         let building = is_building(&r.attrs);
-        let mut boundaries = Vec::with_capacity(q.faces.len());
-        for face in &q.faces {
-            let rings: Vec<Vec<usize>> = face
-                .iter()
-                .map(|ring| {
-                    ring.iter()
-                        .map(|p| {
-                            *index.entry(*p).or_insert_with(|| {
-                                vertices.push(*p);
-                                vertices.len() - 1
-                            })
-                        })
-                        .collect()
-                })
-                .collect();
-            boundaries.push(rings);
-        }
         let roof = roof_attr(&r.attrs);
-        let lod = lod_level(&r.attrs).to_string();
-        let mut geometry = json!({"type": "Solid", "lod": lod, "boundaries": [boundaries]});
-        if building {
-            // Only the kinds in use, in fixed order, so every listed surface is used.
-            let kinds: BTreeSet<Surface> = kinds_of_faces.iter().copied().collect();
-            let kinds: Vec<Surface> = kinds.into_iter().collect();
-            let surfaces: Vec<Value> = kinds
-                .iter()
-                .map(|k| json!({"type": k.cityjson_type()}))
-                .collect();
-            let values: Vec<usize> = kinds_of_faces
-                .iter()
-                .map(|v| kinds.iter().position(|k| k == v).unwrap_or(0))
-                .collect();
-            geometry["semantics"] = json!({"surfaces": surfaces, "values": [values]});
-        }
-        let mut object = json!({
-            "type": if building { "Building" } else { "GenericCityObject" },
-            "geometry": [geometry],
-        });
+        let roof_type = if building {
+            roof.and_then(RoofKind::parse)
+                .map(RoofKind::citygml_roof_type)
+        } else {
+            None
+        };
         let mut attrs = attributes(&r.attrs, building);
-        if building && let Some(kind) = roof.and_then(RoofKind::parse) {
-            attrs.insert("roofType".to_owned(), json!(kind.citygml_roof_type()));
+        if let Some(code) = roof_type {
+            attrs.insert("roofType".to_owned(), json!(code));
         }
-        if !attrs.is_empty() {
-            object["attributes"] = Value::Object(attrs);
-        }
-        objects.insert(unique(&mut used, base_id(r)), object);
+        objects.push(PObject {
+            id: unique(&mut used, base_id(r)),
+            building,
+            lod: lod_level(&r.attrs),
+            faces: q.faces,
+            kinds,
+            attrs,
+            roof_type,
+        });
     }
     if objects.is_empty() {
         return Err(ExportError::Degenerate);
     }
 
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in &vertices {
+    for v in objects
+        .iter()
+        .flat_map(|o| o.faces.iter().flatten().flatten())
+    {
         for k in 0..3 {
             let x = translate[k] + v[k] as f64 * SCALE;
             lo[k] = lo[k].min(x);
@@ -538,29 +550,85 @@ pub fn export_cityjson_report(
         .map(|x| (x * 1e4).floor() / 1e4)
         .chain(hi.iter().map(|x| (x * 1e4).ceil() / 1e4))
         .collect();
-    let mut metadata = json!({"geographicalExtent": extent});
-    if let Some(code) = epsg {
+    Ok(Prepared {
+        epsg,
+        translate,
+        objects,
+        skipped_ids,
+        extent,
+    })
+}
+
+/// [`export_cityjson`] and what it left out.
+pub fn export_cityjson_report(
+    project: &Project,
+    target: Option<&Crs>,
+) -> Result<(Vec<u8>, CityJsonReport), ExportError> {
+    let p = prepare(project, target)?;
+    let mut vertices: Vec<[i64; 3]> = Vec::new();
+    let mut index: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut objects = Map::new();
+    for o in &p.objects {
+        let boundaries: Vec<Vec<Vec<usize>>> = o
+            .faces
+            .iter()
+            .map(|face| {
+                face.iter()
+                    .map(|ring| {
+                        ring.iter()
+                            .map(|v| {
+                                *index.entry(*v).or_insert_with(|| {
+                                    vertices.push(*v);
+                                    vertices.len() - 1
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut geometry =
+            json!({"type": "Solid", "lod": o.lod.to_string(), "boundaries": [boundaries]});
+        if o.building {
+            // Only the kinds in use, in fixed order, so every listed surface is used.
+            let kinds: BTreeSet<Surface> = o.kinds.iter().copied().collect();
+            let kinds: Vec<Surface> = kinds.into_iter().collect();
+            let surfaces: Vec<Value> = kinds
+                .iter()
+                .map(|k| json!({"type": k.cityjson_type()}))
+                .collect();
+            let values: Vec<usize> = o
+                .kinds
+                .iter()
+                .map(|v| kinds.iter().position(|k| k == v).unwrap_or(0))
+                .collect();
+            geometry["semantics"] = json!({"surfaces": surfaces, "values": [values]});
+        }
+        let mut object = json!({
+            "type": if o.building { "Building" } else { "GenericCityObject" },
+            "geometry": [geometry],
+        });
+        if !o.attrs.is_empty() {
+            object["attributes"] = Value::Object(o.attrs.clone());
+        }
+        objects.insert(o.id.clone(), object);
+    }
+
+    let mut metadata = json!({"geographicalExtent": p.extent});
+    if let Some(code) = p.epsg {
         metadata["referenceSystem"] =
             json!(format!("https://www.opengis.net/def/crs/EPSG/0/{code}"));
     }
-    let count = objects.len();
     let doc = json!({
         "type": "CityJSON",
         "version": "2.0",
-        "transform": {"scale": [SCALE, SCALE, SCALE], "translate": translate},
+        "transform": {"scale": [SCALE, SCALE, SCALE], "translate": p.translate},
         "metadata": metadata,
         "CityObjects": objects,
         "vertices": vertices,
     });
-    let bytes = serde_json::to_vec(&doc).map_err(|e| crs_err(&e))?;
-    Ok((
-        bytes,
-        CityJsonReport {
-            objects: count,
-            skipped: skipped_ids.len(),
-            skipped_ids,
-        },
-    ))
+    let bytes = serde_json::to_vec(&doc).map_err(|e| ExportError::Crs(e.to_string()))?;
+    Ok((bytes, p.report()))
 }
 
 /// Something worth a look that is not a geometry error.

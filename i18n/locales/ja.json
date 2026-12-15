@@ -337,6 +337,7 @@
   "dialog.footprint_title": "建物フットプリントのインポート",
   "format.footprint": "建物フットプリント: GeoJSON（.geojson、.json）, DXF (.dxf)または Shapefile（.shp と、隣の .dbf・.prj）。z = 0 から立ち上がる LOD1 ブロックになり、属性も保持されます。",
   "format.cityjson": "GIS ツール向けの都市モデル: 建物とその属性を、実世界の座標（プロジェクトの CRS）で書き出します。複数のタイルも可。ソリッドのみで、スケッチは含みません。",
+  "format.gml": "GIS ツール向けの CityGML 2.0: CityJSON と同じ内容（LOD 1 または 2 の建物、属性、プロジェクトの CRS）を XML で書き出します。ソリッドのみで、スケッチは含みません。",
   "footprint.read_unreadable": "{0} のフットプリントを読み込めません: {1}",
   "footprint.read_parse": "{0} は有効な GeoJSON, DXF または Shapefile ではありません: {1}",
   "footprint.counts": "インポートできるポリゴン: {0} 件、読み込み時にスキップ: {1} 件。",

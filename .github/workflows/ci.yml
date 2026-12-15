@@ -105,6 +105,14 @@ jobs:
       - name: Validate CityJSON exports
         run: python scripts/validate_lod.py --generated "${{ runner.temp }}/lod"
 
+      # The same samples as CityGML (written beside the .city.json). Linux only: the
+      # schemas are downloaded from the OGC once per run.
+      - name: Validate CityGML exports (schema)
+        if: runner.os == 'Linux'
+        run: |
+          pip install xmlschema==3.4.5
+          python scripts/validate_citygml.py "${{ runner.temp }}/lod"
+
   secrets:
     # No credentials in the client repository: the account server's keys live only on the server (ADR-015).
     runs-on: ubuntu-24.04
