@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 011980af9667e7ee72fe84e70a8246ff00a650340d781eb81a7b30a2df7f9480 # shrinks to (rect, l0, w0) = ([[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]], 0.5, 0.5), base = 0.0, h = 0.5, r = 13.676951061612804
+cc 33f849597cc9e81bb523d8156afe7a167d59e14b5f3355857cc8e728f8503af5 # shrinks to (rect, l0, w0) = ([[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]], 0.5, 0.5), base = 0.0, h = 0.5, frac = 0.02, oh = 1.4430737535509497

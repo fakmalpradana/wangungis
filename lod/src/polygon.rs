@@ -442,17 +442,21 @@ pub fn roof_solid_polygon(
     eave_z: f64,
     kind: RoofKind,
     ridge_h: f64,
+    overhang: f64,
 ) -> Result<Polyhedron, RoofError> {
     if !heights_ok(base_z, eave_z, kind, ridge_h) {
         return Err(RoofError::BadHeight);
+    }
+    if !crate::overhang_ok(overhang) {
+        return Err(RoofError::BadOverhang);
     }
     if let [outer] = rings
         && let Some(rect) = rectangle_of(outer)
     {
         // `roof_solid` validates its result.
-        return roof_solid(rect, base_z, eave_z, kind, ridge_h);
+        return roof_solid(rect, base_z, eave_z, kind, ridge_h, overhang);
     }
-    if kind == RoofKind::Mansard {
+    if kind == RoofKind::Mansard || overhang > 0.0 {
         // Before the skeleton, so a skeleton failure never hides this answer.
         return Err(RoofError::RectangleOnly);
     }
@@ -558,6 +562,7 @@ pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
     let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
     let mut six_volume = 0.0;
     let (mut has_ground, mut has_roof) = (false, false);
+    let low = p.positions.iter().fold(f64::INFINITY, |m, q| m.min(q[2]));
     for (outer, holes) in p.faces.iter().zip(&p.face_holes) {
         let loops: Vec<&Vec<usize>> = std::iter::once(outer).chain(holes).collect();
         let mut normal = [0.0; 3];
@@ -610,7 +615,12 @@ pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         let z = unit[2];
         // `z` is finite here: `twice_area` was.
         let fine = !(-GROUND_COS..ROOF_BUILD_MIN_Z).contains(&z) || z.abs() <= WALL_MAX_Z;
-        has_ground |= z < -GROUND_COS;
+        // Ground only: the soffit of an overhang looks down too, but sits
+        // above the lowest point.
+        has_ground |= z < -GROUND_COS
+            && outer
+                .iter()
+                .all(|&i| at(i)[2] - low <= crate::semantics::GROUND_LEVEL_M);
         has_roof |= z >= ROOF_BUILD_MIN_Z;
         if !fine {
             return Err(if z > 0.0 {

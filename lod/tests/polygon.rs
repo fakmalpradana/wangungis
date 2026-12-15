@@ -489,7 +489,7 @@ fn build(
     ridge: f64,
 ) -> Option<Polyhedron> {
     let s = slope(rings, kind, ridge);
-    match roof_solid_polygon(rings, base, eave, kind, ridge) {
+    match roof_solid_polygon(rings, base, eave, kind, ridge, 0.0) {
         Ok(p) => Some(p),
         Err(RoofError::TooSteep) => {
             assert!(
@@ -537,13 +537,13 @@ proptest! {
         shift in 0usize..12,
     ) {
         let mut ring = place(&shape, ang, at);
-        let want = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+        let want = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, RoofKind::Hip, 2.0, 0.0).unwrap();
         if flip {
             ring.reverse();
         }
         let shift = shift % ring.len();
         ring.rotate_left(shift);
-        let got = roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+        let got = roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Hip, 2.0, 0.0).unwrap();
         check_solid(&got);
         prop_assert!((volume(&got) - volume(&want)).abs() <= 1e-6 * volume(&want));
     }
@@ -580,7 +580,15 @@ fn l_shape_hip_has_the_hand_computed_nodes_and_volume() {
     // Arms 4 m wide: the ridge nodes (2,2), (8,2), (2,8) are 2 m from the
     // eave, the highest point, so they sit at the full ridge height.
     let ring = l_shape(10.0, 10.0, 4.0, 4.0);
-    let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 4.0, RoofKind::Hip, 3.0).unwrap();
+    let p = roof_solid_polygon(
+        std::slice::from_ref(&ring),
+        0.0,
+        4.0,
+        RoofKind::Hip,
+        3.0,
+        0.0,
+    )
+    .unwrap();
     check_solid(&p);
     assert_eq!(p.positions.len(), 6 + 6 + 3);
     assert_eq!(p.faces.len(), 1 + 6 + 6);
@@ -596,7 +604,7 @@ fn l_shape_hip_has_the_hand_computed_nodes_and_volume() {
     // Area 64, walls 4 m, roof 1.5 * integral (4 - 2t)(16 - 2t) dt = 88.
     assert!((volume(&p) - (64.0 * 4.0 + 88.0)).abs() < 1e-9);
     // Gable: each end gains 4 m^3, and its two ends go vertical.
-    let g = roof_solid_polygon(&[ring], 0.0, 4.0, RoofKind::Gable, 3.0).unwrap();
+    let g = roof_solid_polygon(&[ring], 0.0, 4.0, RoofKind::Gable, 3.0, 0.0).unwrap();
     check_solid(&g);
     assert!((volume(&g) - (64.0 * 4.0 + 88.0 + 8.0)).abs() < 1e-9);
     assert_eq!(gable_walls(&g, 4.0).len(), 2);
@@ -609,15 +617,22 @@ fn l_shape_hip_has_the_hand_computed_nodes_and_volume() {
 fn t_shape_gable_has_three_gable_walls() {
     // Bar 12 x 4 on a stem 4 wide: three free ends.
     let ring = t_shape(12.0, 4.0, 4.0, 4.0, 6.0);
-    let p =
-        roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, RoofKind::Gable, 2.0).unwrap();
+    let p = roof_solid_polygon(
+        std::slice::from_ref(&ring),
+        0.0,
+        3.0,
+        RoofKind::Gable,
+        2.0,
+        0.0,
+    )
+    .unwrap();
     check_solid(&p);
     let walls = gable_walls(&p, 3.0);
     assert_eq!(walls.len(), 3);
     for &i in &walls {
         assert_eq!(p.faces[i].len(), 5, "a gable wall is a pentagon");
     }
-    let hip = roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+    let hip = roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Hip, 2.0, 0.0).unwrap();
     assert!(volume(&p) > volume(&hip));
 }
 
@@ -627,8 +642,15 @@ fn a_gable_end_that_cannot_be_vertical_stays_hip() {
     // the wide end, so a vertical wall there would peak above the ridge
     // height: that end stays a hip end. The narrow end becomes a gable.
     let ring = vec![[0.0, 0.0], [30.0, 0.0], [30.0, 12.0], [0.0, 2.0]];
-    let p =
-        roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, RoofKind::Gable, 2.0).unwrap();
+    let p = roof_solid_polygon(
+        std::slice::from_ref(&ring),
+        0.0,
+        3.0,
+        RoofKind::Gable,
+        2.0,
+        0.0,
+    )
+    .unwrap();
     check_roof(
         &p,
         std::slice::from_ref(&ring),
@@ -644,7 +666,7 @@ fn a_gable_end_that_cannot_be_vertical_stays_hip() {
         "the gable is at the narrow end"
     );
     // One face fewer than the hip: only the narrow end lost its triangle.
-    let hip = roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+    let hip = roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Hip, 2.0, 0.0).unwrap();
     assert_eq!(p.faces.len() + 1, hip.faces.len());
 }
 
@@ -653,18 +675,18 @@ fn a_footprint_with_a_courtyard_is_one_solid_with_holed_faces() {
     let outer = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 16.0], [0.0, 16.0]];
     let hole = vec![[6.0, 5.0], [6.0, 11.0], [14.0, 11.0], [14.0, 5.0]];
     let rings = [outer, hole];
-    let flat = roof_solid_polygon(&rings, 0.0, 3.0, RoofKind::Flat, 0.0).unwrap();
+    let flat = roof_solid_polygon(&rings, 0.0, 3.0, RoofKind::Flat, 0.0, 0.0).unwrap();
     check_solid(&flat);
     let holed = flat.face_holes.iter().filter(|h| !h.is_empty()).count();
     assert_eq!(holed, 2, "bottom and top carry the courtyard");
     assert!((volume(&flat) - (320.0 - 48.0) * 3.0).abs() < 1e-9);
     assert_eq!(flat.faces.len(), 2 + 8);
     for kind in [RoofKind::Shed, RoofKind::Gable, RoofKind::Hip] {
-        let p = roof_solid_polygon(&rings, 0.0, 3.0, kind, 2.0).unwrap();
+        let p = roof_solid_polygon(&rings, 0.0, 3.0, kind, 2.0, 0.0).unwrap();
         check_roof(&p, &rings, kind, 0.0, 3.0, 2.0);
     }
     // Hip: one roof face per edge and only the bottom carries the hole.
-    let hip = roof_solid_polygon(&rings, 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+    let hip = roof_solid_polygon(&rings, 0.0, 3.0, RoofKind::Hip, 2.0, 0.0).unwrap();
     assert_eq!(hip.faces.len(), 1 + 8 + 8);
     assert_eq!(hip.face_holes.iter().filter(|h| !h.is_empty()).count(), 1);
 }
@@ -674,7 +696,7 @@ fn refused_footprints_return_errors() {
     let bowtie = vec![[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]];
     for kind in ALL {
         assert_eq!(
-            roof_solid_polygon(std::slice::from_ref(&bowtie), 0.0, 3.0, kind, 2.0),
+            roof_solid_polygon(std::slice::from_ref(&bowtie), 0.0, 3.0, kind, 2.0, 0.0),
             Err(RoofError::NotSimple),
             "{kind:?}"
         );
@@ -684,12 +706,12 @@ fn refused_footprints_return_errors() {
     // touch at a corner.
     let out = vec![[8.0, 1.0], [12.0, 1.0], [12.0, 3.0], [8.0, 3.0]];
     assert_eq!(
-        roof_solid_polygon(&[l.clone(), out], 0.0, 3.0, RoofKind::Hip, 2.0),
+        roof_solid_polygon(&[l.clone(), out], 0.0, 3.0, RoofKind::Hip, 2.0, 0.0),
         Err(RoofError::NotSimple)
     );
     let touch = vec![[0.0, 0.0], [3.0, 1.0], [1.0, 3.0]];
     assert_eq!(
-        roof_solid_polygon(&[l.clone(), touch], 0.0, 3.0, RoofKind::Hip, 2.0),
+        roof_solid_polygon(&[l.clone(), touch], 0.0, 3.0, RoofKind::Hip, 2.0, 0.0),
         Err(RoofError::NotSimple)
     );
     // Too few points, zero area, not finite, an edge under 1 cm.
@@ -700,25 +722,25 @@ fn refused_footprints_return_errors() {
         vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.005], [5.0, 8.0]],
     ] {
         assert_eq!(
-            roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Flat, 0.0),
+            roof_solid_polygon(&[ring], 0.0, 3.0, RoofKind::Flat, 0.0, 0.0),
             Err(RoofError::NotSimple)
         );
     }
     assert_eq!(
-        roof_solid_polygon(&[], 0.0, 3.0, RoofKind::Flat, 0.0),
+        roof_solid_polygon(&[], 0.0, 3.0, RoofKind::Flat, 0.0, 0.0),
         Err(RoofError::NotSimple)
     );
     // Heights.
     assert_eq!(
-        roof_solid_polygon(std::slice::from_ref(&l), 3.0, 3.0, RoofKind::Flat, 0.0),
+        roof_solid_polygon(std::slice::from_ref(&l), 3.0, 3.0, RoofKind::Flat, 0.0, 0.0),
         Err(RoofError::BadHeight)
     );
     assert_eq!(
-        roof_solid_polygon(std::slice::from_ref(&l), 0.0, 3.0, RoofKind::Hip, 0.0),
+        roof_solid_polygon(std::slice::from_ref(&l), 0.0, 3.0, RoofKind::Hip, 0.0, 0.0),
         Err(RoofError::BadHeight)
     );
     assert_eq!(
-        roof_solid_polygon(&[l], 0.0, 3.0, RoofKind::Gable, f64::NAN),
+        roof_solid_polygon(&[l], 0.0, 3.0, RoofKind::Gable, f64::NAN, 0.0),
         Err(RoofError::BadHeight)
     );
 }
@@ -734,8 +756,8 @@ fn a_rectangle_without_holes_is_the_m1_solid() {
     let rect = [[0.0, 0.0], [12.0, 0.0], [12.0, 5.0], [0.0, 5.0]];
     for kind in ALL {
         assert_eq!(
-            roof_solid_polygon(&[rect.to_vec()], 0.0, 3.0, kind, 2.0),
-            roof_solid(rect, 0.0, 3.0, kind, 2.0)
+            roof_solid_polygon(&[rect.to_vec()], 0.0, 3.0, kind, 2.0, 0.0),
+            roof_solid(rect, 0.0, 3.0, kind, 2.0, 0.0)
         );
     }
 }
@@ -753,7 +775,7 @@ fn a_nearly_rectangular_footprint_takes_the_general_path() {
         (RoofKind::Gable, l * w * h + l * w * r / 2.0),
         (RoofKind::Hip, l * w * h + r * w * (3.0 * l - w) / 6.0),
     ] {
-        let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, h, kind, r).unwrap();
+        let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, h, kind, r, 0.0).unwrap();
         check_roof(&p, std::slice::from_ref(&ring), kind, 0.0, h, r);
         assert!((volume(&p) - want).abs() <= 2e-3 * want, "{kind:?}");
     }
@@ -783,7 +805,7 @@ fn a_ring_that_backtracks_or_has_a_spike_is_not_a_rectangle() {
     for ring in [back, spike] {
         assert_eq!(rectangle_of(&ring), None);
         for kind in ALL {
-            let r = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 2.0);
+            let r = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 2.0, 0.0);
             assert!(r.is_err(), "{kind:?}: {r:?}");
         }
     }
@@ -797,28 +819,28 @@ fn heights_that_make_slivers_or_overflow_are_refused() {
     for ring in [&rect, &l] {
         let one = std::slice::from_ref(ring);
         assert_eq!(
-            roof_solid_polygon(one, 0.0, 1e-9, RoofKind::Flat, 0.0),
+            roof_solid_polygon(one, 0.0, 1e-9, RoofKind::Flat, 0.0, 0.0),
             Err(RoofError::BadHeight)
         );
         for kind in [RoofKind::Shed, RoofKind::Gable, RoofKind::Hip] {
             assert_eq!(
-                roof_solid_polygon(one, 0.0, 1e16, kind, 0.5),
+                roof_solid_polygon(one, 0.0, 1e16, kind, 0.5, 0.0),
                 Err(RoofError::BadHeight),
                 "{kind:?}"
             );
         }
         assert_eq!(
-            roof_solid_polygon(one, -1e308, 1e308, RoofKind::Flat, 0.0),
+            roof_solid_polygon(one, -1e308, 1e308, RoofKind::Flat, 0.0, 0.0),
             Err(RoofError::BadHeight)
         );
     }
     let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
     assert_eq!(
-        roof_solid(r, 0.0, 1e16, RoofKind::Gable, 0.5),
+        roof_solid(r, 0.0, 1e16, RoofKind::Gable, 0.5, 0.0),
         Err(RoofError::BadHeight)
     );
     assert_eq!(
-        roof_solid(r, 0.0, 1e-9, RoofKind::Flat, 0.0),
+        roof_solid(r, 0.0, 1e-9, RoofKind::Flat, 0.0, 0.0),
         Err(RoofError::BadHeight)
     );
 }
@@ -835,13 +857,13 @@ fn a_near_symmetric_l_welds_its_ridge_nodes() {
         [0.0, 10.0],
     ];
     for kind in [RoofKind::Hip, RoofKind::Gable] {
-        let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 2.0).unwrap();
+        let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 2.0, 0.0).unwrap();
         check_roof(&p, std::slice::from_ref(&ring), kind, 0.0, 3.0, 2.0);
     }
     // Rotated and moved, the same.
     let moved = place(&ring, 0.7, [1234.5, -987.6]);
     for kind in [RoofKind::Hip, RoofKind::Gable] {
-        let p = roof_solid_polygon(std::slice::from_ref(&moved), 0.0, 3.0, kind, 2.0).unwrap();
+        let p = roof_solid_polygon(std::slice::from_ref(&moved), 0.0, 3.0, kind, 2.0, 0.0).unwrap();
         check_solid(&p);
     }
 }
@@ -861,11 +883,11 @@ fn narrow_footprints_still_get_hip_and_gable_roofs() {
     for ring in [narrow, tri] {
         for kind in [RoofKind::Hip, RoofKind::Gable] {
             let one = std::slice::from_ref(&ring);
-            let p = roof_solid_polygon(one, 0.0, 3.0, kind, 0.02).unwrap();
+            let p = roof_solid_polygon(one, 0.0, 3.0, kind, 0.02, 0.0).unwrap();
             check_solid(&p);
             // A 1 m ridge over a 1 cm run is steeper than 80 degrees.
             assert_eq!(
-                roof_solid_polygon(one, 0.0, 3.0, kind, 1.0),
+                roof_solid_polygon(one, 0.0, 3.0, kind, 1.0, 0.0),
                 Err(RoofError::TooSteep)
             );
         }
@@ -884,7 +906,7 @@ fn infinite_edges_are_not_simple() {
     ];
     for kind in ALL {
         assert_eq!(
-            roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 2.0),
+            roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 2.0, 0.0),
             Err(RoofError::NotSimple),
             "{kind:?}"
         );
@@ -896,7 +918,7 @@ fn a_far_away_footprint_validates() {
     // 10: Newell sums at 1e9 m from the origin.
     let ring = place(&l_shape(4.0, 4.0, 1.5, 1.5), 0.0, [1.0e12, 1.0e12]);
     for kind in ALL {
-        let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 1.0).unwrap();
+        let p = roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, 1.0, 0.0).unwrap();
         check_solid(&p);
     }
 }
@@ -911,8 +933,8 @@ fn a_repeated_closing_point_does_not_turn_the_roof() {
         closed.push(open[0]);
         for kind in ALL {
             assert_eq!(
-                roof_solid_polygon(std::slice::from_ref(&closed), 0.0, 3.0, kind, 2.0),
-                roof_solid_polygon(std::slice::from_ref(&open), 0.0, 3.0, kind, 2.0),
+                roof_solid_polygon(std::slice::from_ref(&closed), 0.0, 3.0, kind, 2.0, 0.0),
+                roof_solid_polygon(std::slice::from_ref(&open), 0.0, 3.0, kind, 2.0, 0.0),
                 "{kind:?}"
             );
         }
@@ -926,7 +948,7 @@ fn a_hole_corner_on_an_outer_edge_is_not_simple() {
     let hole = vec![[5.0, 0.0], [7.0, 3.0], [3.0, 3.0]];
     for kind in ALL {
         assert_eq!(
-            roof_solid_polygon(&[outer.clone(), hole.clone()], 0.0, 3.0, kind, 2.0),
+            roof_solid_polygon(&[outer.clone(), hole.clone()], 0.0, 3.0, kind, 2.0, 0.0),
             Err(RoofError::NotSimple),
             "{kind:?}"
         );
@@ -986,7 +1008,7 @@ proptest! {
         // Slope = ridge over half the width; 80 degrees is 5.67.
         let ridge = if steep { 6.0 + f } else { 5.0 * f } * w / 2.0;
         let rect = place(&[[0.0, 0.0], [l, 0.0], [l, w], [0.0, w]], ang, at);
-        let got = roof_solid_polygon(&[rect], 0.0, 3.0, RoofKind::Gable, ridge.max(0.011));
+        let got = roof_solid_polygon(&[rect], 0.0, 3.0, RoofKind::Gable, ridge.max(0.011), 0.0);
         if steep {
             prop_assert_eq!(got, Err(RoofError::TooSteep));
         } else {
@@ -999,7 +1021,7 @@ proptest! {
 fn a_10_by_6_rectangle_builds_up_to_80_degrees_and_refuses_beyond() {
     let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]];
     let one = std::slice::from_ref(&rect);
-    let ok = roof_solid_polygon(one, 0.0, 3.0, RoofKind::Gable, 2.5).unwrap();
+    let ok = roof_solid_polygon(one, 0.0, 3.0, RoofKind::Gable, 2.5, 0.0).unwrap();
     assert_all_classified(&ok);
     // Gable and hip rise over half the short side (3 m), shed over all of it
     // (6 m). tan 80 degrees is 5.6713.
@@ -1008,7 +1030,7 @@ fn a_10_by_6_rectangle_builds_up_to_80_degrees_and_refuses_beyond() {
         (RoofKind::Hip, 3.0),
         (RoofKind::Shed, 6.0),
     ] {
-        let at = |slope: f64| roof_solid_polygon(one, 0.0, 3.0, kind, slope * run);
+        let at = |slope: f64| roof_solid_polygon(one, 0.0, 3.0, kind, slope * run, 0.0);
         assert_all_classified(&at(5.6).unwrap());
         assert_eq!(at(5.75).map(|_| ()), Err(RoofError::TooSteep), "{kind:?}");
         assert_eq!(
@@ -1018,7 +1040,7 @@ fn a_10_by_6_rectangle_builds_up_to_80_degrees_and_refuses_beyond() {
         );
     }
     // Flat has no ridge to be steep.
-    assert!(roof_solid_polygon(one, 0.0, 3.0, RoofKind::Flat, 100.0).is_ok());
+    assert!(roof_solid_polygon(one, 0.0, 3.0, RoofKind::Flat, 100.0, 0.0).is_ok());
 }
 
 #[test]
@@ -1037,7 +1059,8 @@ fn an_absurdly_steep_ridge_is_too_steep_not_a_roofless_solid() {
     for kind in [RoofKind::Gable, RoofKind::Hip, RoofKind::Shed] {
         for (ring, ridge) in [(&rect, 1e7), (&strip, 1e5), (&l, 1e7)] {
             assert_eq!(
-                roof_solid_polygon(std::slice::from_ref(ring), 0.0, 3.0, kind, ridge).map(|_| ()),
+                roof_solid_polygon(std::slice::from_ref(ring), 0.0, 3.0, kind, ridge, 0.0)
+                    .map(|_| ()),
                 Err(RoofError::TooSteep),
                 "{kind:?} {ridge}"
             );
@@ -1056,15 +1079,58 @@ fn mansard_needs_a_rectangle() {
         [0.0, 8.0],
     ];
     assert_eq!(
-        roof_solid_polygon(&[l], 0.0, 3.0, RoofKind::Mansard, 2.0),
+        roof_solid_polygon(&[l], 0.0, 3.0, RoofKind::Mansard, 2.0, 0.0),
         Err(wangungis_lod::RoofError::RectangleOnly)
     );
     let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
     // A rectangle with a courtyard is not a plain rectangle either.
     let court = vec![[4.0, 1.0], [4.0, 3.0], [6.0, 3.0], [6.0, 1.0]];
     assert_eq!(
-        roof_solid_polygon(&[rect.clone(), court], 0.0, 3.0, RoofKind::Mansard, 1.0),
+        roof_solid_polygon(
+            &[rect.clone(), court],
+            0.0,
+            3.0,
+            RoofKind::Mansard,
+            1.0,
+            0.0
+        ),
         Err(wangungis_lod::RoofError::RectangleOnly)
     );
-    assert!(roof_solid_polygon(&[rect], 0.0, 3.0, RoofKind::Mansard, 1.0).is_ok());
+    assert!(roof_solid_polygon(&[rect], 0.0, 3.0, RoofKind::Mansard, 1.0, 0.0).is_ok());
+}
+
+#[test]
+fn overhang_needs_a_single_rectangle() {
+    let l: Vec<[f64; 2]> = vec![
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 8.0],
+        [0.0, 8.0],
+    ];
+    assert_eq!(
+        roof_solid_polygon(
+            std::slice::from_ref(&l),
+            0.0,
+            3.0,
+            RoofKind::Gable,
+            2.0,
+            0.5
+        ),
+        Err(RoofError::RectangleOnly)
+    );
+    assert_eq!(
+        roof_solid_polygon(
+            std::slice::from_ref(&l),
+            0.0,
+            3.0,
+            RoofKind::Gable,
+            2.0,
+            -1.0
+        ),
+        Err(RoofError::BadOverhang)
+    );
+    let r = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
+    assert!(roof_solid_polygon(&[r], 0.0, 3.0, RoofKind::Gable, 2.0, 0.5).is_ok());
 }

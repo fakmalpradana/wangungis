@@ -44,6 +44,8 @@ Urutan kolom: id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de 
 | atap pelana | gable roof | 双坡屋顶 | 雙坡屋頂 | 切妻屋根 | 박공지붕 | سقف جملوني | Cubierta a dos aguas | Telhado de duas águas | Toit à deux pans | Satteldach | Двускатная крыша | Beşik çatı | Mái hai dốc | หลังคาจั่ว | द्विढलान छत |
 | atap perisai | hip roof | 四坡屋顶 | 四坡屋頂 | 寄棟屋根 | 모임지붕 | سقف رباعي | Cubierta a cuatro aguas | Telhado de quatro águas | Toit à croupes | Walmdach | Вальмовая крыша | Kırma çatı | Mái bốn dốc | หลังคาปั้นหยา | चार ढलान छत |
 | atap mansard | mansard roof | 复折屋顶 | 複折屋頂 | マンサード屋根 | 맨사드 지붕 | سقف مانسارد | Cubierta mansarda | Telhado mansarda | Toit mansardé | Mansarddach | Мансардная крыша | Mansart çatı | Mái Mansard | หลังคาแมนซาร์ด | मैन्सार्ड छत |
+| teritisan | eave overhang | 出檐 | 出簷 | 軒の出 | 처마 돌출 | بروز الأفاف | alero | beiral | débord de toit | Dachüberstand | свес крыши | saçak çıkıntısı | mái hiên | ชายคายื่น | ओवरहैंग |
+| langit-langit luar | outer ceiling | 外顶棚 | 外頂棚 | 外部天井 | 외부 천장 | سقف خارجي | techo exterior | forro externo | plafond extérieur | Außendecke | наружный потолок | dış tavan | trần ngoài | ฝ้าภายนอก | बाहरी छत-तल |
 | boolean (tool) | Boolean (tool) | 布尔运算 | 布林運算 | ブーリアン | 불리언 | بولياني | Booleana | Booleana | Booléenne | Boolesche Operation | Булева операция | Boolean | Boolean | บูลีน | बूलियन |
 | gabung (union) | union | 并集 | 聯集 | 結合 | 합집합 | اتحاد | unión | união | union | Vereinigung | объединение | birleşim | hợp | รวม | संघ |
 | kurangi (subtract) | subtract | 差集 | 差集 | 減算 | 차집합 | طرح | sustracción | subtração | soustraction | Differenz | вычитание | çıkarma | trừ | ลบออก | घटाना |

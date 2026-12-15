@@ -13,7 +13,7 @@ use wangungis_geo::{Crs, Transformer};
 use wangungis_io::{
     ExportError, check, export, export_cityjson, export_cityjson_report, validate_project,
 };
-use wangungis_lod::{Surface, classify, newell_normal};
+use wangungis_lod::{Surface, classify_at, newell_normal};
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_tools::{Prism, RoofKind, Scene, TerrainPatch};
 
@@ -558,9 +558,18 @@ proptest! {
 fn roofed_buildings_get_roof_and_wall_semantics() {
     let s = roofed();
     let (bytes, report) = export_cityjson_report(s.project(), None).unwrap();
-    assert_eq!((report.objects, report.skipped), (12, 0));
+    assert_eq!((report.objects, report.skipped), (13, 0));
     let v = json(&bytes);
     assert_hygiene(&v);
+    // The soffit of the overhang building: one outer ceiling, only there.
+    let k = kinds(&v["CityObjects"][OVERHANG_ID]);
+    assert_eq!(count(&k, "OuterCeilingSurface"), 1);
+    for (id, _, _, _) in roof_plan() {
+        if id != OVERHANG_ID {
+            let k = kinds(&v["CityObjects"][id]);
+            assert_eq!(count(&k, "OuterCeilingSurface"), 0, "{id}");
+        }
+    }
     // (ground, roof, wall) per building: a gable end is one wall face.
     for (id, want) in [
         ("flat", (1, 1, 4)),
@@ -580,6 +589,9 @@ fn roofed_buildings_get_roof_and_wall_semantics() {
         ("l-gable", (1, 4, 6)),
         // Four steep lower slopes and four upper hip faces.
         ("mansard", (1, 8, 4)),
+        // Gable: 4 walls (2 on the rectangle, 2 gable ends on the grown
+        // outline) plus 2 more rectangle walls; the soffit is not ground.
+        (OVERHANG_ID, (1, 2, 6)),
     ] {
         let k = kinds(&v["CityObjects"][id]);
         assert_eq!(
@@ -625,10 +637,15 @@ fn exported_areas(v: &Value, o: &Value) -> Areas {
             .map(|r| r.iter().map(|&i| verts[i]).collect())
             .collect();
         let name = types[val.as_u64().unwrap() as usize];
-        let kind = [Surface::Ground, Surface::Roof, Surface::Wall]
-            .into_iter()
-            .find(|k| k.cityjson_type() == name)
-            .unwrap();
+        let kind = [
+            Surface::Ground,
+            Surface::OuterCeiling,
+            Surface::Roof,
+            Surface::Wall,
+        ]
+        .into_iter()
+        .find(|k| k.cityjson_type() == name)
+        .unwrap();
         *out.entry(kind).or_default() += area_of(&rings);
     }
     out
@@ -636,10 +653,16 @@ fn exported_areas(v: &Value, o: &Value) -> Areas {
 
 fn lod_areas(p: &wangungis_lod::Polyhedron) -> Areas {
     let mut out = Areas::new();
+    let low = p
+        .positions
+        .iter()
+        .map(|q| q[2])
+        .fold(f64::INFINITY, f64::min);
     for (f, holes) in p.faces.iter().zip(&p.face_holes) {
         let ring =
             |l: &Vec<usize>| -> Vec<[f64; 3]> { l.iter().map(|&i| p.positions[i]).collect() };
-        let kind = classify(newell_normal(&ring(f))).unwrap();
+        let z = ring(f).iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
+        let kind = classify_at(newell_normal(&ring(f)), z, low).unwrap();
         let rings: Vec<_> = std::iter::once(f).chain(holes).map(ring).collect();
         *out.entry(kind).or_default() += area_of(&rings);
     }
@@ -652,7 +675,8 @@ fn roofed_export_has_the_same_surface_areas_as_the_lod_solid() {
     let v = json(&export_cityjson(s.project(), None).unwrap());
     for (id, kind, outer, holes) in roof_plan() {
         let rings: Vec<Vec<[f64; 2]>> = std::iter::once(outer).chain(holes).collect();
-        let want = wangungis_lod::roof_solid_polygon(&rings, 0.0, EAVE, kind, RIDGE).unwrap();
+        let oh = if id == OVERHANG_ID { OVERHANG_M } else { 0.0 };
+        let want = wangungis_lod::roof_solid_polygon(&rings, 0.0, EAVE, kind, RIDGE, oh).unwrap();
         let (want, got) = (lod_areas(&want), exported_areas(&v, &v["CityObjects"][id]));
         assert_eq!(
             want.keys().collect::<Vec<_>>(),
@@ -731,7 +755,7 @@ fn a_roofed_object_that_is_no_building_is_lod_2_without_semantics() {
     s.add_footprints(&[bare]).unwrap();
     let key = TileKey::ORIGIN;
     let o = s.project().tiles[&key].visible_object_ids()[0];
-    s.apply_roof(key, o, RoofKind::Gable, 2.0).unwrap();
+    s.apply_roof(key, o, RoofKind::Gable, 2.0, 0.0).unwrap();
     let v = json(&export_cityjson(s.project(), None).unwrap());
     let o = objects(&v)[0];
     assert_eq!(o["type"], "GenericCityObject");
@@ -778,7 +802,7 @@ fn what_the_exporter_writes_passes_the_checker() {
 
     let roofs = roofed();
     assert_checker_clean(roofs.project());
-    assert_eq!(validate_project(roofs.project()).checked, 12);
+    assert_eq!(validate_project(roofs.project()).checked, 13);
 
     let mut s = Scene::new(project());
     let mut hole = rect(30.0, 5.0, 12.0, 12.0);
@@ -964,4 +988,55 @@ fn writes_samples_when_asked() {
         let gml = wangungis_io::export_citygml(p, target.as_ref()).unwrap();
         std::fs::write(dir.join(format!("{name}.gml")), gml).unwrap();
     }
+}
+
+/// A box of `w` x `d` x `h` standing on `z0`.
+fn add_box_on(doc: &mut kernel::Document, x: f64, w: f64, z0: f64, h: f64) {
+    use kernel::{Plane, Point3};
+    let p = |a: f64, b: f64| Point3::new(a, b, z0);
+    let ring = [p(x, 0.0), p(x + w, 0.0), p(x + w, 6.0), p(x, 6.0)];
+    let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
+    let sketch = doc.sketch_mut(sk).unwrap();
+    for k in 0..4 {
+        sketch.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+    }
+    let region = doc.extrudable_regions(sk).unwrap()[0];
+    doc.extrude_region(sk, region, h).unwrap();
+}
+
+#[test]
+fn stepped_bottoms_after_a_boolean_stay_ground() {
+    // Two boxes, the second standing 2 m up: their union has two bottoms at
+    // different heights. Only a solid with a roof overhang has an outer
+    // ceiling, so both are ground.
+    let mut p = project();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    add_box_on(doc, 0.0, 8.0, 0.0, 3.0);
+    add_box_on(doc, 4.0, 8.0, 2.0, 3.0);
+    let ids = doc.visible_object_ids();
+    doc.attr_set(
+        kernel::AttrTarget::Entity(kernel::EntityRef::Object(ids[0])),
+        "wangungis",
+        "class",
+        AttrValue::Text("Building".into()),
+    )
+    .unwrap();
+    let mut s = Scene::new(p);
+    let key = TileKey::ORIGIN;
+    s.boolean(
+        (key, ids[0]),
+        (key, ids[1]),
+        wangungis_tools::BooleanOp::Union,
+    )
+    .unwrap();
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    let o = v["CityObjects"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let k = kinds(o);
+    assert_eq!(count(&k, "GroundSurface"), 2, "{k:?}");
+    assert_eq!(count(&k, "OuterCeilingSurface"), 0);
 }

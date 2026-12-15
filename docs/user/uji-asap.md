@@ -128,6 +128,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 58. **Atap mansard.** Gambar kotak 10 x 6 x 4 m. Tekan **Atap**, ketik `m` (bilah status menulis "Mansard"), klik sisi atas, ketik `2` lalu Enter: dinding lalu lereng bawah yang curam, patah di 70 % tinggi atap dan masuk sekitar 0,9 m dari tepi, lalu atap perisai kecil di atasnya. Cmd+Z mengembalikan kotak. Ulangi pada kotak persegi (6 x 6): bagian atas menjadi piramida. Ketik `6` (lebih dari 1,2 kali sisi pendek): ditolak, "lebih curam dari 80°". Pada bangunan L: ditolak dengan pesan "perlu garis tepi persegi panjang". Ekspor CityJSON: `roofType` 1060.
 
+59. **Atap dengan tritisan.** Gambar kotak 10 x 6 x 4 m. Tekan **Atap**, ketik `g`, klik sisi atas, ketik `2,5;0,5` lalu Enter (titik koma memisahkan tinggi bubungan dan tritisan; koma di sini hanya tanda desimal): atap menjorok 0,5 m melewati dinding di keempat sisi, dengan sisi bawah datar di tinggi dinding. Entity Info (bangunan dari footprint) menulis satu "langit-langit luar" di baris Permukaan. Cmd+Z mengembalikan kotak. Ketik `f` lalu ulangi dengan `0;0,5`: ditolak (atap datar tanpa tritisan). Ekspor CityJSON memuat `OuterCeilingSurface`.
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 

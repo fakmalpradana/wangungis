@@ -9,7 +9,7 @@ mod polygon;
 pub mod semantics;
 
 pub use polygon::roof_solid_polygon;
-pub use semantics::{Surface, classify, lod_of, newell_normal};
+pub use semantics::{Surface, classify, classify_at, lod_of, newell_normal};
 
 /// Largest mismatch (m) of a corner, or of a point from a line, that still
 /// counts as "the same": used to accept a rectangle and to drop collinear
@@ -112,6 +112,11 @@ pub enum RoofError {
     /// The roof kind exists only over a single rectangle (mansard): the
     /// footprint is anything else.
     RectangleOnly,
+    /// An eave overhang that is not finite, is negative, is under
+    /// [`MIN_SIDE_M`] without being zero, is wider than the footprint's short
+    /// side, leaves less than [`MIN_SIDE_M`] between roof and wall top, or is
+    /// put on a flat roof.
+    BadOverhang,
     /// The solid built from the footprint failed the validator (not closed,
     /// not planar, a degenerate face, or no positive volume) and was
     /// refused.
@@ -127,6 +132,7 @@ impl fmt::Display for RoofError {
             RoofError::Skeleton => "the roof skeleton could not be computed",
             RoofError::TooSteep => "the roof would be steeper than 80 degrees",
             RoofError::RectangleOnly => "this roof kind needs a rectangular footprint",
+            RoofError::BadOverhang => "eave overhang is not valid",
             RoofError::Invalid => "the roof solid failed validation",
         })
     }
@@ -155,6 +161,7 @@ fn len(a: V2) -> f64 {
 /// A checked rectangle in a frame whose first axis is the long side:
 /// `origin + a * u + b * v` for `a` in `0..=l`, `b` in `0..=w`, `l >= w`,
 /// `v` the left turn of `u` (so the corners run counter-clockwise).
+#[derive(Clone, Copy)]
 struct Frame {
     origin: V2,
     u: V2,
@@ -304,6 +311,13 @@ pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
     ring.iter().all(|&p| on_outline(p)).then_some(rect)
 }
 
+/// An overhang is 0 (none) or a finite length of at least [`MIN_SIDE_M`]
+/// (a flat roof takes only 0; a roof needs enough slope too, see
+/// [`roof_solid`]).
+pub(crate) fn overhang_ok(overhang: f64) -> bool {
+    overhang == 0.0 || (overhang.is_finite() && overhang >= MIN_SIDE_M)
+}
+
 fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
     // Walls under `MIN_SIDE_M` high would make duplicate points and slivers.
     let wall = eave_z - base_z;
@@ -331,6 +345,17 @@ fn heights_ok(base_z: f64, eave_z: f64, kind: RoofKind, ridge_h: f64) -> bool {
 ///   by 15 % of the short side on every side, then a hip roof over the
 ///   smaller rectangle up to `ridge_h`.
 ///
+/// `overhang` (m, 0 or at least [`MIN_SIDE_M`] and at most the short side) pushes the roof out past the
+/// walls on all four sides: the roof is built over the rectangle grown by
+/// `overhang`, the walls stay on `rect` up to `eave_z`, and a horizontal
+/// soffit ring at `eave_z` joins them. There is no fascia: the slope meets the
+/// soffit's outer edge. Gable ends (and the shed's sides and high edge) stand
+/// vertical on the grown outline. With 0 the output is the plain roof.
+/// Mansard inset and steepness use the grown sides. A flat roof takes no
+/// overhang, and `overhang * rise / run` of the shallowest eave face (the
+/// vertical gap between roof and wall top) must reach [`MIN_SIDE_M`]: else
+/// [`RoofError::BadOverhang`].
+///
 /// When both sides are equal the first edge of `rect` (after the winding is
 /// made counter-clockwise) is the long one.
 pub fn roof_solid(
@@ -339,12 +364,55 @@ pub fn roof_solid(
     eave_z: f64,
     kind: RoofKind,
     ridge_h: f64,
+    overhang: f64,
 ) -> Result<Polyhedron, RoofError> {
     let fr = frame(rect)?;
     if !heights_ok(base_z, eave_z, kind, ridge_h) {
         return Err(RoofError::BadHeight);
     }
-    let (l, w) = (fr.l, fr.w);
+    if !overhang_ok(overhang) {
+        return Err(RoofError::BadOverhang);
+    }
+    let oh = overhang > 0.0;
+    if oh && kind == RoofKind::Flat {
+        // Roof and soffit would be coplanar: a slab of no thickness.
+        return Err(RoofError::BadOverhang);
+    }
+    // The roof's frame: the same axes, grown by `overhang` on every side.
+    let fr2 = if oh {
+        Frame {
+            origin: [
+                fr.origin[0] - overhang * (fr.u[0] + fr.v[0]),
+                fr.origin[1] - overhang * (fr.u[1] + fr.v[1]),
+            ],
+            l: fr.l + 2.0 * overhang,
+            w: fr.w + 2.0 * overhang,
+            ..fr
+        }
+    } else {
+        fr
+    };
+    let (l, w) = (fr2.l, fr2.w);
+    // The gap between the roof plane and the wall top is overhang * rise /
+    // run of the shallowest roof face at the eave; it needs MIN_SIDE_M.
+    if oh {
+        let (rise, run) = match kind {
+            RoofKind::Shed => (ridge_h, w),
+            RoofKind::Mansard => (0.7 * ridge_h, 0.15 * w),
+            _ => (ridge_h, w / 2.0),
+        };
+        // Divided first so a huge overhang cannot overflow; a grown frame that
+        // is no longer finite, or a NaN, is refused too.
+        // ponytail: an overhang wider than the footprint's short side is refused
+        // (no real eave is; it also keeps the grown frame far from overflow).
+        let grown_ok = overhang <= fr.w
+            && l.is_finite()
+            && w.is_finite()
+            && fr2.origin.iter().all(|c| c.is_finite());
+        if !(grown_ok && (overhang / run) * rise >= MIN_SIDE_M) {
+            return Err(RoofError::BadOverhang);
+        }
+    }
     let top = eave_z + ridge_h;
     // Mansard: the upper rise (0.3 H) and the inset (0.15 w) need the same
     // minimum as the hip's rise, or the upper faces and break points degenerate.
@@ -358,25 +426,37 @@ pub fn roof_solid(
             return Err(RoofError::BadHeight);
         }
     }
-    let at = |a: f64, b: f64, z: f64| -> [f64; 3] {
+    let at_in = |f: &Frame, a: f64, b: f64, z: f64| -> [f64; 3] {
         [
-            fr.origin[0] + a * fr.u[0] + b * fr.v[0],
-            fr.origin[1] + a * fr.u[1] + b * fr.v[1],
+            f.origin[0] + a * f.u[0] + b * f.v[0],
+            f.origin[1] + a * f.u[1] + b * f.v[1],
             z,
         ]
     };
-    // 0..4 base corners A B C D, 4..8 the same at the eave.
-    let corners = [(0.0, 0.0), (l, 0.0), (l, w), (0.0, w)];
-    let mut positions: Vec<[f64; 3]> = corners.iter().map(|&(a, b)| at(a, b, base_z)).collect();
-    positions.extend(corners.iter().map(|&(a, b)| at(a, b, eave_z)));
+    // The roof's points, over the (grown) frame.
+    let at = |a: f64, b: f64, z: f64| at_in(&fr2, a, b, z);
+    // 0..4 base corners A B C D on the walls' rectangle, 4..8 the roof's
+    // corners at the eave, and with an overhang 8..12 the walls' corners at
+    // the eave.
+    let corner = |f: &Frame| [(0.0, 0.0), (f.l, 0.0), (f.l, f.w), (0.0, f.w)];
+    let mut positions: Vec<[f64; 3]> = corner(&fr)
+        .iter()
+        .map(|&(a, b)| at_in(&fr, a, b, base_z))
+        .collect();
+    positions.extend(corner(&fr2).iter().map(|&(a, b)| at(a, b, eave_z)));
+    if oh {
+        positions.extend(corner(&fr).iter().map(|&(a, b)| at_in(&fr, a, b, eave_z)));
+    }
     let (a0, b0, c0, d0) = (0, 1, 2, 3);
     let (a1, b1, c1, d1) = (4, 5, 6, 7);
+    // Where the walls end: the roof's eave, or with an overhang their own.
+    let (a2, b2, c2, d2) = if oh { (8, 9, 10, 11) } else { (a1, b1, c1, d1) };
     let mut faces = vec![vec![a0, d0, c0, b0]];
     let walls = |faces: &mut Vec<Vec<usize>>| {
-        faces.push(vec![a0, b0, b1, a1]);
-        faces.push(vec![b0, c0, c1, b1]);
-        faces.push(vec![c0, d0, d1, c1]);
-        faces.push(vec![d0, a0, a1, d1]);
+        faces.push(vec![a0, b0, b2, a2]);
+        faces.push(vec![b0, c0, c2, b2]);
+        faces.push(vec![c0, d0, d2, c2]);
+        faces.push(vec![d0, a0, a2, d2]);
     };
     let mut push = |p: [f64; 3]| {
         positions.push(p);
@@ -386,6 +466,17 @@ pub fn roof_solid(
         RoofKind::Flat => {
             walls(&mut faces);
             faces.push(vec![a1, b1, c1, d1]);
+        }
+        RoofKind::Shed if oh => {
+            // The high long side rises to the top; the soffit stays at the
+            // eave, so the sides and the high edge are vertical on the
+            // grown outline.
+            let (c3, d3) = (push(at(l, w, top)), push(at(0.0, w, top)));
+            walls(&mut faces);
+            faces.push(vec![b1, c1, c3]);
+            faces.push(vec![d1, a1, d3]);
+            faces.push(vec![c1, d1, d3, c3]);
+            faces.push(vec![a1, b1, c3, d3]);
         }
         RoofKind::Shed => {
             // The high long side: eave corners C and D rise to the top.
@@ -397,10 +488,16 @@ pub fn roof_solid(
         RoofKind::Gable => {
             let e = push(at(0.0, w / 2.0, top));
             let f = push(at(l, w / 2.0, top));
-            faces.push(vec![a0, b0, b1, a1]);
-            faces.push(vec![c0, d0, d1, c1]);
-            faces.push(vec![b0, c0, c1, f, b1]);
-            faces.push(vec![d0, a0, a1, e, d1]);
+            if oh {
+                walls(&mut faces);
+                faces.push(vec![c1, f, b1]);
+                faces.push(vec![a1, e, d1]);
+            } else {
+                faces.push(vec![a0, b0, b1, a1]);
+                faces.push(vec![c0, d0, d1, c1]);
+                faces.push(vec![b0, c0, c1, f, b1]);
+                faces.push(vec![d0, a0, a1, e, d1]);
+            }
             faces.push(vec![a1, b1, f, e]);
             faces.push(vec![c1, d1, e, f]);
         }
@@ -443,7 +540,13 @@ pub fn roof_solid(
             }
         }
     }
-    let face_holes = vec![Vec::new(); faces.len()];
+    let mut face_holes = vec![Vec::new(); faces.len()];
+    if oh {
+        // The soffit, seen from below: the grown outline with the walls'
+        // rectangle cut out (wound the other way).
+        faces.push(vec![a1, d1, c1, b1]);
+        face_holes.push(vec![vec![a2, b2, c2, d2]]);
+    }
     let solid = Polyhedron {
         positions,
         faces,
@@ -498,21 +601,21 @@ mod tests {
     fn bad_input_is_refused() {
         let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
         assert_eq!(
-            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 0.0),
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 0.0, 0.0),
             Err(RoofError::BadHeight)
         );
         assert_eq!(
-            roof_solid(r, 0.0, 3.0, RoofKind::Gable, f64::NAN),
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, f64::NAN, 0.0),
             Err(RoofError::BadHeight)
         );
         assert_eq!(
-            roof_solid(r, 3.0, 3.0, RoofKind::Flat, 0.0),
+            roof_solid(r, 3.0, 3.0, RoofKind::Flat, 0.0, 0.0),
             Err(RoofError::BadHeight)
         );
-        assert!(roof_solid(r, 0.0, 3.0, RoofKind::Flat, 0.0).is_ok());
+        assert!(roof_solid(r, 0.0, 3.0, RoofKind::Flat, 0.0, 0.0).is_ok());
         let thin = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.005], [0.0, 0.005]];
         assert_eq!(
-            roof_solid(thin, 0.0, 3.0, RoofKind::Flat, 0.0),
+            roof_solid(thin, 0.0, 3.0, RoofKind::Flat, 0.0, 0.0),
             Err(RoofError::NotRectangle)
         );
     }
@@ -522,17 +625,17 @@ mod tests {
         let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]];
         // A rise below 1 cm, or one lost to rounding over the eave.
         assert_eq!(
-            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 1e-20),
+            roof_solid(r, 0.0, 3.0, RoofKind::Gable, 1e-20, 0.0),
             Err(RoofError::BadHeight)
         );
         assert_eq!(
-            roof_solid(r, 0.0, 3.0, RoofKind::Hip, 0.005),
+            roof_solid(r, 0.0, 3.0, RoofKind::Hip, 0.005, 0.0),
             Err(RoofError::BadHeight)
         );
         // Finite corners whose side overflows.
         let huge = [[-1e308, 0.0], [1e308, 0.0], [1e308, 5.0], [-1e308, 5.0]];
         assert_eq!(
-            roof_solid(huge, 0.0, 3.0, RoofKind::Flat, 0.0),
+            roof_solid(huge, 0.0, 3.0, RoofKind::Flat, 0.0, 0.0),
             Err(RoofError::NotRectangle)
         );
         // A spike out of an edge and a point backtracking past a corner.
@@ -568,7 +671,7 @@ mod tests {
     #[test]
     fn hip_over_a_square_is_a_pyramid() {
         let r = [[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]];
-        let p = roof_solid(r, 0.0, 3.0, RoofKind::Hip, 2.0).unwrap();
+        let p = roof_solid(r, 0.0, 3.0, RoofKind::Hip, 2.0, 0.0).unwrap();
         assert_eq!(p.positions.len(), 9);
         assert_eq!(p.faces.len(), 1 + 4 + 4);
     }
