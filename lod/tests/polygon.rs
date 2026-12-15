@@ -247,6 +247,7 @@ fn check_roof(p: &Polyhedron, rings: &[Vec<V2>], kind: RoofKind, base: f64, eave
             let hip = prism + hip_roof_volume(rings, ridge);
             assert!(v >= hip * (1.0 - 1e-3), "gable {v} under hip {hip}");
         }
+        RoofKind::Mansard => unreachable!("mansard is rectangle-only, see roof.rs"),
     }
     if kind != RoofKind::Flat {
         let up = (0..p.faces.len()).any(|i| {
@@ -470,6 +471,7 @@ fn slope(rings: &[Vec<V2>], kind: RoofKind, ridge: f64) -> Option<f64> {
             Some(ridge / (hi - lo))
         }
         RoofKind::Hip | RoofKind::Gable => Some(hip_slope(rings, ridge)),
+        RoofKind::Mansard => unreachable!("mansard is rectangle-only"),
     }
 }
 
@@ -1041,4 +1043,28 @@ fn an_absurdly_steep_ridge_is_too_steep_not_a_roofless_solid() {
             );
         }
     }
+}
+
+#[test]
+fn mansard_needs_a_rectangle() {
+    let l = vec![
+        [0.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 8.0],
+        [0.0, 8.0],
+    ];
+    assert_eq!(
+        roof_solid_polygon(&[l], 0.0, 3.0, RoofKind::Mansard, 2.0),
+        Err(wangungis_lod::RoofError::RectangleOnly)
+    );
+    let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
+    // A rectangle with a courtyard is not a plain rectangle either.
+    let court = vec![[4.0, 1.0], [4.0, 3.0], [6.0, 3.0], [6.0, 1.0]];
+    assert_eq!(
+        roof_solid_polygon(&[rect.clone(), court], 0.0, 3.0, RoofKind::Mansard, 1.0),
+        Err(wangungis_lod::RoofError::RectangleOnly)
+    );
+    assert!(roof_solid_polygon(&[rect], 0.0, 3.0, RoofKind::Mansard, 1.0).is_ok());
 }

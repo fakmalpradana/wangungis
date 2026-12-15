@@ -2815,6 +2815,7 @@ impl Scene {
                 EditError::Unsupported(match e {
                     wangungis_lod::RoofError::BadHeight => "error.roof_height",
                     wangungis_lod::RoofError::TooSteep => "error.roof_steep",
+                    wangungis_lod::RoofError::RectangleOnly => "error.roof_rect_only",
                     _ => "error.roof_footprint",
                 })
             })?;

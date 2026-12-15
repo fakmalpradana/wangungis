@@ -126,6 +126,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 57. **Ekspor 3D Tiles.** Dengan proyek ber-CRS (mis. UTM 49S) dan beberapa bangunan, **Berkas > Ekspor 3D Tiles 1.1 (folder)**, pilih folder kosong. Folder berisi `tileset.json` dan `tiles/*.glb`; folder yang tidak kosong ditolak dengan pesan. Bila CesiumJS atau viewer 3D Tiles lain tersedia, muat `tileset.json` (lewat server lokal): bangunan harus berada di lokasi yang benar di bumi, tegak, dan tidak terbalik. Catatan: tinggi dianggap tinggi elipsoid WGS84 (tanpa geoid), jadi bila Z proyek adalah elevasi di atas permukaan laut, bangunan bisa melayang atau terbenam beberapa puluh meter; itu bukan galat ekspor.
 
+58. **Atap mansard.** Gambar kotak 10 x 6 x 4 m. Tekan **Atap**, ketik `m` (bilah status menulis "Mansard"), klik sisi atas, ketik `2` lalu Enter: dinding lalu lereng bawah yang curam, patah di 70 % tinggi atap dan masuk sekitar 0,9 m dari tepi, lalu atap perisai kecil di atasnya. Cmd+Z mengembalikan kotak. Ulangi pada kotak persegi (6 x 6): bagian atas menjadi piramida. Ketik `6` (lebih dari 1,2 kali sisi pendek): ditolak, "lebih curam dari 80°". Pada bangunan L: ditolak dengan pesan "perlu garis tepi persegi panjang". Ekspor CityJSON: `roofType` 1060.
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 

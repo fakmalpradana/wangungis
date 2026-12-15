@@ -2268,6 +2268,11 @@ fn roof_tool_makes_a_gable_and_undo_restores() {
     d.app.switch_tool(Tool::roof);
     d.letter(K::H, "h");
     assert_eq!(d.app.tool.roof_kind(), Some(wangungis_tools::RoofKind::Hip));
+    d.letter(K::M, "m");
+    assert_eq!(
+        d.app.tool.roof_kind(),
+        Some(wangungis_tools::RoofKind::Mansard)
+    );
     d.letter(K::G, "g");
     assert_eq!(
         d.app.tool.roof_kind(),

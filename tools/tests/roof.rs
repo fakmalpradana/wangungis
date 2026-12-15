@@ -445,6 +445,8 @@ fn typed_letters_and_words_switch_the_kind() {
         ("Flat", RoofKind::Flat),
         ("shed", RoofKind::Shed),
         ("h", RoofKind::Hip),
+        ("M", RoofKind::Mansard),
+        ("mansard", RoofKind::Mansard),
         ("gable", RoofKind::Gable),
     ] {
         t.handle(&mut s, Input::Typed(text.into())).unwrap();
@@ -633,4 +635,35 @@ fn a_roof_steeper_than_80_degrees_is_refused_and_changes_nothing() {
         Some(AttrValue::Int(1))
     );
     assert!(s.apply_roof(key, o, RoofKind::Gable, 2.5).is_ok());
+}
+
+#[test]
+fn a_mansard_roof_fits_a_rectangle_only() {
+    let mut s = scene();
+    s.add_footprints(&[prism(30.0, -20.0, 12.0, 8.0, 0.6, 4.0)])
+        .unwrap();
+    // Round trip: healthy, attribute `mansard`, one undo, redo, save/open.
+    roof_round_trip(&mut s, RoofKind::Mansard, 2.0);
+    // Lower slope (14/3) H / w = 5.8 over 8 m is over 80 degrees.
+    let (key, o) = objects(s.project())[0];
+    refused(
+        &mut s,
+        key,
+        o,
+        RoofKind::Mansard,
+        10.0,
+        EditError::Unsupported("error.roof_steep"),
+    );
+    // An L outline is not a rectangle.
+    let mut s = scene();
+    s.add_footprints(&[l_prism(0.0, 0.0, 4.0)]).unwrap();
+    let (key, o) = objects(s.project())[0];
+    refused(
+        &mut s,
+        key,
+        o,
+        RoofKind::Mansard,
+        2.0,
+        EditError::Unsupported("error.roof_rect_only"),
+    );
 }

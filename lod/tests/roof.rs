@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use std::collections::HashMap;
-use wangungis_lod::{RoofKind, roof_solid};
+use wangungis_lod::{RoofKind, Surface, classify, newell_normal, roof_solid};
 
 type P3 = [f64; 3];
 
@@ -99,6 +99,36 @@ fn check_shape(p: &wangungis_lod::Polyhedron, kind: RoofKind) {
     }
 }
 
+/// Faces per surface class: ground, wall, roof.
+fn classes(p: &wangungis_lod::Polyhedron) -> [usize; 3] {
+    let mut n = [0; 3];
+    for f in &p.faces {
+        let ring: Vec<P3> = f.iter().map(|&k| p.positions[k]).collect();
+        match classify(newell_normal(&ring)).expect("a class") {
+            Surface::Ground => n[0] += 1,
+            Surface::Wall => n[1] += 1,
+            Surface::Roof => n[2] += 1,
+        }
+    }
+    n
+}
+
+/// Mansard volume from a prismatoid (lower slope) plus a hip (upper), not
+/// from the builder's own points: `l >= w`, walls `h` high, rise `r`.
+fn mansard_volume(l: f64, w: f64, h: f64, r: f64) -> f64 {
+    let d = 0.15 * w;
+    let (h1, h2) = (0.7 * r, 0.3 * r);
+    let (l2, w2) = (l - 2.0 * d, w - 2.0 * d);
+    // Prismatoid rule: H/6 (A0 + 4 Amid + A1), exact for planar sides.
+    let lower = h1 / 6.0 * (l * w + 4.0 * (l - d) * (w - d) + l2 * w2);
+    let upper = if l - w <= wangungis_lod::MIN_SIDE_M {
+        l2 * w2 * h2 / 3.0
+    } else {
+        h2 * w2 * (3.0 * l2 - w2) / 6.0
+    };
+    l * w * h + lower + upper
+}
+
 fn rect_strategy() -> impl Strategy<Value = ([[f64; 2]; 4], f64, f64)> {
     (
         -2000.0..2000.0f64,
@@ -136,10 +166,18 @@ proptest! {
         // degrees (5.67) from frac 0.71, shed (r over w) never does.
         let r = frac * w * 4.0;
         let area = l * w;
-        for kind in [RoofKind::Flat, RoofKind::Shed, RoofKind::Gable, RoofKind::Hip] {
+        for kind in [
+            RoofKind::Flat,
+            RoofKind::Shed,
+            RoofKind::Gable,
+            RoofKind::Hip,
+            RoofKind::Mansard,
+        ] {
             let slope = match kind {
                 RoofKind::Flat => 0.0,
                 RoofKind::Shed => r / w,
+                // Lower slope: 0.7 r over the inset 0.15 w.
+                RoofKind::Mansard => 0.7 * r / (0.15 * w),
                 _ => r / (w / 2.0),
             };
             let p = match roof_solid(rect, base, base + h, kind, r) {
@@ -152,6 +190,9 @@ proptest! {
                 }
             };
             check_shape(&p, kind);
+            let c = classes(&p);
+            prop_assert!(c[0] == 1 && c[1] == 4 && c[2] >= 1, "{kind:?}: {c:?}");
+            prop_assert_eq!(c[0] + c[1] + c[2], p.faces.len());
             let want = match kind {
                 RoofKind::Flat => area * h,
                 RoofKind::Shed => area * (h + r / 2.0),
@@ -159,6 +200,7 @@ proptest! {
                 // Within MIN_SIDE_M of square the ridge collapses to a point.
                 RoofKind::Hip if l - w <= wangungis_lod::MIN_SIDE_M => area * h + area * r / 3.0,
                 RoofKind::Hip => area * h + r * w * (3.0 * l - w) / 6.0,
+                RoofKind::Mansard => mansard_volume(l, w, h, r),
             };
             let got = volume(&p);
             prop_assert!((got - want).abs() <= 1e-6 * want, "{kind:?}: {got} vs {want}");
@@ -185,4 +227,55 @@ fn square_hip_is_a_pyramid_and_square_gable_is_valid() {
     assert!((volume(&p) - (108.0 + 2.0 * 36.0 / 3.0)).abs() < 1e-9);
     let p = roof_solid(r, 0.0, 3.0, RoofKind::Gable, 2.0).unwrap();
     check_shape(&p, RoofKind::Gable);
+}
+
+#[test]
+fn mansard_known_cases() {
+    // 10 x 4, rise 1: d = 0.6; lower prismatoid 10 x 4 -> 8.8 x 2.8, upper
+    // hip 0.3 over 8.8 x 2.8.
+    let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
+    let p = roof_solid(r, 0.0, 3.0, RoofKind::Mansard, 1.0).unwrap();
+    check_shape(&p, RoofKind::Mansard);
+    // 8 wall corners, 4 break, 2 ridge; 1 + 4 + 4 + 4 faces.
+    assert_eq!((p.positions.len(), p.faces.len()), (14, 13));
+    let lower = 0.7 / 6.0 * (40.0 + 4.0 * 9.4 * 3.4 + 8.8 * 2.8);
+    let upper = 0.3 * 2.8 * (3.0 * 8.8 - 2.8) / 6.0;
+    assert!((volume(&p) - (120.0 + lower + upper)).abs() < 1e-9);
+    let top = p.positions.iter().map(|q| q[2]).fold(f64::MIN, f64::max);
+    assert!((top - 4.0).abs() < 1e-12);
+    // Square, and a near-square (l = w + 1e-4): one apex, no sliver ridge.
+    for l in [6.0, 6.0001] {
+        let sq = [[0.0, 0.0], [l, 0.0], [l, 6.0], [0.0, 6.0]];
+        let p = roof_solid(sq, 0.0, 3.0, RoofKind::Mansard, 2.0).unwrap();
+        check_shape(&p, RoofKind::Mansard);
+        assert_eq!((p.positions.len(), p.faces.len()), (13, 13), "l = {l}");
+        assert!((volume(&p) - mansard_volume(l, 6.0, 3.0, 2.0)).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn mansard_steepness_and_tiny_rise_are_refused() {
+    use wangungis_lod::RoofError;
+    // Lower slope (14/3) H / w: tan 80 degrees = 5.67 at H = 1.215 w.
+    let r = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
+    assert!(roof_solid(r, 0.0, 3.0, RoofKind::Mansard, 4.8).is_ok());
+    for h in [4.9, 5.0] {
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Mansard, h),
+            Err(RoofError::TooSteep)
+        );
+    }
+    for h in [0.0, 0.005, 0.03] {
+        assert_eq!(
+            roof_solid(r, 0.0, 3.0, RoofKind::Mansard, h),
+            Err(RoofError::BadHeight),
+            "{h}"
+        );
+    }
+    // Inset 0.15 w under 1 cm, with a height that is neither too small nor too steep.
+    let thin = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.06], [0.0, 0.06]];
+    assert_eq!(
+        roof_solid(thin, 0.0, 3.0, RoofKind::Mansard, 0.05),
+        Err(RoofError::NotRectangle)
+    );
 }

@@ -1877,13 +1877,14 @@ impl App {
             K::ArrowUp => self.feed(Input::LockAxis(Axis::Z)),
             K::ArrowDown => self.feed(Input::LockNormal),
             // The Roof tool reads these letters as the roof kind.
-            K::F | K::S | K::G | K::H
+            K::F | K::S | K::G | K::H | K::M
                 if self.typed.is_empty() && self.tool.roof_kind().is_some() =>
             {
                 let kind = match key {
                     K::F => "f",
                     K::S => "s",
                     K::G => "g",
+                    K::M => "m",
                     _ => "h",
                 };
                 self.feed(Input::Typed(kind.into()));

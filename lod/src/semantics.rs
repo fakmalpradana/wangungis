@@ -145,8 +145,9 @@ mod tests {
         assert_eq!(lod_of(Some(-1), None), 1);
         assert_eq!(lod_of(Some(1), Some("gable")), 2);
         assert_eq!(lod_of(None, Some("flat")), 2);
-        assert_eq!(lod_of(Some(1), Some("mansard")), 1);
-        assert_eq!(lod_of(Some(2), Some("mansard")), 2);
+        assert_eq!(lod_of(Some(1), Some("pagoda")), 1);
+        assert_eq!(lod_of(Some(2), Some("pagoda")), 2);
+        assert_eq!(lod_of(Some(1), Some("mansard")), 2);
     }
 
     #[test]
@@ -156,6 +157,7 @@ mod tests {
             RoofKind::Shed,
             RoofKind::Gable,
             RoofKind::Hip,
+            RoofKind::Mansard,
         ] {
             assert_eq!(RoofKind::parse(k.as_str()), Some(k));
         }

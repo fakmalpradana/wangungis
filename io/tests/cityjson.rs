@@ -558,7 +558,7 @@ proptest! {
 fn roofed_buildings_get_roof_and_wall_semantics() {
     let s = roofed();
     let (bytes, report) = export_cityjson_report(s.project(), None).unwrap();
-    assert_eq!((report.objects, report.skipped), (11, 0));
+    assert_eq!((report.objects, report.skipped), (12, 0));
     let v = json(&bytes);
     assert_hygiene(&v);
     // (ground, roof, wall) per building: a gable end is one wall face.
@@ -578,6 +578,8 @@ fn roofed_buildings_get_roof_and_wall_semantics() {
         // Hip has 6 roof faces; the two arm ends become gable walls, which are
         // the walls those edges already have.
         ("l-gable", (1, 4, 6)),
+        // Four steep lower slopes and four upper hip faces.
+        ("mansard", (1, 8, 4)),
     ] {
         let k = kinds(&v["CityObjects"][id]);
         assert_eq!(
@@ -685,6 +687,7 @@ fn lod_and_roof_type_follow_the_roof() {
         (RoofKind::Shed, "1010"),
         (RoofKind::Gable, "1030"),
         (RoofKind::Hip, "1040"),
+        (RoofKind::Mansard, "1060"),
     ] {
         assert_eq!(kind.citygml_roof_type(), code);
     }
@@ -775,7 +778,7 @@ fn what_the_exporter_writes_passes_the_checker() {
 
     let roofs = roofed();
     assert_checker_clean(roofs.project());
-    assert_eq!(validate_project(roofs.project()).checked, 11);
+    assert_eq!(validate_project(roofs.project()).checked, 12);
 
     let mut s = Scene::new(project());
     let mut hole = rect(30.0, 5.0, 12.0, 12.0);

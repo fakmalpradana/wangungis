@@ -1065,13 +1065,14 @@ fn spans(a: Point3, b: Point3, plane: &Plane) -> (f64, f64) {
     ((b - a).dot(u), (b - a).dot(v))
 }
 
-/// `f`, `s`, `g`, `h` or the English word, any case.
+/// `f`, `s`, `g`, `h`, `m` or the English word, any case.
 fn roof_kind_named(text: &str) -> Option<RoofKind> {
     match text.trim().to_ascii_lowercase().as_str() {
         "f" | "flat" => Some(RoofKind::Flat),
         "s" | "shed" => Some(RoofKind::Shed),
         "g" | "gable" => Some(RoofKind::Gable),
         "h" | "hip" => Some(RoofKind::Hip),
+        "m" | "mansard" => Some(RoofKind::Mansard),
         _ => None,
     }
 }
@@ -1101,6 +1102,7 @@ fn roof_name(kind: RoofKind) -> String {
         RoofKind::Shed => "roof.shed",
         RoofKind::Gable => "roof.gable",
         RoofKind::Hip => "roof.hip",
+        RoofKind::Mansard => "roof.mansard",
     })
     .into()
 }
@@ -1303,7 +1305,7 @@ impl Tool {
         )
     }
 
-    /// The Roof tool, gable until a typed `f`, `s`, `g` or `h` says otherwise.
+    /// The Roof tool, gable until a typed `f`, `s`, `g`, `h` or `m` says otherwise.
     pub fn roof(aperture: f64) -> Self {
         Self::roof_of(RoofKind::Gable, aperture)
     }
