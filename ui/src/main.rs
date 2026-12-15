@@ -16,6 +16,7 @@ mod icons;
 mod menu;
 #[cfg(test)]
 mod smoke;
+mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -253,6 +254,8 @@ struct App {
     after_save: Option<Leaving>,
     /// The window saying which files go where.
     formats_open: bool,
+    /// The window that checks every solid for geometry errors.
+    validation: validate::Check,
     /// The coordinate system window, and the cloud it holds back.
     crs_dialog: Option<crs::CrsDialog>,
     /// The window that asks how a footprint file comes in.
@@ -372,6 +375,7 @@ impl App {
             dialog: None,
             after_save: None,
             formats_open: false,
+            validation: validate::Check::default(),
             crs_dialog: None,
             footprint_dialog: None,
             dem_dialog: None,
@@ -406,6 +410,7 @@ impl App {
     /// Starts over on `scene`: every tile uploaded, tool and typing cleared.
     fn adopt(&mut self, scene: Scene) {
         self.scene = scene;
+        self.validation.clear(self.scene.project());
         self.renderer.clear_tiles();
         self.renderer.clear_clouds();
         self.cancel_cloud_imports();
@@ -1091,6 +1096,7 @@ impl App {
         let dirty = self.scene.take_dirty();
         if !dirty.is_empty() {
             self.refresh_lists();
+            self.validation.changed(self.scene.project());
             self.unsaved = true;
             self.autosave_stale = true;
             // Guides are in the overlay.
@@ -1536,6 +1542,10 @@ impl App {
             Action::ImportDem => self.dialog = Some(Dialog::ImportDem),
             Action::ProjectCrs => self.open_crs_dialog(),
             Action::Formats => self.formats_open = true,
+            Action::Validate => {
+                self.validation.open = true;
+                self.validation.run(self.scene.project());
+            }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::Delete => self.delete_picked(),
@@ -3334,6 +3344,11 @@ impl App {
     /// The questions that must be answered before going on.
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.formats_window(ctx);
+        if self.validation.open
+            && let Some((tile, node)) = self.validation.show(ctx, self.scene.project())
+        {
+            self.outline_pick(tile, node);
+        }
         self.about_window(ctx);
         self.crs_window(ctx);
         self.footprint_window(ctx);

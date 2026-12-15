@@ -10,6 +10,7 @@ use wangungis_scene::NS;
 use wangungis_scene::project::{Project, TileKey, node_visible};
 
 use crate::ExportError;
+use crate::val3d::{self, Issue, normal, sub, volume6};
 
 /// Vertex grid of the file: 1 mm.
 const SCALE: f64 = 0.001;
@@ -22,12 +23,14 @@ const MAX_GRID: f64 = 1e13;
 const MAX_COORD_M: f64 = 1e9;
 
 /// What an export wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CityJsonReport {
     /// CityObjects written.
     pub objects: usize,
     /// Solids left out: open shells, several shells, or geometry that collapsed on the 1 mm grid.
     pub skipped: usize,
+    /// The ids of those solids, as the file would have named them.
+    pub skipped_ids: Vec<String>,
 }
 
 type Ring = Vec<[f64; 3]>;
@@ -35,16 +38,33 @@ type Ring = Vec<[f64; 3]>;
 /// One Hew solid in project-CRS coordinates: faces, each as outer ring then holes.
 struct Raw {
     tile: TileKey,
+    /// The top-level node it sits under.
+    node: NodeId,
     index: usize,
+    /// Every face, even of an open or multi-shell object (the checker looks at those too).
     faces: Vec<Vec<Ring>>,
+    /// Closed, one shell: the only kind the export writes.
+    solid: bool,
     attrs: BTreeMap<String, AttrValue>,
+}
+
+/// What [`walk`] shows for each solid.
+struct Visit<'a> {
+    tile: TileKey,
+    doc: &'a Document,
+    /// Project-CRS position of the tile's centre.
+    base: [f64; 3],
+    /// Order in its tile.
+    index: usize,
+    obj: &'a Object,
+    pose: Option<&'a Transform>,
+    chain: &'a [EntityRef],
+    top: NodeId,
 }
 
 /// Same walk as the OBJ writer: visible top-level nodes, their world objects and
 /// instance members (with pose).
-fn collect(project: &Project) -> (Vec<Raw>, usize) {
-    let mut out = Vec::new();
-    let mut skipped = 0;
+fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
     let o = project.origin.map_or([0.0; 3], |o| o.origin);
     for (key, doc) in &project.tiles {
         let closed = doc.session_closed();
@@ -52,18 +72,18 @@ fn collect(project: &Project) -> (Vec<Raw>, usize) {
         let c = key.center();
         let base = [o[0] + c[0], o[1] + c[1], o[2] + c[2]];
         let mut index = 0;
-        let mut add = |obj: &Object, pose: Option<&Transform>, chain: &[EntityRef]| {
-            let n = index;
+        let mut add = |obj: &Object, pose: Option<&Transform>, chain: &[EntityRef], top| {
+            visit(Visit {
+                tile: *key,
+                doc,
+                base,
+                index,
+                obj,
+                pose,
+                chain,
+                top,
+            });
             index += 1;
-            match faces_of(obj, pose, base) {
-                Some(faces) => out.push(Raw {
-                    tile: *key,
-                    index: n,
-                    faces,
-                    attrs: wg_attrs(doc, chain),
-                }),
-                None => skipped += 1,
-            }
         };
         for node in doc.top_level_nodes() {
             if !node_visible(doc, node) {
@@ -78,7 +98,7 @@ fn collect(project: &Project) -> (Vec<Raw>, usize) {
                 if node_visible(doc, NodeId::Object(id))
                     && let Some(obj) = doc.object(id)
                 {
-                    add(obj, None, &[EntityRef::Object(id), entity.clone()]);
+                    add(obj, None, &[EntityRef::Object(id), entity.clone()], node);
                 }
             }
             for inst in doc.leaf_instances_under(node) {
@@ -102,13 +122,36 @@ fn collect(project: &Project) -> (Vec<Raw>, usize) {
                                 EntityRef::Instance(inst),
                                 entity.clone(),
                             ],
+                            node,
                         );
                     }
                 }
             }
         }
     }
-    (out, skipped)
+}
+
+fn collect(project: &Project) -> Vec<Raw> {
+    let mut out = Vec::new();
+    walk(project, |v| {
+        out.push(Raw {
+            tile: v.tile,
+            node: v.top,
+            index: v.index,
+            faces: faces_of(v.obj, v.pose, v.base),
+            solid: v.obj.watertight() == kernel::WatertightState::Watertight
+                && v.obj.shells().len() == 1,
+            attrs: wg_attrs(v.doc, v.chain),
+        });
+    });
+    out
+}
+
+/// How many solids a check would look at: the walk without building any geometry.
+pub fn solid_count(project: &Project) -> usize {
+    let mut n = 0;
+    walk(project, |_| n += 1);
+    n
 }
 
 /// The `wangungis` attributes of the first of `entities` that has any.
@@ -124,11 +167,8 @@ fn wg_attrs(doc: &Document, entities: &[EntityRef]) -> BTreeMap<String, AttrValu
     BTreeMap::new()
 }
 
-/// Face loops of a closed single-shell object, placed. `None`: not a solid we write.
-fn faces_of(obj: &Object, pose: Option<&Transform>, base: [f64; 3]) -> Option<Vec<Vec<Ring>>> {
-    if obj.watertight() != kernel::WatertightState::Watertight || obj.shells().len() != 1 {
-        return None;
-    }
+/// Face loops of an object, placed.
+fn faces_of(obj: &Object, pose: Option<&Transform>, base: [f64; 3]) -> Vec<Vec<Ring>> {
     // A mirroring pose turns the loops inside out unless the order flips.
     let mirrored = pose.is_some_and(|t| t.determinant() < 0.0);
     let ring = |l| {
@@ -144,17 +184,15 @@ fn faces_of(obj: &Object, pose: Option<&Transform>, base: [f64; 3]) -> Option<Ve
         }
         r
     };
-    Some(
-        obj.faces()
-            .values()
-            .map(|f| {
-                std::iter::once(f.outer_loop)
-                    .chain(f.inner_loops.iter().copied())
-                    .map(ring)
-                    .collect()
-            })
-            .collect(),
-    )
+    obj.faces()
+        .values()
+        .map(|f| {
+            std::iter::once(f.outer_loop)
+                .chain(f.inner_loops.iter().copied())
+                .map(ring)
+                .collect()
+        })
+        .collect()
 }
 
 /// A solid on the 1 mm grid: faces of rings of integer vertices.
@@ -162,11 +200,12 @@ struct Quant {
     faces: Vec<Vec<Vec<[i64; 3]>>>,
 }
 
-fn quantize(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Quant> {
+/// Rounds every vertex to the grid and drops consecutive repeats, the closing one
+/// included. `None`: a vertex is off the grid. Rings may still be too short.
+fn snap(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Vec<Vec<Vec<[i64; 3]>>>> {
     let mut out = Vec::with_capacity(faces.len());
     for face in faces {
-        let mut rings: Vec<Vec<[i64; 3]>> = Vec::with_capacity(face.len());
-        let mut in_face = BTreeSet::new();
+        let mut rings = Vec::with_capacity(face.len());
         for ring in face {
             let mut r: Vec<[i64; 3]> = Vec::with_capacity(ring.len());
             for p in ring {
@@ -186,26 +225,40 @@ fn quantize(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Quant> {
             if r.len() > 1 && r.first() == r.last() {
                 r.pop();
             }
-            if r.len() < 3 || normal(&r) == [0; 3] {
+            rings.push(r);
+        }
+        out.push(rings);
+    }
+    Some(out)
+}
+
+/// What the exporter accepts: [`snap`], then the stricter rules val3dity does not have.
+fn quantize(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Quant> {
+    let snapped = snap(faces, translate)?;
+    if !val3d::within_limits(&snapped) {
+        return None;
+    }
+    for rings in &snapped {
+        let mut in_face = BTreeSet::new();
+        for r in rings {
+            if r.len() < 3 || normal(r) == [0; 3] {
                 return None;
             }
             // A ring that touches itself, or a hole that touches another ring.
             let mut own = BTreeSet::new();
-            for p in &r {
+            for p in r {
                 if !own.insert(*p) || in_face.contains(p) {
                     return None;
                 }
             }
             in_face.extend(own);
-            rings.push(r);
         }
-        if !face_ok(&rings) {
+        if !face_ok(rings) {
             return None;
         }
-        out.push(rings);
     }
     // Outward orientation: the signed volume must be positive.
-    (volume6(&out) > 0).then_some(Quant { faces: out })
+    (volume6(&snapped) > 0).then_some(Quant { faces: snapped })
 }
 
 /// Holes run against the outer ring, and the face is flat to [`PLANAR_TOL`].
@@ -227,51 +280,70 @@ fn face_ok(rings: &[Vec<[i64; 3]>]) -> bool {
     })
 }
 
-fn sub(a: [i64; 3], b: [i64; 3]) -> [i128; 3] {
-    [0, 1, 2].map(|k| i128::from(a[k]) - i128::from(b[k]))
-}
-
-fn cross(a: [i128; 3], b: [i128; 3]) -> [i128; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// Newell normal (twice the area vector) of a ring, exact.
-fn normal(r: &[[i64; 3]]) -> [i128; 3] {
-    let mut n = [0i128; 3];
-    for k in 0..r.len() {
-        let c = cross(sub(r[k], r[0]), sub(r[(k + 1) % r.len()], r[0]));
-        for (s, v) in n.iter_mut().zip(c) {
-            *s += v;
-        }
-    }
-    n
-}
-
-/// Six times the signed volume, exact, in mm^3. Hole rings run the other way
-/// and so subtract.
-fn volume6(faces: &[Vec<Vec<[i64; 3]>>]) -> i128 {
-    let Some(&origin) = faces.first().and_then(|f| f[0].first()) else {
-        return 0;
-    };
-    let mut v = 0;
-    for ring in faces.iter().flatten() {
-        let p0 = sub(ring[0], origin);
-        for k in 1..ring.len() - 1 {
-            let (a, b) = (sub(ring[k], origin), sub(ring[k + 1], origin));
-            let c = cross(a, b);
-            v += p0[0] * c[0] + p0[1] * c[1] + p0[2] * c[2];
-        }
-    }
-    v
-}
-
 /// The surface kind of a ring from its exact normal; `None` for a zero normal.
 fn surface(ring: &[[i64; 3]]) -> Option<Surface> {
     classify(normal(ring).map(|c| c as f64))
+}
+
+/// The id the file gives a solid, before a suffix makes it unique.
+fn base_id(r: &Raw) -> String {
+    match r.attrs.get("id") {
+        Some(AttrValue::Text(s)) if !s.is_empty() => s.clone(),
+        Some(AttrValue::Int(i)) => i.to_string(),
+        _ => format!("wg-{}-{}-{}", r.tile.i, r.tile.j, r.index),
+    }
+}
+
+fn roof_attr(attrs: &BTreeMap<String, AttrValue>) -> Option<&str> {
+    match attrs.get("roof") {
+        Some(AttrValue::Text(t)) => Some(t.as_str()),
+        _ => None,
+    }
+}
+
+fn lod_level(attrs: &BTreeMap<String, AttrValue>) -> u8 {
+    let explicit = match attrs.get("lod") {
+        Some(AttrValue::Int(i)) => Some(*i),
+        _ => None,
+    };
+    lod_of(explicit, roof_attr(attrs))
+}
+
+/// Lowest corner, rounded: the grid origin when the project has none.
+fn min_corner<'a>(raw: impl Iterator<Item = &'a Raw>) -> [f64; 3] {
+    let mut lo = [f64::INFINITY; 3];
+    for p in raw.flat_map(|r| r.faces.iter().flatten().flatten()) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+        }
+    }
+    lo.map(f64::round)
+}
+
+/// The grid origin of a project without one, as the export finds it: from the
+/// solids it writes, so an open object far away cannot move it. Only when there
+/// is no solid at all, from everything.
+fn grid_origin(raw: &[Raw]) -> [f64; 3] {
+    if raw.iter().any(|r| r.solid) {
+        min_corner(raw.iter().filter(|r| r.solid))
+    } else {
+        min_corner(raw.iter())
+    }
+}
+
+/// The solid as the file would hold it, with each face's surface kind; `None`:
+/// the exporter leaves it out.
+fn exported_form(r: &Raw, translate: [f64; 3]) -> Option<(Quant, Vec<Surface>)> {
+    if !r.solid {
+        return None;
+    }
+    let q = quantize(&r.faces, translate)?;
+    let kinds = q
+        .faces
+        .iter()
+        .map(|face| surface(&face[0]))
+        .collect::<Option<Vec<Surface>>>()?;
+    Some((q, kinds))
 }
 
 fn attr_json(v: &AttrValue) -> Value {
@@ -348,14 +420,13 @@ pub fn export_cityjson_report(
         epsg = Some(code);
     }
 
-    let (mut raw, mut skipped) = collect(project);
+    let mut raw = collect(project);
     if raw.is_empty() {
-        return Err(if skipped > 0 {
-            ExportError::Degenerate
-        } else {
-            ExportError::NothingToExport
-        });
+        return Err(ExportError::NothingToExport);
     }
+    // Open and multi-shell objects are never written (the checker looks at them).
+    let mut skipped_ids: Vec<String> = raw.iter().filter(|r| !r.solid).map(base_id).collect();
+    raw.retain(|r| r.solid);
     if let Some(t) = &transformer {
         for ring in raw.iter_mut().flat_map(|r| r.faces.iter_mut().flatten()) {
             let mut xy: Vec<[f64; 2]> = ring.iter().map(|p| [p[0], p[1]]).collect();
@@ -389,15 +460,7 @@ pub fn export_cityjson_report(
             [xy[0][0].round(), xy[0][1].round(), o.origin[2]]
         }
         (Some(o), None) => o.origin,
-        (None, _) => {
-            let mut lo = [f64::INFINITY; 3];
-            for p in raw.iter().flat_map(|r| r.faces.iter().flatten().flatten()) {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k]);
-                }
-            }
-            lo.map(f64::round)
-        }
+        (None, _) => min_corner(raw.iter()),
     };
 
     let mut vertices: Vec<[i64; 3]> = Vec::new();
@@ -405,20 +468,11 @@ pub fn export_cityjson_report(
     let mut used = BTreeSet::new();
     let mut objects = Map::new();
     for r in &raw {
-        let Some(q) = quantize(&r.faces, translate) else {
-            skipped += 1;
+        let Some((q, kinds_of_faces)) = exported_form(r, translate) else {
+            skipped_ids.push(base_id(r));
             continue;
         };
         let building = is_building(&r.attrs);
-        let Some(kinds_of_faces) = q
-            .faces
-            .iter()
-            .map(|face| surface(&face[0]))
-            .collect::<Option<Vec<Surface>>>()
-        else {
-            skipped += 1;
-            continue;
-        };
         let mut boundaries = Vec::with_capacity(q.faces.len());
         for face in &q.faces {
             let rings: Vec<Vec<usize>> = face
@@ -436,15 +490,8 @@ pub fn export_cityjson_report(
                 .collect();
             boundaries.push(rings);
         }
-        let roof = match r.attrs.get("roof") {
-            Some(AttrValue::Text(t)) => Some(t.as_str()),
-            _ => None,
-        };
-        let explicit = match r.attrs.get("lod") {
-            Some(AttrValue::Int(i)) => Some(*i),
-            _ => None,
-        };
-        let lod = lod_of(explicit, roof).to_string();
+        let roof = roof_attr(&r.attrs);
+        let lod = lod_level(&r.attrs).to_string();
         let mut geometry = json!({"type": "Solid", "lod": lod, "boundaries": [boundaries]});
         if building {
             // Only the kinds in use, in fixed order, so every listed surface is used.
@@ -460,11 +507,6 @@ pub fn export_cityjson_report(
                 .collect();
             geometry["semantics"] = json!({"surfaces": surfaces, "values": [values]});
         }
-        let base = match r.attrs.get("id") {
-            Some(AttrValue::Text(s)) if !s.is_empty() => s.clone(),
-            Some(AttrValue::Int(i)) => i.to_string(),
-            _ => format!("wg-{}-{}-{}", r.tile.i, r.tile.j, r.index),
-        };
         let mut object = json!({
             "type": if building { "Building" } else { "GenericCityObject" },
             "geometry": [geometry],
@@ -476,7 +518,7 @@ pub fn export_cityjson_report(
         if !attrs.is_empty() {
             object["attributes"] = Value::Object(attrs);
         }
-        objects.insert(unique(&mut used, base), object);
+        objects.insert(unique(&mut used, base_id(r)), object);
     }
     if objects.is_empty() {
         return Err(ExportError::Degenerate);
@@ -515,9 +557,100 @@ pub fn export_cityjson_report(
         bytes,
         CityJsonReport {
             objects: count,
-            skipped,
+            skipped: skipped_ids.len(),
+            skipped_ids,
         },
     ))
+}
+
+/// Something worth a look that is not a geometry error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warning {
+    /// LOD 2 by its attributes, yet no face reads as a roof.
+    NoRoofSurface,
+    /// Too wide or too many vertices to check exactly (see [`val3d::MAX_SPAN`]), or
+    /// off the 1 mm grid: not checked, not exported.
+    TooLarge,
+}
+
+/// A solid with something to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolidCheck {
+    pub tile: TileKey,
+    /// The top-level node to select.
+    pub node: NodeId,
+    /// The id an export gives it.
+    pub id: String,
+    pub issues: Vec<Issue>,
+    /// An export would write it: the exporter is stricter than the checker.
+    pub exported: bool,
+    pub warnings: Vec<Warning>,
+}
+
+/// What [`validate_project`] looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Validation {
+    /// Solids looked at, open ones included.
+    pub checked: usize,
+    /// Only those with issues, warnings, or left out of an export.
+    pub problems: Vec<SolidCheck>,
+}
+
+fn warnings(attrs: &BTreeMap<String, AttrValue>, kinds: &[Surface]) -> Vec<Warning> {
+    if lod_level(attrs) == 2 && !kinds.contains(&Surface::Roof) {
+        vec![Warning::NoRoofSurface]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Runs [`val3d::check`] on every visible solid, open ones included, on the same
+/// 1 mm grid the CityJSON export uses, and notes which ones the export would leave
+/// out. No app solid reports 102: the shared snap drops consecutive repeats exactly
+/// as the export does, so the repeat is never seen (val3dity never sees it either).
+pub fn validate_project(project: &Project) -> Validation {
+    let raw = collect(project);
+    let translate = project
+        .origin
+        .map_or_else(|| grid_origin(&raw), |o| o.origin);
+    let mut used = BTreeSet::new();
+    let mut problems = Vec::new();
+    for r in &raw {
+        let form = exported_form(r, translate);
+        let id = match form {
+            Some(_) => unique(&mut used, base_id(r)),
+            None => base_id(r),
+        };
+        let mut warnings = form
+            .as_ref()
+            .map_or_else(Vec::new, |(_, k)| warnings(&r.attrs, k));
+        // The checker sees every object, open or not: the exporter's rules stay
+        // stricter, `exported` says which side it landed on.
+        let issues = match snap(&r.faces, translate) {
+            Some(g) => val3d::check(&g, SCALE).unwrap_or_else(|_| {
+                warnings.push(Warning::TooLarge);
+                Vec::new()
+            }),
+            None => {
+                warnings.push(Warning::TooLarge);
+                Vec::new()
+            }
+        };
+        if !issues.is_empty() || !warnings.is_empty() || form.is_none() {
+            problems.push(SolidCheck {
+                tile: r.tile,
+                node: r.node,
+                id,
+                issues,
+                exported: form.is_some(),
+                warnings,
+            });
+        }
+    }
+    Validation {
+        checked: raw.len(),
+        problems,
+    }
 }
 
 #[cfg(test)]
@@ -536,6 +669,48 @@ mod tests {
             surface(&[[0, 0, 0], [1000, 0, 0], [1000, 1000, 0]]),
             Some(Surface::Roof)
         );
+    }
+
+    #[test]
+    fn an_object_without_faces_is_checked_and_is_301() {
+        let g = snap(&[], [0.0; 3]).unwrap();
+        assert_eq!(
+            val3d::check(&g, SCALE),
+            Ok(vec![Issue {
+                code: 301,
+                face: None
+            }])
+        );
+    }
+
+    #[test]
+    fn a_far_open_object_does_not_move_the_grid_of_the_solids() {
+        let solid = |x: f64| Raw {
+            tile: TileKey::ORIGIN,
+            node: NodeId::Object(Default::default()),
+            index: 0,
+            faces: vec![vec![vec![[x, 0.0, 0.0]]]],
+            solid: true,
+            attrs: BTreeMap::new(),
+        };
+        let mut open = solid(-9.0e6);
+        open.solid = false;
+        let raw = vec![open, solid(5.0)];
+        assert_eq!(grid_origin(&raw)[0], 5.0);
+        assert_eq!(grid_origin(&raw[..1])[0], -9.0e6);
+    }
+
+    #[test]
+    fn a_roofed_solid_without_a_roof_face_is_warned() {
+        let mut attrs = BTreeMap::new();
+        attrs.insert("roof".to_owned(), AttrValue::Text("gable".into()));
+        assert_eq!(
+            warnings(&attrs, &[Surface::Wall, Surface::Ground]),
+            [Warning::NoRoofSurface]
+        );
+        assert!(warnings(&attrs, &[Surface::Wall, Surface::Roof]).is_empty());
+        // LOD 1: no roof is expected.
+        assert!(warnings(&BTreeMap::new(), &[Surface::Wall]).is_empty());
     }
 
     #[test]

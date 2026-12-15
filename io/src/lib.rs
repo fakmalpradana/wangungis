@@ -7,8 +7,13 @@
 pub mod cityjson;
 pub mod dem;
 pub mod footprint;
+pub mod val3d;
 
-pub use cityjson::{CityJsonReport, export_cityjson, export_cityjson_report};
+pub use cityjson::{
+    CityJsonReport, SolidCheck, Validation, Warning, export_cityjson, export_cityjson_report,
+    solid_count, validate_project,
+};
+pub use val3d::{Issue, TooLarge, check};
 
 pub use dem::{
     DEM_MAX_TRIANGLES, Dem, DemError, MAX_DEM_PIXELS, MIN_TRIANGLE_AREA_M2, TerrainPatch,

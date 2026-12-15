@@ -1331,6 +1331,39 @@ fn the_formats_window_tells_the_truth() {
     }
 }
 
+/// The Model check window opens from the menu, counts the solids, and re-checks
+/// after an edit while open.
+#[test]
+fn the_model_check_window_counts_solids_and_follows_edits() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::Validate);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let status = |problems: usize, checked: usize| tf("validate.status", &[&problems, &checked]);
+    assert!(d.text.contains(&status(0, 1)), "{}", d.text);
+    assert!(d.text.contains(t("validate.note")), "{}", d.text);
+    // A second box while the window is open: the count follows.
+    use egui::Key as K;
+    d.letter(K::M, "m");
+    d.click([4.5, 4.0, 3.0]);
+    d.letter(K::C, "c");
+    d.key(K::ArrowRight);
+    d.hover([10.0, 4.0, 3.0]);
+    d.value("7");
+    d.frame(vec![]);
+    assert!(d.text.contains(&status(0, 2)), "{}", d.text);
+    // Another project: the old report goes.
+    d.app.adopt(Scene::new(Project::new(None).unwrap()));
+    for _ in 0..2 {
+        d.frame(vec![]);
+    }
+    assert!(!d.text.contains(&status(0, 2)), "{}", d.text);
+}
+
 /// A LAS of a green roof at 12 m over a 40 x 40 m square, 1 m apart, far from zero.
 fn write_roof_las(path: &std::path::Path, wkt_epsg: Option<u32>) {
     use las::{Builder, Color, Point, Writer, point::Format};
