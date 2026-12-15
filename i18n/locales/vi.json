@@ -453,5 +453,21 @@
   "validate.stale": "Dự án đã thay đổi kể từ lần kiểm tra này. Nhấn Kiểm tra lại.",
   "validate.warn.too_large": "Quá rộng hoặc quá nhiều điểm để kiểm tra chính xác, hoặc nằm ngoài lưới 1 mm.",
   "validate.code.201": "Vòng của lỗ cắt hoặc chồng lên một vòng khác của cùng mặt.",
-  "validate.code.207": "Một lỗ nằm bên trong một lỗ khác của cùng mặt."
+  "validate.code.207": "Một lỗ nằm bên trong một lỗ khác của cùng mặt.",
+  "boolean.union": "hợp",
+  "boolean.subtract": "trừ",
+  "boolean.intersect": "giao",
+  "toolbar.boolean": "Boolean",
+  "tool.hint.boolean_first": "Nhấp vào khối đặc thứ nhất. Gõ u, s, i để chọn phép toán: {0}.",
+  "tool.hint.boolean_second": "Nhấp vào khối đặc thứ hai ({0}). Esc bỏ lựa chọn đầu tiên.",
+  "error.boolean_tiles": "hai khối đặc nằm ở các ô khác nhau. Hãy chuyển chúng vào cùng một ô trước.",
+  "error.boolean_operand": "chỉ ghép được các khối đặc ở cấp cao nhất. Hãy phân rã nhóm hoặc thành phần trước.",
+  "error.boolean_same": "hãy chọn hai khối đặc khác nhau.",
+  "error.boolean_not_solid_a": "đối tượng thứ nhất không phải khối đặc kín.",
+  "error.boolean_not_solid_b": "đối tượng thứ hai không phải khối đặc kín.",
+  "error.boolean_empty": "kết quả sẽ rỗng.",
+  "error.boolean_contact": "hai khối chạm nhau mà không cho kết quả gọn (chỉ chạm ở cạnh hoặc góc). Hãy dịch một khối đi một chút.",
+  "error.boolean_pieces": "kết quả sẽ tách thành nhiều mảnh hoặc có hốc bên trong. Phép boolean phải cho ra một khối đặc kín.",
+  "error.boolean_failed": "không thực hiện được phép boolean.",
+  "error.boolean_needs_op": "Gõ u (hợp), s (trừ) hoặc i (giao)."
 }

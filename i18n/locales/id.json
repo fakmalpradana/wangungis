@@ -453,5 +453,21 @@
   "validate.stale": "Proyek berubah sejak pemeriksaan ini. Tekan Periksa lagi.",
   "validate.warn.too_large": "Terlalu lebar atau terlalu banyak titik untuk diperiksa tepat, atau di luar grid 1 mm.",
   "validate.code.201": "Ring lubang memotong ring lain pada face yang sama.",
-  "validate.code.207": "Lubang berada di dalam lubang lain pada face yang sama."
+  "validate.code.207": "Lubang berada di dalam lubang lain pada face yang sama.",
+  "boolean.union": "gabung",
+  "boolean.subtract": "kurangi",
+  "boolean.intersect": "irisan",
+  "toolbar.boolean": "Boolean",
+  "tool.hint.boolean_first": "Klik solid pertama. Ketik u, s, i untuk memilih operasi: {0}.",
+  "tool.hint.boolean_second": "Klik solid kedua ({0}). Esc membatalkan pilihan pertama.",
+  "error.boolean_tiles": "kedua solid ada di tile berbeda. Pindahkan ke satu tile dulu.",
+  "error.boolean_operand": "hanya solid tingkat atas yang bisa digabung. Pecah grup atau komponen dulu.",
+  "error.boolean_same": "pilih dua solid yang berbeda.",
+  "error.boolean_not_solid_a": "objek pertama bukan solid tertutup.",
+  "error.boolean_not_solid_b": "objek kedua bukan solid tertutup.",
+  "error.boolean_empty": "hasilnya kosong.",
+  "error.boolean_contact": "kedua solid bersentuhan tanpa hasil yang bersih (hanya di tepi atau sudut). Geser salah satu sedikit.",
+  "error.boolean_pieces": "hasilnya terpecah jadi beberapa bagian atau berongga di dalam. Hasil boolean harus satu solid tertutup.",
+  "error.boolean_failed": "operasi boolean gagal.",
+  "error.boolean_needs_op": "Ketik u (gabung), s (kurangi) atau i (irisan)."
 }

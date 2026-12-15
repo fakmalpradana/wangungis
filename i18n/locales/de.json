@@ -453,5 +453,21 @@
   "validate.stale": "Das Projekt hat sich seit dieser Prüfung geändert. Auf Erneut prüfen klicken.",
   "validate.warn.too_large": "Zu breit oder zu viele Punkte für eine exakte Prüfung, oder außerhalb des 1-mm-Rasters.",
   "validate.code.201": "Ein Lochring kreuzt oder überlappt einen anderen Ring derselben Fläche.",
-  "validate.code.207": "Ein Loch liegt innerhalb eines anderen Lochs derselben Fläche."
+  "validate.code.207": "Ein Loch liegt innerhalb eines anderen Lochs derselben Fläche.",
+  "boolean.union": "Vereinigung",
+  "boolean.subtract": "Differenz",
+  "boolean.intersect": "Schnittmenge",
+  "toolbar.boolean": "Boolesche Operation",
+  "tool.hint.boolean_first": "Ersten Volumenkörper anklicken. Mit u, s, i die Operation wählen: {0}.",
+  "tool.hint.boolean_second": "Zweiten Volumenkörper anklicken ({0}). Esc verwirft die erste Auswahl.",
+  "error.boolean_tiles": "die beiden Volumenkörper liegen in verschiedenen Kacheln. Zuerst in eine Kachel verschieben.",
+  "error.boolean_operand": "nur Volumenkörper der obersten Ebene lassen sich verbinden. Zuerst die Gruppe oder Komponente auflösen.",
+  "error.boolean_same": "zwei verschiedene Volumenkörper wählen.",
+  "error.boolean_not_solid_a": "das erste Objekt ist kein geschlossener Volumenkörper.",
+  "error.boolean_not_solid_b": "das zweite Objekt ist kein geschlossener Volumenkörper.",
+  "error.boolean_empty": "das Ergebnis wäre leer.",
+  "error.boolean_contact": "die Volumenkörper berühren sich ohne sauberes Ergebnis (nur an Kante oder Ecke). Einen leicht verschieben.",
+  "error.boolean_pieces": "das Ergebnis bestünde aus mehreren Teilen oder hätte einen inneren Hohlraum. Eine boolesche Operation muss einen geschlossenen Volumenkörper ergeben.",
+  "error.boolean_failed": "die boolesche Operation ist fehlgeschlagen.",
+  "error.boolean_needs_op": "u (Vereinigung), s (Differenz) oder i (Schnittmenge) eingeben."
 }

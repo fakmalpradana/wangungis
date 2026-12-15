@@ -453,5 +453,21 @@
   "validate.stale": "Le projet a changé depuis cette vérification. Appuyez sur Vérifier à nouveau.",
   "validate.warn.too_large": "Trop large, ou trop de points, pour une vérification exacte, ou hors de la grille de 1 mm.",
   "validate.code.201": "Un anneau de trou croise ou chevauche un autre anneau de la même face.",
-  "validate.code.207": "Un trou se trouve à l'intérieur d'un autre trou de la même face."
+  "validate.code.207": "Un trou se trouve à l'intérieur d'un autre trou de la même face.",
+  "boolean.union": "union",
+  "boolean.subtract": "soustraction",
+  "boolean.intersect": "intersection",
+  "toolbar.boolean": "Booléenne",
+  "tool.hint.boolean_first": "Cliquez sur le premier solide. Tapez u, s, i pour choisir l'opération : {0}.",
+  "tool.hint.boolean_second": "Cliquez sur le second solide ({0}). Échap efface la première sélection.",
+  "error.boolean_tiles": "les deux solides sont dans des tuiles différentes. Déplacez-les d'abord dans une seule tuile.",
+  "error.boolean_operand": "seuls les solides de premier niveau peuvent être combinés. Éclatez d'abord le groupe ou le composant.",
+  "error.boolean_same": "choisissez deux solides différents.",
+  "error.boolean_not_solid_a": "le premier objet n'est pas un solide fermé.",
+  "error.boolean_not_solid_b": "le second objet n'est pas un solide fermé.",
+  "error.boolean_empty": "le résultat serait vide.",
+  "error.boolean_contact": "les solides se touchent sans résultat net (seulement par une arête ou un coin). Déplacez-en un légèrement.",
+  "error.boolean_pieces": "le résultat serait en plusieurs morceaux ou aurait une cavité intérieure. Une opération booléenne doit donner un seul solide fermé.",
+  "error.boolean_failed": "l'opération booléenne a échoué.",
+  "error.boolean_needs_op": "Tapez u (union), s (soustraction) ou i (intersection)."
 }

@@ -2262,6 +2262,51 @@ fn roof_tool_makes_a_gable_and_undo_restores() {
     assert_eq!(d.counts(), before);
 }
 
+/// The Boolean tool through the app: the letters pick the operation, two clicks
+/// join two boxes into one solid, one undo gives both boxes back.
+#[test]
+fn boolean_tool_joins_two_boxes_and_undo_restores() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    // A second box against the east wall of the first.
+    d.letter(K::R, "r");
+    d.click([7.0, 2.0, 0.0]);
+    d.hover([9.0, 4.0, 0.0]);
+    d.value("4;4");
+    d.letter(K::P, "p");
+    d.click([9.0, 4.0, 0.0]);
+    d.value("3");
+    assert_eq!(solids(&d), 2);
+    let before = d.counts();
+    d.app.switch_tool(Tool::boolean);
+    d.letter(K::S, "s");
+    assert_eq!(
+        d.app.tool.boolean_op(),
+        Some(wangungis_tools::BooleanOp::Subtract)
+    );
+    d.letter(K::U, "u");
+    assert_eq!(
+        d.app.tool.boolean_op(),
+        Some(wangungis_tools::BooleanOp::Union)
+    );
+    assert!(
+        d.app.tool.hint().contains("gabung"),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([4.5, 4.0, 3.0]);
+    assert!(d.app.tool.busy(), "the first solid is picked");
+    d.click([9.0, 4.0, 3.0]);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.tool.busy());
+    assert_eq!(solids(&d), 1);
+    d.dump("boolean-union");
+    d.app.undo();
+    assert_eq!(d.counts(), before);
+}
+
 /// Uji asap step 20 without a big file: a long rectangle, and one past the border
 /// of its tile.
 #[test]

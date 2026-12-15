@@ -453,5 +453,21 @@
   "validate.stale": "自上次检查后项目已更改。请点击重新检查。",
   "validate.warn.too_large": "范围过大或点过多，无法精确检查，或超出 1 mm 网格。",
   "validate.code.201": "孔环与同一面的另一个环相交或重叠。",
-  "validate.code.207": "一个孔位于同一面的另一个孔内。"
+  "validate.code.207": "一个孔位于同一面的另一个孔内。",
+  "boolean.union": "并集",
+  "boolean.subtract": "差集",
+  "boolean.intersect": "交集",
+  "toolbar.boolean": "布尔运算",
+  "tool.hint.boolean_first": "点击第一个实体。输入 u、s、i 选择运算:{0}。",
+  "tool.hint.boolean_second": "点击第二个实体({0})。按 Esc 清除第一个选择。",
+  "error.boolean_tiles": "两个实体在不同的瓦片中。请先移到同一个瓦片。",
+  "error.boolean_operand": "只能合并顶层实体。请先分解组或组件。",
+  "error.boolean_same": "请选择两个不同的实体。",
+  "error.boolean_not_solid_a": "第一个对象不是封闭实体。",
+  "error.boolean_not_solid_b": "第二个对象不是封闭实体。",
+  "error.boolean_empty": "结果为空。",
+  "error.boolean_contact": "两个实体的接触方式无法得到干净的结果(仅边或角接触)。请把其中一个稍微移开。",
+  "error.boolean_pieces": "结果会分成多块,或内部有空腔。布尔运算必须得到一个封闭实体。",
+  "error.boolean_failed": "布尔运算失败。",
+  "error.boolean_needs_op": "请输入 u(并集)、s(差集)或 i(交集)。"
 }

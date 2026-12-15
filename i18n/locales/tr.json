@@ -453,5 +453,21 @@
   "validate.stale": "Proje bu denetimden sonra değişti. Yeniden denetle düğmesine basın.",
   "validate.warn.too_large": "Tam denetim için çok geniş veya çok fazla nokta var, ya da 1 mm ızgarasının dışında.",
   "validate.code.201": "Bir delik halkası aynı yüzün başka bir halkasını kesiyor veya örtüşüyor.",
-  "validate.code.207": "Bir delik aynı yüzün başka bir deliğinin içinde."
+  "validate.code.207": "Bir delik aynı yüzün başka bir deliğinin içinde.",
+  "boolean.union": "birleşim",
+  "boolean.subtract": "çıkarma",
+  "boolean.intersect": "kesişim",
+  "toolbar.boolean": "Boolean",
+  "tool.hint.boolean_first": "İlk katıya tıklayın. İşlemi seçmek için u, s, i yazın: {0}.",
+  "tool.hint.boolean_second": "İkinci katıya tıklayın ({0}). Esc ilk seçimi temizler.",
+  "error.boolean_tiles": "iki katı farklı karolarda. Önce ikisini aynı karoya taşıyın.",
+  "error.boolean_operand": "yalnızca üst düzey katılar birleştirilebilir. Önce grubu veya bileşeni dağıtın.",
+  "error.boolean_same": "iki farklı katı seçin.",
+  "error.boolean_not_solid_a": "ilk nesne kapalı bir katı değil.",
+  "error.boolean_not_solid_b": "ikinci nesne kapalı bir katı değil.",
+  "error.boolean_empty": "sonuç boş olurdu.",
+  "error.boolean_contact": "katılar temiz bir sonuç vermeyecek şekilde değiyor (yalnızca kenar veya köşe). Birini biraz kaydırın.",
+  "error.boolean_pieces": "sonuç birkaç parçaya ayrılırdı ya da içinde boşluk olurdu. Boolean işlemi tek bir kapalı katı vermelidir.",
+  "error.boolean_failed": "boolean işlemi yapılamadı.",
+  "error.boolean_needs_op": "u (birleşim), s (çıkarma) veya i (kesişim) yazın."
 }

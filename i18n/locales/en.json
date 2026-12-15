@@ -453,5 +453,21 @@
   "validate.stale": "The project changed since this check. Press Check again.",
   "validate.warn.too_large": "Too wide, or too many points, to check exactly, or off the 1 mm grid.",
   "validate.code.201": "A hole ring crosses or overlaps another ring of the same face.",
-  "validate.code.207": "A hole lies inside another hole of the same face."
+  "validate.code.207": "A hole lies inside another hole of the same face.",
+  "boolean.union": "union",
+  "boolean.subtract": "subtract",
+  "boolean.intersect": "intersect",
+  "toolbar.boolean": "Boolean",
+  "tool.hint.boolean_first": "Click the first solid. Type u, s, i to choose the operation: {0}.",
+  "tool.hint.boolean_second": "Click the second solid ({0}). Esc clears the first pick.",
+  "error.boolean_tiles": "the two solids are in different tiles. Move them into one tile first.",
+  "error.boolean_operand": "only top-level solids can be combined. Explode the group or component first.",
+  "error.boolean_same": "pick two different solids.",
+  "error.boolean_not_solid_a": "the first object is not a closed solid.",
+  "error.boolean_not_solid_b": "the second object is not a closed solid.",
+  "error.boolean_empty": "the result would be empty.",
+  "error.boolean_contact": "the solids touch in a way that has no clean result (edge or corner contact only). Move one slightly.",
+  "error.boolean_pieces": "the result would be separate pieces or have a cavity inside. A boolean must give one closed solid.",
+  "error.boolean_failed": "the boolean could not be done.",
+  "error.boolean_needs_op": "Type u (union), s (subtract) or i (intersect)."
 }

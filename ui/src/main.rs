@@ -109,7 +109,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 18] = [
+const TOOLS: [(&str, Icon, ToolMaker); 19] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -120,6 +120,7 @@ const TOOLS: [(&str, Icon, ToolMaker); 18] = [
     ("toolbar.offset", Icon::Offset, Tool::offset),
     ("toolbar.follow_me", Icon::FollowMe, Tool::follow_me),
     ("toolbar.roof", Icon::Roof, Tool::roof),
+    ("toolbar.boolean", Icon::Boolean, Tool::boolean),
     ("toolbar.tape", Icon::Tape, Tool::tape),
     ("toolbar.move", Icon::Move, Tool::move_tool),
     ("toolbar.rotate", Icon::Rotate, Tool::rotate),
@@ -1837,6 +1838,15 @@ impl App {
                     _ => "h",
                 };
                 self.feed(Input::Typed(kind.into()));
+            }
+            // The Boolean tool reads these letters as the operation.
+            K::U | K::S | K::I if self.typed.is_empty() && self.tool.boolean_op().is_some() => {
+                let op = match key {
+                    K::U => "u",
+                    K::S => "s",
+                    _ => "i",
+                };
+                self.feed(Input::Typed(op.into()));
             }
             // Letters that are units only count as tools with nothing typed.
             K::Space if self.typed.is_empty() => self.switch_tool(Tool::select),
