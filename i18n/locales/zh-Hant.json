@@ -453,5 +453,21 @@
   "validate.stale": "自上次檢查後專案已變更。請按重新檢查。",
   "validate.warn.too_large": "範圍過大或點過多，無法精確檢查，或超出 1 mm 網格。",
   "validate.code.201": "孔環與同一面的另一個環相交或重疊。",
-  "validate.code.207": "一個孔位於同一面的另一個孔內。"
+  "validate.code.207": "一個孔位於同一面的另一個孔內。",
+  "boolean.union": "聯集",
+  "boolean.subtract": "差集",
+  "boolean.intersect": "交集",
+  "toolbar.boolean": "布林運算",
+  "tool.hint.boolean_first": "點擊第一個實體。輸入 u、s、i 選擇運算:{0}。",
+  "tool.hint.boolean_second": "點擊第二個實體({0})。按 Esc 清除第一個選擇。",
+  "error.boolean_tiles": "兩個實體位於不同的圖磚。請先移到同一個圖磚。",
+  "error.boolean_operand": "只能合併頂層實體。請先分解群組或元件。",
+  "error.boolean_same": "請選擇兩個不同的實體。",
+  "error.boolean_not_solid_a": "第一個物件不是封閉實體。",
+  "error.boolean_not_solid_b": "第二個物件不是封閉實體。",
+  "error.boolean_empty": "結果為空。",
+  "error.boolean_contact": "兩個實體的接觸方式無法得到乾淨的結果(僅邊或角接觸)。請把其中一個稍微移開。",
+  "error.boolean_pieces": "結果會分成多塊,或內部有空腔。布林運算必須得到一個封閉實體。",
+  "error.boolean_failed": "布林運算失敗。",
+  "error.boolean_needs_op": "請輸入 u(聯集)、s(差集)或 i(交集)。"
 }

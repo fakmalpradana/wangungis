@@ -453,5 +453,21 @@
   "validate.stale": "このチェックの後にプロジェクトが変更されました。再チェックを押してください。",
   "validate.warn.too_large": "広すぎる、または点が多すぎて正確にチェックできないか、1 mm グリッドの外です。",
   "validate.code.201": "穴のリングが同じ面の別のリングと交差または重なっています。",
-  "validate.code.207": "穴が同じ面の別の穴の内側にあります。"
+  "validate.code.207": "穴が同じ面の別の穴の内側にあります。",
+  "boolean.union": "結合",
+  "boolean.subtract": "減算",
+  "boolean.intersect": "交差",
+  "toolbar.boolean": "ブーリアン",
+  "tool.hint.boolean_first": "最初のソリッドをクリックします。u, s, i で演算を選びます: {0}。",
+  "tool.hint.boolean_second": "2つ目のソリッドをクリックします({0})。Esc で最初の選択を解除します。",
+  "error.boolean_tiles": "2つのソリッドが別のタイルにあります。先に同じタイルへ移動してください。",
+  "error.boolean_operand": "結合できるのは最上位のソリッドだけです。先にグループまたはコンポーネントを分解してください。",
+  "error.boolean_same": "異なる2つのソリッドを選んでください。",
+  "error.boolean_not_solid_a": "1つ目のオブジェクトは閉じたソリッドではありません。",
+  "error.boolean_not_solid_b": "2つ目のオブジェクトは閉じたソリッドではありません。",
+  "error.boolean_empty": "結果が空になります。",
+  "error.boolean_contact": "ソリッドの接し方がきれいな結果になりません(エッジまたはコーナーのみの接触)。片方を少し動かしてください。",
+  "error.boolean_pieces": "結果が複数の部分に分かれるか、内部に空洞ができます。ブーリアン演算の結果は閉じた1つのソリッドである必要があります。",
+  "error.boolean_failed": "ブーリアン演算に失敗しました。",
+  "error.boolean_needs_op": "u(結合)、s(減算)、i(交差)のいずれかを入力してください。"
 }

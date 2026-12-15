@@ -118,6 +118,7 @@ pub enum Icon {
     Offset,
     FollowMe,
     Roof,
+    Boolean,
     Tape,
     Move,
     Rotate,
@@ -147,7 +148,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 33] = [
+    pub const ALL: [Icon; 34] = [
         Icon::Select,
         Icon::Line,
         Icon::Rectangle,
@@ -158,6 +159,7 @@ impl Icon {
         Icon::Offset,
         Icon::FollowMe,
         Icon::Roof,
+        Icon::Boolean,
         Icon::Tape,
         Icon::Move,
         Icon::Rotate,
@@ -276,6 +278,16 @@ impl Icon {
                         path("M5 11v9h14v-9"),
                         path("M3 12 12 4l9 8").accent(),
                         rect(10.0, 14.0, 4.0, 6.0).tint(),
+                    ]
+                }
+            }
+            // Two squares that overlap: the overlap is what a boolean works on.
+            Icon::Boolean => {
+                const {
+                    &[
+                        rect(3.0, 9.0, 12.0, 12.0),
+                        rect(9.0, 3.0, 12.0, 12.0),
+                        rect(9.0, 9.0, 6.0, 6.0).tint(),
                     ]
                 }
             }

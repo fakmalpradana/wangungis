@@ -13,7 +13,7 @@ use wangungis_io::{
 use wangungis_lod::{Surface, classify, newell_normal};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{Prism, RoofKind, Scene, TerrainPatch};
+use wangungis_tools::{BooleanOp, Prism, RoofKind, Scene, TerrainPatch};
 
 const ORIGIN: ProjectOrigin = ProjectOrigin {
     epsg: 32749,
@@ -1086,6 +1086,58 @@ fn solid_count_matches_what_is_checked() {
     assert_eq!(wangungis_io::solid_count(&p), validate_project(&p).checked);
 }
 
+/// A hip-roofed L building plus a box, as a union and as a corner notch.
+fn boolean_scenes() -> Vec<(&'static str, Scene)> {
+    let l = vec![
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [8.0, 8.0],
+        [8.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let make = |wing: Vec<[f64; 2]>, h: f64, op: BooleanOp| {
+        let mut s = Scene::new(project());
+        let id = [("id", AttrValue::Text("b-1".into()))];
+        s.add_footprints(&[building(l.clone(), vec![], EAVE, &id)])
+            .unwrap();
+        let (key, a) = s
+            .project()
+            .tiles
+            .iter()
+            .next()
+            .map(|(k, d)| (*k, d.visible_object_ids()[0]))
+            .unwrap();
+        let a = s.apply_roof(key, a, RoofKind::Hip, RIDGE).unwrap();
+        s.add_footprints(&[building(wing, vec![], h, &[])]).unwrap();
+        let b = *s.project().tiles[&key].visible_object_ids().last().unwrap();
+        s.boolean((key, a), (key, b), op).unwrap();
+        s
+    };
+    vec![
+        (
+            "boolean-union",
+            make(rect(18.0, 2.0, 8.0, 4.0), 3.0, BooleanOp::Union),
+        ),
+        (
+            "boolean-notch",
+            make(rect(14.0, -2.0, 10.0, 6.0), 9.0, BooleanOp::Subtract),
+        ),
+    ]
+}
+
+#[test]
+fn boolean_results_pass_the_checker_and_export_as_lod_2() {
+    for (name, s) in boolean_scenes() {
+        assert_checker_clean(s.project());
+        assert_eq!(validate_project(s.project()).checked, 1, "{name}");
+        let v = json(&export_cityjson(s.project(), None).unwrap());
+        let o = objects(&v)[0];
+        assert_eq!(o["geometry"][0]["lod"], "2", "{name}");
+        assert_eq!(o["type"], "Building", "{name}");
+    }
+}
+
 /// Writes validation samples for `scripts/validate_lod.py --generated`.
 #[test]
 fn writes_samples_when_asked() {
@@ -1158,6 +1210,9 @@ fn writes_samples_when_asked() {
         .unwrap();
     write("instance", &inst);
     write("roofs", roofed().project());
+    for (name, s) in boolean_scenes() {
+        write(name, s.project());
+    }
 
     let target = Crs::from_epsg(32748).unwrap();
     let bytes = export_cityjson(&cube, Some(&target)).unwrap();

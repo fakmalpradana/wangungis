@@ -43,6 +43,10 @@ Urutan kolom: id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de 
 | atap sandar (shed) | shed roof | 单坡屋顶 | 單斜屋頂 | 片流れ屋根 | 외쪽지붕 | سقف مائل | Cubierta de un agua | Telhado de uma água | Toit à un pan | Pultdach | Односкатная крыша | Tek eğimli çatı | Mái một dốc | หลังคาเพิงหมาแหงน | एकल ढलान छत |
 | atap pelana | gable roof | 双坡屋顶 | 雙坡屋頂 | 切妻屋根 | 박공지붕 | سقف جملوني | Cubierta a dos aguas | Telhado de duas águas | Toit à deux pans | Satteldach | Двускатная крыша | Beşik çatı | Mái hai dốc | หลังคาจั่ว | द्विढलान छत |
 | atap perisai | hip roof | 四坡屋顶 | 四坡屋頂 | 寄棟屋根 | 모임지붕 | سقف رباعي | Cubierta a cuatro aguas | Telhado de quatro águas | Toit à croupes | Walmdach | Вальмовая крыша | Kırma çatı | Mái bốn dốc | หลังคาปั้นหยา | चार ढलान छत |
+| boolean (tool) | Boolean (tool) | 布尔运算 | 布林運算 | ブーリアン | 불리언 | بولياني | Booleana | Booleana | Booléenne | Boolesche Operation | Булева операция | Boolean | Boolean | บูลีน | बूलियन |
+| gabung (union) | union | 并集 | 聯集 | 結合 | 합집합 | اتحاد | unión | união | union | Vereinigung | объединение | birleşim | hợp | รวม | संघ |
+| kurangi (subtract) | subtract | 差集 | 差集 | 減算 | 차집합 | طرح | sustracción | subtração | soustraction | Differenz | вычитание | çıkarma | trừ | ลบออก | घटाना |
+| irisan (intersect) | intersect | 交集 | 交集 | 交差 | 교집합 | تقاطع | intersección | interseção | intersection | Schnittmenge | пересечение | kesişim | giao | ส่วนที่ทับกัน | प्रतिच्छेदन |
 | pilih | select | 选择 | 選取 | 選択 | 선택 | تحديد | seleccionar | selecionar | sélectionner | Auswählen | выбор | seç | chọn | เลือก | चुनें |
 | pindah | move | 移动 | 移動 | 移動 | 이동 | نقل | mover | mover | déplacer | Verschieben | перемещение | taşı | di chuyển | ย้าย | स्थानांतरित करें |
 | putar | rotate | 旋转 | 旋轉 | 回転 | 회전 | تدوير | rotar | girar | pivoter | Drehen | поворот | döndür | xoay | หมุน | घुमाएँ |

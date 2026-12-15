@@ -10,6 +10,7 @@
 pub mod tool;
 pub mod vcb;
 
+pub use kernel::BooleanOp;
 pub use wangungis_lod::RoofKind;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,6 +89,52 @@ fn kernel_err<E: fmt::Debug>(e: E) -> EditError {
         return EditError::OutOfScope;
     }
     EditError::Kernel(text)
+}
+
+/// A visible top-level solid of the tile (no group member, no definition member,
+/// not hidden by a user or a tag, not an operand an earlier boolean consumed).
+fn combinable(doc: &Document, object: ObjectId) -> bool {
+    let node = NodeId::Object(object);
+    doc.is_world_object(object) && doc.node_parent(node).is_none() && node_visible(doc, node)
+}
+
+/// `Ok(z-span)` when `obj` is exactly one closed manifold solid. A result that
+/// is not a sound solid is `error.boolean_failed`; one solid with a cavity, or
+/// several solids or shells (a pinch included), is `error.boolean_pieces`.
+fn single_solid(obj: &kernel::Object) -> Result<f64, EditError> {
+    use kernel::health::{Verdict, diagnose};
+    use kernel::topo::WatertightState;
+    if obj.watertight() != WatertightState::Watertight
+        || obj.validate().is_err()
+        || diagnose(obj).verdict != Verdict::Solid
+    {
+        return Err(EditError::Unsupported("error.boolean_failed"));
+    }
+    // `split_solids` keeps a cavity with its host, so the shells are counted too.
+    if obj.split_solids().len() != 1 || obj.split_connected_components().len() != 1 {
+        return Err(EditError::Unsupported("error.boolean_pieces"));
+    }
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for face in obj.faces().values() {
+        for p in obj.loop_positions(face.outer_loop) {
+            lo = lo.min(p.z);
+            hi = hi.max(p.z);
+        }
+    }
+    Ok(hi - lo)
+}
+
+/// The kernel's refusal of a boolean, as the catalog key that says why.
+fn boolean_err(e: kernel::DocumentError) -> EditError {
+    use kernel::{BooleanError as B, DocumentError as D, Operand};
+    EditError::Unsupported(match e {
+        D::Boolean(B::OperandNotSolid { which: Operand::A }) => "error.boolean_not_solid_a",
+        D::Boolean(B::OperandNotSolid { which: Operand::B }) => "error.boolean_not_solid_b",
+        D::Boolean(B::EmptyResult) => "error.boolean_empty",
+        D::Boolean(B::DegenerateContact) => "error.boolean_contact",
+        D::GroupedOperand | D::UnknownObject => "error.boolean_operand",
+        _ => "error.boolean_failed",
+    })
 }
 
 fn node_kind(node: NodeId) -> &'static str {
@@ -2839,6 +2886,133 @@ impl Scene {
                     doc.undo().map_err(kernel_err)?;
                 }
                 Err(e)
+            }
+        }
+    }
+
+    /// Whether `object` may be an operand of [`Scene::boolean`] now: a visible
+    /// top-level solid of `tile`, with no group or component open.
+    pub fn can_combine(&self, tile: TileKey, object: ObjectId) -> bool {
+        self.session().is_none()
+            && self
+                .project
+                .tiles
+                .get(&tile)
+                .is_some_and(|doc| combinable(doc, object))
+    }
+
+    /// Combines two top-level solids of one tile into ONE new solid
+    /// (`Union`, `Subtract` = `a` minus `b`, `Intersect`) and hides the
+    /// operands. The result must be a single closed solid: an empty result,
+    /// separate pieces or an inner cavity are refused. It takes `a`'s
+    /// attributes, tags and name, except `wangungis.roof` (the shape changed);
+    /// `wangungis.height_m`, when `a` has it, becomes the result's z-span.
+    /// ONE undo step; a refusal changes nothing and records nothing. The
+    /// result is first built and checked on copies of the operands, so a
+    /// refusal for the shape of the result never touches the document, the
+    /// redo stack included. Refused while a group or component is open.
+    pub fn boolean(
+        &mut self,
+        a: (TileKey, ObjectId),
+        b: (TileKey, ObjectId),
+        op: BooleanOp,
+    ) -> Result<ObjectId, EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        if a.0 != b.0 {
+            return Err(EditError::Unsupported("error.boolean_tiles"));
+        }
+        if a.1 == b.1 {
+            return Err(EditError::Unsupported("error.boolean_same"));
+        }
+        let key = a.0;
+        let doc = self
+            .project
+            .tiles
+            .get(&key)
+            .ok_or(EditError::Unsupported("error.boolean_operand"))?;
+        if !combinable(doc, a.1) || !combinable(doc, b.1) {
+            return Err(EditError::Unsupported("error.boolean_operand"));
+        }
+        let first = NodeId::Object(a.1);
+        let (Some(oa), Some(ob)) = (doc.object(a.1), doc.object(b.1)) else {
+            return Err(EditError::Unsupported("error.boolean_operand"));
+        };
+        // The same steps as `Document::boolean`, on the operands as they are.
+        let mut preview = kernel::Object::boolean(op, oa, ob, &Transform::IDENTITY)
+            .map_err(|e| boolean_err(kernel::DocumentError::Boolean(e)))?;
+        let keep: Vec<_> = oa
+            .coplanar_edge_segments()
+            .into_iter()
+            .chain(ob.coplanar_edge_segments())
+            .collect();
+        preview.merge_coplanar_faces(&keep);
+        single_solid(&preview)?;
+        let attrs = doc
+            .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(a.1)))
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
+        let name = doc.object_name(a.1).map(str::to_owned);
+        let tags = doc.node_tags(first).to_vec();
+
+        // The tile exists (read above), so this changes nothing by itself.
+        let doc = self.project.tile_mut(key)?;
+        let before = doc.undo_depth();
+        let built = (|| -> Result<ObjectId, EditError> {
+            let (made, _) = doc.boolean(op, a.1, b.1).map_err(boolean_err)?;
+            let node = NodeId::Object(made);
+            // Defensive: the document's own result is the previewed one.
+            let obj = doc
+                .object(made)
+                .ok_or(EditError::Unsupported("error.boolean_failed"))?;
+            let z_span = single_solid(obj)?;
+            let target = kernel::AttrTarget::Entity(kernel::EntityRef::Object(made));
+            for (ns, entries) in &attrs {
+                for (k, v) in entries {
+                    let own = ns == wangungis_scene::NS;
+                    if own && k == "roof" {
+                        continue;
+                    }
+                    let v = if own && k == "height_m" {
+                        AttrValue::Float(z_span)
+                    } else {
+                        v.clone()
+                    };
+                    doc.attr_set(target.clone(), ns, k, v).map_err(kernel_err)?;
+                }
+            }
+            for path in tags {
+                doc.add_node_tag(node, path).map_err(kernel_err)?;
+            }
+            if name.is_some() {
+                doc.set_node_name(node, name).map_err(kernel_err)?;
+            }
+            Ok(made)
+        })();
+        let n = doc.undo_depth() - before;
+        match built {
+            // Hew keeps every undo step (no cap in `Document`), so the depth
+            // difference is the step count; none would mean nothing to undo.
+            Ok(made) if n > 0 => {
+                self.record_steps(key, n as u32);
+                Ok(made)
+            }
+            other => {
+                if n > 0 {
+                    // Only now was something changed: the rollback leaves
+                    // entries on the tile's redo stack, so the project's own
+                    // are dropped, as in `apply_roof`.
+                    self.redo.clear();
+                }
+                for _ in 0..n {
+                    doc.undo().map_err(kernel_err)?;
+                }
+                Err(other
+                    .err()
+                    .unwrap_or(EditError::Unsupported("error.boolean_failed")))
             }
         }
     }

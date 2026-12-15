@@ -453,5 +453,21 @@
   "validate.stale": "O projeto mudou desde esta verificação. Clique em Verificar de novo.",
   "validate.warn.too_large": "Largo demais ou com pontos demais para verificar com exatidão, ou fora da grade de 1 mm.",
   "validate.code.201": "Um anel de furo cruza ou sobrepõe outro anel da mesma face.",
-  "validate.code.207": "Um furo está dentro de outro furo da mesma face."
+  "validate.code.207": "Um furo está dentro de outro furo da mesma face.",
+  "boolean.union": "união",
+  "boolean.subtract": "subtração",
+  "boolean.intersect": "interseção",
+  "toolbar.boolean": "Booleana",
+  "tool.hint.boolean_first": "Clique no primeiro sólido. Digite u, s, i para escolher a operação: {0}.",
+  "tool.hint.boolean_second": "Clique no segundo sólido ({0}). Esc limpa a primeira escolha.",
+  "error.boolean_tiles": "os dois sólidos estão em blocos diferentes. Mova-os antes para um só bloco.",
+  "error.boolean_operand": "só sólidos de nível superior podem ser combinados. Exploda antes o grupo ou componente.",
+  "error.boolean_same": "escolha dois sólidos diferentes.",
+  "error.boolean_not_solid_a": "o primeiro objeto não é um sólido fechado.",
+  "error.boolean_not_solid_b": "o segundo objeto não é um sólido fechado.",
+  "error.boolean_empty": "o resultado ficaria vazio.",
+  "error.boolean_contact": "os sólidos se tocam sem resultado limpo (só em uma aresta ou canto). Mova um deles um pouco.",
+  "error.boolean_pieces": "o resultado ficaria em várias partes ou com uma cavidade interna. Uma operação booleana deve gerar um único sólido fechado.",
+  "error.boolean_failed": "não foi possível fazer a operação booleana.",
+  "error.boolean_needs_op": "Digite u (união), s (subtração) ou i (interseção)."
 }

@@ -453,5 +453,21 @@
   "validate.stale": "El proyecto cambió desde esta comprobación. Pulsa Comprobar de nuevo.",
   "validate.warn.too_large": "Demasiado ancho o con demasiados puntos para comprobarlo con exactitud, o fuera de la cuadrícula de 1 mm.",
   "validate.code.201": "Un anillo de agujero cruza o se solapa con otro anillo de la misma cara.",
-  "validate.code.207": "Un agujero está dentro de otro agujero de la misma cara."
+  "validate.code.207": "Un agujero está dentro de otro agujero de la misma cara.",
+  "boolean.union": "unión",
+  "boolean.subtract": "sustracción",
+  "boolean.intersect": "intersección",
+  "toolbar.boolean": "Booleana",
+  "tool.hint.boolean_first": "Haz clic en el primer sólido. Escribe u, s, i para elegir la operación: {0}.",
+  "tool.hint.boolean_second": "Haz clic en el segundo sólido ({0}). Esc borra la primera selección.",
+  "error.boolean_tiles": "los dos sólidos están en teselas distintas. Muévelos primero a una sola tesela.",
+  "error.boolean_operand": "solo se pueden combinar sólidos de nivel superior. Descompón antes el grupo o componente.",
+  "error.boolean_same": "elige dos sólidos distintos.",
+  "error.boolean_not_solid_a": "el primer objeto no es un sólido cerrado.",
+  "error.boolean_not_solid_b": "el segundo objeto no es un sólido cerrado.",
+  "error.boolean_empty": "el resultado quedaría vacío.",
+  "error.boolean_contact": "los sólidos se tocan sin un resultado limpio (solo en una arista o esquina). Mueve uno un poco.",
+  "error.boolean_pieces": "el resultado quedaría en varias piezas o con una cavidad interior. Una operación booleana debe dar un solo sólido cerrado.",
+  "error.boolean_failed": "no se pudo hacer la operación booleana.",
+  "error.boolean_needs_op": "Escribe u (unión), s (sustracción) o i (intersección)."
 }

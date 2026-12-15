@@ -453,5 +453,21 @@
   "validate.stale": "이 검사 이후 프로젝트가 바뀌었습니다. 다시 검사를 누르세요.",
   "validate.warn.too_large": "너무 넓거나 점이 너무 많아 정확히 검사할 수 없거나 1 mm 격자를 벗어났습니다.",
   "validate.code.201": "구멍 링이 같은 면의 다른 링과 교차하거나 겹칩니다.",
-  "validate.code.207": "구멍이 같은 면의 다른 구멍 안에 있습니다."
+  "validate.code.207": "구멍이 같은 면의 다른 구멍 안에 있습니다.",
+  "boolean.union": "합집합",
+  "boolean.subtract": "차집합",
+  "boolean.intersect": "교집합",
+  "toolbar.boolean": "불리언",
+  "tool.hint.boolean_first": "첫 번째 솔리드를 클릭하세요. u, s, i를 입력해 연산을 고르세요: {0}.",
+  "tool.hint.boolean_second": "두 번째 솔리드를 클릭하세요({0}). Esc는 첫 번째 선택을 지웁니다.",
+  "error.boolean_tiles": "두 솔리드가 서로 다른 타일에 있습니다. 먼저 한 타일로 옮기세요.",
+  "error.boolean_operand": "최상위 솔리드만 결합할 수 있습니다. 먼저 그룹이나 컴포넌트를 분해하세요.",
+  "error.boolean_same": "서로 다른 솔리드 두 개를 고르세요.",
+  "error.boolean_not_solid_a": "첫 번째 객체는 닫힌 솔리드가 아닙니다.",
+  "error.boolean_not_solid_b": "두 번째 객체는 닫힌 솔리드가 아닙니다.",
+  "error.boolean_empty": "결과가 비게 됩니다.",
+  "error.boolean_contact": "솔리드가 깔끔한 결과를 낼 수 없게 닿아 있습니다(모서리나 꼭짓점만 접촉). 하나를 살짝 옮기세요.",
+  "error.boolean_pieces": "결과가 여러 조각으로 나뉘거나 내부에 빈 공간이 생깁니다. 불리언 연산은 닫힌 솔리드 하나를 만들어야 합니다.",
+  "error.boolean_failed": "불리언 연산에 실패했습니다.",
+  "error.boolean_needs_op": "u(합집합), s(차집합), i(교집합) 중 하나를 입력하세요."
 }
