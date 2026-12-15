@@ -19,7 +19,7 @@ use bytemuck::{Pod, Zeroable};
 use las::{PointDataBuilder, Reader};
 use serde::{Deserialize, Serialize};
 
-const MAGIC: &[u8; 8] = b"WPCLOUD1";
+const MAGIC: &[u8; 8] = b"WPCLOUD2";
 const HEADER_SIZE: u64 = 16;
 const POINT_SIZE: u64 = std::mem::size_of::<CloudPoint>() as u64;
 const BATCH: u64 = 65_536;
@@ -31,8 +31,8 @@ const BUFFER_FLUSH: usize = 32 * 1024 * 1024;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
 pub struct CloudPoint {
-    /// x, y, z from the chunk's `min` across its `size`, 0..=65535. The fourth is
-    /// zero: vertex formats have no three-part u16.
+    /// x, y, z from the chunk's `min` across its `size`, 0..=65535. The fourth is the
+    /// LAS classification (0..=255): vertex formats have no three-part u16.
     pub pos: [u16; 4],
     pub color: [u8; 4],
 }
@@ -64,6 +64,9 @@ pub struct CloudInfo {
     pub min: [f64; 3],
     pub max: [f64; 3],
     pub chunks: Vec<ChunkInfo>,
+    /// Points per LAS class present.
+    #[serde(default)]
+    pub classes: BTreeMap<u8, u64>,
 }
 
 #[derive(Debug)]
@@ -213,6 +216,7 @@ struct Scan {
     has_color: bool,
     epsg: Option<u32>,
     cells: BTreeMap<u32, CellStats>,
+    classes: BTreeMap<u8, u64>,
 }
 
 fn set_progress(p: &Progress, phase: u8, total: u64) {
@@ -294,6 +298,7 @@ fn scan_source(source: &Path, p: &Progress) -> Result<Scan, ImportError> {
         has_color: reader.header().point_format().has_color,
         epsg: epsg(&reader),
         cells: BTreeMap::new(),
+        classes: BTreeMap::new(),
     };
     let mut data = PointDataBuilder::new().for_header(reader.header()).build();
     loop {
@@ -312,6 +317,9 @@ fn scan_source(source: &Path, p: &Progress) -> Result<Scan, ImportError> {
             break;
         }
         let colors: Vec<_> = data.rgb().map(|it| it.collect()).unwrap_or_default();
+        for class in data.classification() {
+            *scan.classes.entry(class).or_insert(0) += 1;
+        }
         for (i, ((x, y), z)) in data.x().zip(data.y()).zip(data.z()).enumerate() {
             if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                 return Err(ImportError::BadCoordinates);
@@ -421,6 +429,7 @@ fn write_points(
             break;
         }
         let colors: Vec<_> = data.rgb().map(|it| it.collect()).unwrap_or_default();
+        let classes: Vec<u8> = data.classification().collect();
         for (i, ((x, y), z)) in data.x().zip(data.y()).zip(data.z()).enumerate() {
             let ci = lookup[&cell_index(x, y, scan)];
             let chunk = chunks[ci];
@@ -442,7 +451,7 @@ fn write_points(
                     quantize(x, chunk.min[0], chunk.size[0]),
                     quantize(y, chunk.min[1], chunk.size[1]),
                     quantize(z, chunk.min[2], chunk.size[2]),
-                    0,
+                    u16::from(classes[i]),
                 ],
                 color,
             });
@@ -551,6 +560,7 @@ fn import_inner(
         min: scan.min,
         max: scan.max,
         chunks,
+        classes: scan.classes,
     };
     let table = serde_json::to_vec(&info).map_err(|e| bad_cache(e.to_string()))?;
     file.seek(SeekFrom::Start(offset))?;

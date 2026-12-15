@@ -15,6 +15,9 @@ Mengimpor LAS menjadi cache ringan yang dapat dibaca per area dan per tingkat de
 - `CloudSet`: awan-awan satu proyek, dimiliki `tools::Scene`. `add(file, source)`, `remove(id)`, `set_visible(id, on)`. Tiap frame: `poll()` mengambil hasil baca, `plan(&View)` memilih jumlah titik per chunk dan meminta yang kurang, `take_changed(f)` memberi chunk yang berubah untuk diunggah, `draws()` memberi daftar gambar. `busy()` berarti masih ada bacaan berjalan. `pick(origin, dir, aperture)` memberi id awan dan titik di bawah sinar. `bounds()` memberi batas lokal proyek.
 - Per awan (`Cloud`): `point_size` (1 sampai 8 titik layar, lewat `set_point_size`) dan `offset` (meter dari posisinya di LAS, lewat `set_offset`, angka tidak finite ditolak). LAS dan cache tidak berubah; menggeser tidak mengunggah ulang.
 - Pengaturan publik di `CloudSet`: `frame` (posisi dunia dari nol proyek), `draw_budget` (bawaan 2 juta titik), `load_budget` (bawaan 5 juta titik), `point_size` (ukuran untuk awan baru), `snap`, `slice`, `slice_on`, `moving` (awan yang sedang digeser, yang tidak bisa dipilih `pick`). `active_slice()` memberi kotak yang berlaku.
+- Klasifikasi LAS (0 sampai 255) disimpan di `u16` keempat `CloudPoint.pos[3]`. `CloudInfo.classes` menghitung titik per kelas yang ada. Format cache v2: magic `WPCLOUD2`; cache lama (`WPCLOUD1`) ditolak `CloudFile::open`, sehingga aplikasi mengimpor ulang. Ukuran struktur titik tidak berubah.
+- Visibilitas per kelas: `CloudSet::set_class_visible(id, class, visible)` dan `class_visible(id, class)`. Tiap awan menyimpan topeng `Cloud::hidden_classes: [u32; 8]` (kelas `c` tersembunyi bila bit `c % 32` pada kata `c / 32` menyala). Mengubahnya tidak membaca atau mengunggah ulang chunk; `DrawChunk::hidden_classes` membawa topeng ke renderer, dan `pick` melewati titik kelas tersembunyi seperti titik di luar kotak potong. Batas yang diketahui: titik tersembunyi tetap dihitung dalam `draw_budget` pada `plan`, jadi menyembunyikan kelas tidak menambah kepadatan kelas lain. Begitu juga `bounds()` (dipakai zoom extents) tetap memakai batas seluruh awan, termasuk kelas yang disembunyikan, karena batas per kelas tidak disimpan di cache.
+- `SavedCloud::hidden_classes` (daftar nomor kelas tersembunyi, terurut) disimpan di berkas pendamping; berkas lama tanpa kolom ini terbaca dengan tidak ada yang tersembunyi. Awan dimuat terpisah dari `apply_saved`, jadi pemanggil memulihkan topeng tiap awan dengan `set_class_visible` setelah awan ditambahkan.
 - Berkas pendamping menyimpan ukuran dan offset per awan. Berkas lama tanpa keduanya tetap terbaca: ukuran dari `point_size` berkas, offset nol.
 - `saved(dir)`, `apply_saved(&SavedClouds)`, `saved_clouds_path(project)`: berkas pendamping `<proyek>.pointcloud.json`. Nilainya diperiksa dan dipotong ke rentang saat dibaca.
 
@@ -51,5 +54,5 @@ Angka ini milik satu mesin. GPU terintegrasi lain belum diukur; anggaran bisa di
 ## Non-goals
 - Membaca LAZ.
 - Reproyeksi koordinat.
-- Menyimpan klasifikasi, intensitas, waktu GPS, atau atribut LAS selain warna.
+- Menyimpan intensitas, waktu GPS, atau atribut LAS selain warna dan klasifikasi.
 - Rendering: milik `render`.

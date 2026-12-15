@@ -78,6 +78,8 @@ pub struct Cloud {
     /// Where it was moved to from its place in the LAS, in meters. The LAS and the
     /// cache stay as they are.
     pub offset: [f64; 3],
+    /// Bit `c % 32` of word `c / 32` set: LAS class `c` is hidden.
+    pub hidden_classes: [u32; 8],
     chunks: Vec<Chunk>,
 }
 
@@ -117,6 +119,14 @@ pub struct SavedCloud {
     pub point_size: Option<f32>,
     #[serde(default)]
     pub offset: [f64; 3],
+    /// Hidden LAS classes, sorted. Empty in files from before classes.
+    #[serde(default)]
+    pub hidden_classes: Vec<u8>,
+}
+
+/// Whether `class` is hidden in `mask`. Values past 255 (a damaged cache) wrap.
+fn class_hidden(mask: &[u32; 8], class: u16) -> bool {
+    mask[usize::from(class / 32) & 7] >> (class % 32) & 1 == 1
 }
 
 /// The companion file of a project at `project`.
@@ -155,6 +165,9 @@ pub struct DrawChunk {
     pub point_size: f32,
     /// The cloud's.
     pub offset: [f64; 3],
+    /// The cloud's hidden classes, as in `Cloud::hidden_classes`. The shader drops
+    /// them; their points still count toward the draw budget.
+    pub hidden_classes: [u32; 8],
 }
 
 /// A chunk whose points changed, to be uploaded again.
@@ -308,6 +321,7 @@ impl CloudSet {
             visible: true,
             point_size: self.point_size,
             offset: [0.0; 3],
+            hidden_classes: [0; 8],
             chunks,
         });
         id
@@ -331,6 +345,28 @@ impl CloudSet {
         if let Some(c) = self.clouds.iter_mut().find(|c| c.id == id) {
             c.visible = visible;
         }
+    }
+
+    /// Shows or hides the points of a LAS class. Nothing is read or uploaded: the
+    /// renderer takes the mask from `DrawChunk`.
+    pub fn set_class_visible(&mut self, id: u32, class: u8, visible: bool) {
+        if let Some(c) = self.clouds.iter_mut().find(|c| c.id == id) {
+            let bit = 1_u32 << (class % 32);
+            let word = &mut c.hidden_classes[usize::from(class / 32)];
+            if visible {
+                *word &= !bit;
+            } else {
+                *word |= bit;
+            }
+        }
+    }
+
+    /// Whether points of `class` show. Unknown cloud: true.
+    pub fn class_visible(&self, id: u32, class: u8) -> bool {
+        self.clouds
+            .iter()
+            .find(|c| c.id == id)
+            .is_none_or(|c| !class_hidden(&c.hidden_classes, u16::from(class)))
     }
 
     pub fn set_point_size(&mut self, id: u32, size: f32) {
@@ -377,6 +413,9 @@ impl CloudSet {
                     visible: c.visible,
                     point_size: Some(c.point_size),
                     offset: c.offset,
+                    hidden_classes: (0..=255_u8)
+                        .filter(|&k| class_hidden(&c.hidden_classes, u16::from(k)))
+                        .collect(),
                 })
                 .collect(),
             point_size: self.point_size,
@@ -535,6 +574,7 @@ impl CloudSet {
                         count: chunk.draw as u32,
                         point_size: c.point_size,
                         offset: c.offset,
+                        hidden_classes: c.hidden_classes,
                     })
                 })
             })
@@ -675,7 +715,9 @@ impl CloudSet {
                     let world = c.info.world(p);
                     let local: [f64; 3] =
                         std::array::from_fn(|k| world[k] - self.frame[k] + cloud.offset[k]);
-                    if slice.is_none_or(|s| s.contains(local)) {
+                    if !class_hidden(&cloud.hidden_classes, p.pos[3])
+                        && slice.is_none_or(|s| s.contains(local))
+                    {
                         hits.push((f64::from(along), f64::from(off2), local, cloud.id));
                     }
                 }
