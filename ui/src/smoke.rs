@@ -92,6 +92,34 @@ impl Driver {
         output.textures_delta.clear();
     }
 
+    /// A frame, and the text it drew with where it sits.
+    fn texts(&mut self) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+            time: Some(self.time),
+            predicted_dt: 0.05,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let output = self.ctx.run_ui(input, |ui| app.shell(ui));
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
     /// The pixel showing `p`, from the same public `ray` the tools use.
     fn pixel(&self, p: [f64; 3]) -> egui::Pos2 {
         let r = self.app.view_rect;
@@ -1279,6 +1307,13 @@ fn write_roof_las(path: &std::path::Path, wkt_epsg: Option<u32>) {
                 z: 12.0,
                 gps_time: Some(0.0),
                 color: Some(Color::new(0, 60000, 0)),
+                // Ground, building and one that has no name.
+                classification: las::point::Classification::new(match x {
+                    0..20 => 2,
+                    20..30 => 6,
+                    _ => 200,
+                })
+                .unwrap(),
                 ..Default::default()
             })
             .unwrap();
@@ -1823,6 +1858,97 @@ fn a_project_whose_las_went_away() {
     d.app.open_path(&project);
     settle_clouds(&mut d);
     assert!(d.app.error.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The class list of a cloud: one box per class present, hiding through the app,
+/// kept by the project, kept too when the LAS is gone.
+#[test]
+fn hidden_las_classes_survive_save_and_reopen() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-kelas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("atap.las");
+    write_roof_las(&source, Some(32748));
+    d.app.import_cloud(source.clone());
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    let id = d.app.scene.clouds.clouds()[0].id;
+    let present: Vec<u8> = d.app.scene.clouds.clouds()[0]
+        .info
+        .classes
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(present, [2, 6, 200]);
+    assert_eq!(d.app.scene.clouds.clouds()[0].info.classes[&6], 400);
+    assert!(
+        present
+            .iter()
+            .all(|&k| d.app.scene.clouds.class_visible(id, k))
+    );
+
+    // Open the class list by its header: one box per class, named, with its count.
+    let header = d.texts().into_iter().find(|(l, _)| l == t("cloud.classes"));
+    d.click_at(header.expect("the header").1.center());
+    let labels = d.texts();
+    for want in [
+        tf("cloud.class_row", &[&class_name(2), &800]),
+        tf("cloud.class_row", &[&class_name(6), &400]),
+        tf("cloud.class_row", &[&class_name(200), &400]),
+    ] {
+        assert!(
+            labels.iter().any(|(l, _)| *l == want),
+            "{want} not in {labels:?}"
+        );
+    }
+    assert_eq!(class_name(6), t("cloud.class.building"));
+    assert_eq!(class_name(200), tf("cloud.class_n", &[&200]));
+
+    // Unticking the building class by its label.
+    d.app.unsaved = false;
+    let building = tf("cloud.class_row", &[&class_name(6), &400]);
+    let at = labels
+        .iter()
+        .find(|(l, _)| *l == building)
+        .unwrap()
+        .1
+        .center();
+    d.click_at(at);
+    assert!(!d.app.scene.clouds.class_visible(id, 6), "{labels:?}");
+    assert!(d.app.scene.clouds.class_visible(id, 2));
+    assert!(d.app.unsaved);
+    let project = dir.join("kota.hew");
+    d.app.save_to(&project);
+    assert_eq!(d.app.error, None);
+
+    d.app.new_project();
+    d.frame(vec![]);
+    d.app.open_path(&project);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.unsaved, "restoring changes nothing");
+    let id = d.app.scene.clouds.clouds()[0].id;
+    assert!(!d.app.scene.clouds.class_visible(id, 6));
+    assert!(d.app.scene.clouds.class_visible(id, 2));
+    assert!(d.app.scene.clouds.class_visible(id, 200));
+
+    // The LAS goes away: the companion file still says what was hidden.
+    std::fs::remove_file(&source).unwrap();
+    d.app.new_project();
+    d.app.open_path(&project);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.clouds_missing.len(), 1);
+    assert_eq!(d.app.clouds_missing[0].hidden_classes, [6]);
+    d.app.error = None;
+    d.app.save_to(&project);
+    let companion = std::fs::read_to_string(wangungis_pointcloud::saved_clouds_path(&project));
+    let saved: wangungis_pointcloud::SavedClouds =
+        serde_json::from_str(&companion.unwrap()).unwrap();
+    assert_eq!(saved.clouds[0].hidden_classes, [6]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

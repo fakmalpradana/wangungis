@@ -45,3 +45,4 @@ Urutan kolom: id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de 
 | hapus | erase | 擦除 | 擦除 | 消去 | 지우기 | مسح | borrar | apagar | effacer | Radieren | ластик | sil | xóa | ลบ | मिटाएँ |
 | solid baru | new solid | 新实体 | 新實體 | 新しいソリッド | 새 솔리드 | مجسم جديد | sólido nuevo | novo sólido | nouveau solide | neuer Volumenkörper | новое тело | yeni katı | khối đặc mới | ของแข็งใหม่ | नया ठोस |
 | tampilan atas / depan / kanan | top / front / right view | 顶 / 前 / 右 | 頂 / 前 / 右 | 上 / 正面 / 右 | 위 / 앞 / 오른쪽 | أعلى / أمام / يمين | superior / frontal / derecha | superior / frontal / direita | dessus / face / droite | Oben / Vorne / Rechts | сверху / спереди / справа | üst / ön / sağ | trên / trước / phải | บน / หน้า / ขวา | ऊपर / सामने / दाएँ |
+| kelas (LAS) | class (LAS) | 类别 | 類別 | クラス | 클래스 | الفئة | clase | classe | classe | Klasse | класс | sınıf | lớp | คลาส | वर्ग |

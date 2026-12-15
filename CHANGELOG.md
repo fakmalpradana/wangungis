@@ -17,6 +17,7 @@ First pre-release for beta testing.
 - Paint bucket with solid colors, saved in the file and exported to `.glb`.
 - Display units (m, mm, ft), remembered between sessions.
 - LAS point cloud import with a progress window and cache, snapping to points, per-cloud point size, translation to align, and a slice box.
+- Point clouds: show or hide each LAS class (ground, building, vegetation, ...) per cloud, saved with the project. Caches made before this are rebuilt once on first open.
 - Native `.hew` file format; export to `.obj`, `.stl`, `.glb` and `.3mf`.
 - OS file dialogs, unsaved-changes prompts, and autosave with crash recovery.
 - 16 UI languages (14 are machine-translated drafts), with embedded Noto fonts.
