@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - Release builds on tags now fail when the `WANGUNGIS_ACCOUNT_URL` or `WANGUNGIS_LICENCE_PUBKEY` repository variable is empty.
 - Point clouds: show or hide each LAS class (ground, building, vegetation, ...) per cloud, saved with the project. Caches made before this are rebuilt once on first open.
 
+### Fixed
+- In a small window some toolbar buttons were out of reach. The toolbar is now one row that scrolls sideways with a mouse wheel, a trackpad or its scrollbar, and the buttons are grouped by kind with a separator between groups.
+
 ## [0.2.0] - unreleased
 
 ### Added
