@@ -7,6 +7,9 @@
 //! when a ray first passes near them; results are merged across cells by the
 //! same priority Hew uses inside one scene.
 
+// Nothing calls it yet: the move tool of the next task does.
+#[allow(dead_code)]
+mod deform;
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
 pub mod tool;

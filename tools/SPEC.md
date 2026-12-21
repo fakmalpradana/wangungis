@@ -117,6 +117,27 @@ VCB (`vcb::parse`): `5`, `2,5` atau `2.5` (koma adalah desimal), `5;4` atau `5x4
 
 Ukuran nyata `city25k.hew` (24.964 objek, Apple M4, release): snap pertama 51 ms (5,1 dtk bila satu indeks per tile); snap setelah edit 42 ms (324 ms); snap berikutnya ±80 µs; dari ketinggian 5 km, kursor menyapu kota ±78 ms per hover pada kali pertama dan ±18 ms setelahnya; draw/extrude/undo < 1 ms.
 
+## Perubahan bentuk solid (`deform`, internal)
+`deform(object, moved, delta)` menggeser sebagian titik sebuah solid tertutup dan mengembalikan poligon hasilnya (`Mesh`: posisi, ring luar, lubang, dan face asal tiap face). Modul ini hanya membaca objek. Belum ada pemanggilnya; alat Move memakainya pada tugas berikutnya.
+
+Face yang tetap datar (`IN_PLANE`) tetap satu face. Face yang tidak lagi datar dilipat: bila satu titik cembungnya saja yang bergerak dan segitiga sudutnya kosong, hanya segitiga itu yang dipotong; selain itu dipakai segitiga kernel dari bentuk lama, dan segitiga yang tidak bergerak digabung kembali.
+
+Kernel tidak menolak solid yang bersilang atau terbalik, jadi hasil `Ok` dijamin oleh modul ini saja:
+- setiap tepi dipakai tepat dua face, sekali ke tiap arah;
+- ring tiap face yang berubah sederhana, lubangnya berada di dalam ring luar dan saling terpisah;
+- tidak ada segitiga face yang berubah yang menyentuh segitiga lain di luar titik atau tepi bersama;
+- volume bertanda positif.
+
+Pemeriksaan memakai grid 1 µm dan predikat `i128` eksak. Posisi yang dikembalikan tetap `f64` asli. Galat: `Collapsed` (titik yang digeser kurang dari `IMPORT_PLANE_DIST` dari titik lain), `Crossing` (bersilang, menyentuh, atau terbalik), dan `Failed` (masukan tidak sah, permukaan terbuka, lebih dari satu shell, rentang lebih dari 2^32 µm per sumbu, atau face tidak bisa ditriangulasi). `delta` nol mengembalikan solid apa adanya tanpa pemeriksaan.
+
+Batas:
+- Sentuhan hanya pasti terdeteksi bila pembulatan ke grid mempertahankannya. Pada geometri miring atau diputar, sentuhan atau tembusan sekitar 1 µm atau kurang bisa lolos.
+- Face yang menjadi terjepit dalam kisaran 1 µm bisa dilaporkan `Failed`, bukan `Crossing`.
+- Solid yang sudah terjepit di satu titik atau tepi (dua titik berbeda di tempat yang sama) tidak bisa digeser pada face yang terjepit.
+- Solid dengan rongga atau beberapa bongkah ditolak.
+- Mesh yang diterima masih harus dibangun kernel. Pemanggil harus menangani penolakan kernel tanpa mengubah apa pun.
+- Biaya: segitiga yang berubah diuji ke semua segitiga, dan titik yang digeser ke semua titik.
+
 ## Batas sengaja (ponytail)
 - Push/Pull pada isi grup atau komponen yang tertutup menghasilkan `OutOfScope`.
 - Tile kosong hasil undo tetap ada di memori untuk redo, tetapi tidak ikut disimpan (`Project::occupied`).

@@ -11,6 +11,7 @@ inference.workspace = true
 wangungis-scene.workspace = true
 wangungis-pointcloud.workspace = true
 wangungis-lod.workspace = true
+tessellate.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
