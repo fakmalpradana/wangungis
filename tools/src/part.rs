@@ -1,16 +1,22 @@
-//! Parts of a 2D drawing: a corner, a line or a region that Move takes along,
-//! with what is attached following. Solids have no parts yet.
+//! Parts of a 2D drawing or a solid: corners, lines or faces that Move takes
+//! along, with what is attached following. `part_at` only offers parts of
+//! drawings so far.
 
 use std::collections::BTreeSet;
 
 use inference::{CrossedEdge, SnapKind};
-use kernel::{Point3, SketchId, SketchVertexId, Transform, Vec3, tol};
-use wangungis_scene::project::TileKey;
+use kernel::{
+    AttrTarget, Document, EntityRef, FaceId, ImportAttrTarget, ImportNode, ImportScene, MeshExtra,
+    MeshRecipe, NO_MATERIAL, NodeId, ObjectId, Point3, SketchId, SketchVertexId, SurfaceRef,
+    Transform, Vec3, VertexId, tol,
+};
+use wangungis_scene::project::{TileKey, node_visible};
 
+use crate::deform::{DeformError, Mesh, deform};
 use crate::tool::MIN_LEN;
 use crate::{
-    EditError, Hit, IN_PLANE, MAX_PREVIEW_LINES, Scene, check_reach, drawable, offset, on_segment,
-    onset, shape_err,
+    EditError, Hit, IN_PLANE, MAX_PREVIEW_LINES, Scene, check_reach, check_reach_3d, drawable,
+    in_scope, offset, on_segment, onset, shape_err,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +46,170 @@ pub struct PartRef {
 fn flat(plane: kernel::Plane, delta: Vec3) -> Vec3 {
     let n = plane.normal();
     delta - n * delta.dot(n)
+}
+
+/// The vertices of `object` at `points`. `None`: a point has no vertex, or more
+/// than one, or there are no points.
+fn corners(object: &kernel::Object, points: &[Point3]) -> Option<BTreeSet<VertexId>> {
+    // ponytail: every point against every vertex; sort if a move of thousands
+    // of corners stalls.
+    let found = points
+        .iter()
+        .map(|at| {
+            let mut near = object
+                .vertices()
+                .iter()
+                .filter(|(_, v)| (v.position - *at).length() <= IN_PLANE);
+            match (near.next(), near.next()) {
+                (Some((id, _)), None) => Some(id),
+                _ => None,
+            }
+        })
+        .collect::<Option<BTreeSet<_>>>()?;
+    (!found.is_empty()).then_some(found)
+}
+
+/// Hew's import recipe for the reshaped solid `mesh`, which was `old` of `doc`:
+/// its tags and attributes (`wangungis.roof` aside, as the shape is no longer
+/// that roof), and the soft edges, curves and curved surfaces, which the kernel
+/// keeps where they still hold. Paint comes after, see [`repaint`].
+// ponytail: Hew's import takes no polygon marks (`Edge::polygon`), and back
+// paint only as new palette entries that undo would not take away. Both are
+// lost; a kernel call that reshapes in place would keep them.
+fn move_scene(
+    doc: &Document,
+    old: ObjectId,
+    object: &kernel::Object,
+    moved: &BTreeSet<VertexId>,
+    delta: Vec3,
+    mesh: Mesh,
+) -> ImportScene {
+    let at = |v: VertexId| {
+        let p = object.vertices()[v].position;
+        if moved.contains(&v) { p + delta } else { p }
+    };
+    let mut extra = MeshExtra {
+        key: Some(0),
+        ..MeshExtra::default()
+    };
+    for (id, edge) in object.edges() {
+        if !edge.soft && edge.curve.is_none() {
+            continue;
+        }
+        let from = object.half_edges()[edge.half_edge];
+        let ends = [from.origin, object.half_edges()[from.next].origin];
+        let pair = ends.map(at);
+        if edge.soft {
+            extra.soft_edges.push(pair);
+        }
+        if let Some(mut curve) = object.edges()[id].curve {
+            // A chord moved whole takes its circle along.
+            if ends.iter().all(|v| moved.contains(v)) {
+                curve.center = curve.center + delta;
+            }
+            extra.edge_curves.push((pair, curve));
+        }
+    }
+    for surface in object.faces().values().filter_map(|f| f.surface) {
+        let SurfaceRef::Cylinder {
+            axis_point,
+            axis,
+            radius,
+        } = surface;
+        // As it was, and as it is if it went along: a face takes what fits.
+        let shifted = SurfaceRef::Cylinder {
+            axis_point: axis_point + delta,
+            axis,
+            radius,
+        };
+        for s in [surface, shifted] {
+            if !extra.surfaces.contains(&s) {
+                extra.surfaces.push(s);
+            }
+        }
+    }
+    let n = mesh.faces.len();
+    let recipe = MeshRecipe {
+        name: String::new(),
+        positions: mesh.positions,
+        faces: mesh.faces,
+        face_materials: vec![NO_MATERIAL; n],
+        face_uv_frames: vec![None; n],
+        face_holes: mesh.holes,
+        base_material: NO_MATERIAL,
+        tags: doc.node_tags(NodeId::Object(old)).to_vec(),
+        extra,
+    };
+    let mut attrs = doc
+        .attr_get(&AttrTarget::Entity(EntityRef::Object(old)))
+        .ok()
+        .flatten()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(ns) = attrs.get_mut(wangungis_scene::NS) {
+        ns.remove("roof");
+        if ns.is_empty() {
+            attrs.remove(wangungis_scene::NS);
+        }
+    }
+    let mut scene = ImportScene {
+        materials: Vec::new(),
+        defs: Vec::new(),
+        roots: vec![ImportNode::Mesh(recipe)],
+        guides: Vec::new(),
+        tags: Vec::new(),
+        camera: None,
+        scenes: Vec::new(),
+        section: None,
+        view_style: None,
+        extra: Default::default(),
+    };
+    scene.extra.attrs.push((ImportAttrTarget::Node(0), attrs));
+    scene
+}
+
+/// Paints `made` as `old` was: each of its `faces` as the face of `old` it came
+/// `from`, and the object itself. The drawings `old` owns go to `made`.
+// ponytail: a texture stays put in space rather than moving with its face; the
+// app has none yet.
+fn repaint(
+    doc: &mut Document,
+    old: ObjectId,
+    made: ObjectId,
+    faces: &[FaceId],
+    from: &[FaceId],
+) -> Result<(), EditError> {
+    let fail = |_| EditError::Unsupported("error.move_failed");
+    let Some(object) = doc.object(old) else {
+        return Err(EditError::OutOfScope);
+    };
+    let base = object.default_material();
+    let looks: Vec<_> = from
+        .iter()
+        .map(|f| {
+            let face = object.faces().get(*f);
+            face.map_or((None, None), |f| (f.material, f.uv_frame))
+        })
+        .collect();
+    if base.is_some() {
+        doc.set_object_material(made, base).map_err(fail)?;
+    }
+    for (&face, (material, frame)) in faces.iter().zip(looks) {
+        if material.is_some() {
+            doc.paint_face(made, face, material).map_err(fail)?;
+        }
+        if frame.is_some() {
+            doc.set_face_uv_frame(made, face, frame).map_err(fail)?;
+        }
+    }
+    for sketch in doc.object_owned_sketches(old) {
+        // ponytail: a drawing whose face is gone becomes a drawing of its own
+        // where it was, outside the open group if there is one.
+        if doc.set_sketch_object_owner(sketch, Some(made)).is_err() {
+            doc.set_sketch_object_owner(sketch, None).map_err(fail)?;
+        }
+    }
+    Ok(())
 }
 
 impl Scene {
@@ -114,6 +284,9 @@ impl Scene {
     /// The lines of the part and those attached to it, once moved by `delta`;
     /// project-local.
     pub fn part_lines(&self, p: &PartRef, delta: Vec3) -> Vec<(Point3, Point3)> {
+        if let PartOwner::Solid(id) = p.owner {
+            return self.solid_lines(p, id, delta);
+        }
         let Some((sk, moved)) = self.part_vertices(p) else {
             return Vec::new();
         };
@@ -129,6 +302,80 @@ impl Scene {
             .take(MAX_PREVIEW_LINES)
             .map(|e| (at(e.from), at(e.to)))
             .collect()
+    }
+
+    fn solid_lines(&self, p: &PartRef, id: ObjectId, delta: Vec3) -> Vec<(Point3, Point3)> {
+        let object = self.project.tiles.get(&p.tile).and_then(|d| d.object(id));
+        let Some((object, moved)) = object.and_then(|o| Some((o, corners(o, &p.points)?))) else {
+            return Vec::new();
+        };
+        let c = p.tile.center();
+        let at = |v: VertexId| {
+            let q = object.vertices()[v].position;
+            onset(if moved.contains(&v) { q + delta } else { q }, c)
+        };
+        object
+            .edges()
+            .values()
+            .filter_map(|e| {
+                let from = object.half_edges()[e.half_edge];
+                let (a, b) = (from.origin, object.half_edges()[from.next].origin);
+                (moved.contains(&a) || moved.contains(&b)).then(|| (at(a), at(b)))
+            })
+            .take(MAX_PREVIEW_LINES)
+            .collect()
+    }
+
+    /// Reshapes the solid `id` by moving the corners of `p`, folding the faces
+    /// that stop being flat. The solid is replaced by a new one with the same
+    /// name, tags, attributes, paint and group. One undo step.
+    fn move_solid(&mut self, p: &PartRef, id: ObjectId, delta: Vec3) -> Result<(), EditError> {
+        self.check_tile(p.tile)?;
+        let session = self.session();
+        let doc = self
+            .project
+            .tiles
+            .get(&p.tile)
+            .ok_or(EditError::OutOfScope)?;
+        let node = NodeId::Object(id);
+        let listed = session.is_some() || doc.top_level_nodes().contains(&node);
+        let object = doc
+            .object(id)
+            .filter(|_| listed && in_scope(doc, node) && node_visible(doc, node))
+            .ok_or(EditError::OutOfScope)?;
+        if session.is_some_and(|(_, open)| open.iter().any(|n| matches!(n, NodeId::Instance(_)))) {
+            return Err(EditError::Unsupported("error.move_in_component"));
+        }
+        if object.watertight() != kernel::WatertightState::Watertight {
+            return Err(EditError::Unsupported("error.move_failed"));
+        }
+        let moved = corners(object, &p.points)
+            .ok_or_else(|| EditError::Kernel(wangungis_i18n::t("error.sketch_missing").into()))?;
+        if delta.length() < MIN_LEN {
+            return Ok(());
+        }
+        let to: Vec<Point3> = moved
+            .iter()
+            .map(|v| object.vertices()[*v].position + delta)
+            .collect();
+        check_reach_3d(p.tile, &to)?;
+        let mesh = deform(object, &moved, delta).map_err(|e| {
+            EditError::Unsupported(match e {
+                DeformError::Collapsed => "error.move_collapsed",
+                DeformError::Crossing => "error.move_crossing",
+                DeformError::Failed => "error.move_failed",
+            })
+        })?;
+        let from = mesh.from.clone();
+        let scene = move_scene(doc, id, object, &moved, delta, mesh);
+        self.replace_solid(p.tile, id, scene, |doc, made, faces| {
+            repaint(doc, id, made, faces, &from)
+        })
+        .map_err(|e| match e {
+            EditError::Kernel(_) => EditError::Unsupported("error.move_failed"),
+            other => other,
+        })?;
+        Ok(())
     }
 
     /// The normal of the plane `p` moves in.
@@ -187,12 +434,12 @@ impl Scene {
                 .any(|v| (sk.vertices()[*v].position - at).length() <= IN_PLANE)
     }
 
-    /// Moves a corner, line or region of a drawing by `delta`, kept on the
-    /// drawing's plane; what is attached follows. One undo step.
+    /// Moves a part by `delta`; what is attached follows. A part of a drawing
+    /// is kept on the drawing's plane. One undo step.
     pub fn move_part(&mut self, p: &PartRef, delta: Vec3) -> Result<(), EditError> {
-        // ponytail: solids get parts with `deform`, a later task.
-        let PartOwner::Sketch(id) = p.owner else {
-            return Err(EditError::OutOfScope);
+        let id = match p.owner {
+            PartOwner::Solid(id) => return self.move_solid(p, id, delta),
+            PartOwner::Sketch(id) => id,
         };
         self.check_sketch(p.tile, id)?;
         let gone = || EditError::Kernel(wangungis_i18n::t("error.sketch_missing").into());
