@@ -433,7 +433,7 @@
   "account.title": "アカウント",
   "account.not_configured": "このビルドではアカウントサービスが設定されていません。",
   "account.lock_title": "WangunGIS にサインイン",
-  "account.lock_signed_out": "WangunGIS を使うにはサインインしてください。サインインにはインターネット接続が必要です。",
+  "account.lock_signed_out": "サインインにはインターネット接続が必要です。",
   "account.lock_expired": "オフラインのサインインが終了しました。インターネットに接続して、もう一度サインインしてください。",
   "account.lock_revoked": "アカウントが別のデバイスで使われたため、このデバイスはサインアウトされました。続けるにはもう一度サインインしてください。",
   "account.privacy": "保存するのはメールアドレス、デバイス名、デバイス ID、サインイン日時のみです。サーバーはインドネシア国外にあります。",

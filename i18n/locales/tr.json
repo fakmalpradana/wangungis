@@ -433,7 +433,7 @@
   "account.title": "Hesap",
   "account.not_configured": "Hesap hizmeti bu sürüm için yapılandırılmadı.",
   "account.lock_title": "WangunGIS'e giriş yap",
-  "account.lock_signed_out": "WangunGIS'i kullanmak için giriş yapın. Giriş yapmak için internet bağlantısı gerekir.",
+  "account.lock_signed_out": "Giriş yapmak için internet bağlantısı gerekir.",
   "account.lock_expired": "Çevrimdışı oturumunuz sona erdi. İnternete bağlanın ve yeniden giriş yapın.",
   "account.lock_revoked": "Hesabınız başka bir cihazda kullanıldığı için bu cihazın oturumu kapatıldı. Devam etmek için yeniden giriş yapın.",
   "account.privacy": "Yalnızca e-postanızı, cihaz adını, cihaz kimliğini ve giriş zamanlarını saklıyoruz. Sunucu Endonezya dışındadır.",

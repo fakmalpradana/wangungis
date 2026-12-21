@@ -2,7 +2,7 @@
 //! strings are kept verbatim so they can be compared 1:1. A small parser flattens
 //! them to polylines, which egui strokes and fills.
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
+use eframe::egui::{Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, vec2};
 
 /// Accent orange `#F27300`, same as the tool preview color.
 const ACCENT: Color32 = Color32::from_rgb(242, 115, 0);
@@ -799,6 +799,104 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, fg: Color32) {
     painter.extend(shapes(rect, icon, fg));
 }
 
+/// A brand logo of the sign-in buttons.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Logo {
+    Google,
+    GitHub,
+}
+
+/// Official Google "G", viewBox 48. The colours are brand colours: never change them.
+const GOOGLE_G: [(Color32, &str); 4] = [
+    (
+        Color32::from_rgb(0xEA, 0x43, 0x35),
+        "M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z",
+    ),
+    (
+        Color32::from_rgb(0x42, 0x85, 0xF4),
+        "M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z",
+    ),
+    (
+        Color32::from_rgb(0xFB, 0xBC, 0x05),
+        "M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z",
+    ),
+    (
+        Color32::from_rgb(0x34, 0xA8, 0x53),
+        "M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z",
+    ),
+];
+
+/// GitHub mark, viewBox 24, one colour.
+const GITHUB_MARK: &str = "M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943";
+
+/// Samples per pixel side.
+const SS: usize = 6;
+
+/// Non-zero winding number of the (implicitly closed) outline at a point.
+fn winding(subs: &[Sub], x: f32, y: f32) -> i32 {
+    let mut w = 0;
+    for s in subs {
+        for (i, a) in s.pts.iter().enumerate() {
+            let b = s.pts[(i + 1) % s.pts.len()];
+            if (a.1 <= y) != (b.1 <= y) && a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) > x {
+                w += if b.1 > a.1 { 1 } else { -1 };
+            }
+        }
+    }
+    w
+}
+
+/// The parts rasterised into `px` x `px` pixels, premultiplied. egui cannot fill
+/// concave paths, so each part gets its coverage by supersampling. Coverage is summed
+/// over the parts and the colour averaged by it, so two parts that meet along an edge
+/// leave no seam.
+fn raster(viewbox: f32, parts: &[(Color32, Vec<Sub>)], px: usize) -> ColorImage {
+    let step = viewbox / (px * SS) as f32;
+    let mut rgba = Vec::with_capacity(px * px * 4);
+    for y in 0..px {
+        for x in 0..px {
+            let (mut sum, mut rgb) = (0.0f32, [0.0f32; 3]);
+            for (color, subs) in parts {
+                let mut hit = 0;
+                for j in 0..SS {
+                    for i in 0..SS {
+                        let (sx, sy) = (
+                            ((x * SS + i) as f32 + 0.5) * step,
+                            ((y * SS + j) as f32 + 0.5) * step,
+                        );
+                        hit += usize::from(winding(subs, sx, sy) != 0);
+                    }
+                }
+                let c = hit as f32 / (SS * SS) as f32;
+                sum += c;
+                for (o, v) in rgb.iter_mut().zip(color.to_array()) {
+                    *o += c * f32::from(v);
+                }
+            }
+            let alpha = sum.min(1.0);
+            if sum > 0.0 {
+                rgba.extend(rgb.map(|v| (v / sum * alpha).round() as u8));
+            } else {
+                rgba.extend([0; 3]);
+            }
+            rgba.push((alpha * 255.0).round() as u8);
+        }
+    }
+    ColorImage::from_rgba_premultiplied([px, px], &rgba)
+}
+
+/// The logo at exactly `px` x `px` physical pixels; `mono` (opaque)
+/// colours the one-colour GitHub mark.
+pub fn logo_image(logo: Logo, px: usize, mono: Color32) -> ColorImage {
+    match logo {
+        Logo::Google => {
+            let parts: Vec<_> = GOOGLE_G.iter().map(|(c, d)| (*c, parse(d))).collect();
+            raster(48.0, &parts, px)
+        }
+        Logo::GitHub => raster(24.0, &[(mono, parse(GITHUB_MARK))], px),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,6 +1029,91 @@ mod tests {
         assert_eq!(Icon::view("view.left"), Some(Icon::ViewLeft));
         for (label, ..) in crate::camera::VIEWS {
             assert!(Icon::view(label).is_some(), "{label} has no icon");
+        }
+    }
+
+    fn at(img: &ColorImage, x: f32, y: f32, viewbox: f32) -> Color32 {
+        let px = img.size[0];
+        let f = |v: f32| ((v / viewbox * px as f32) as usize).min(px - 1);
+        img.pixels[f(y) * px + f(x)]
+    }
+
+    #[test]
+    fn logos_fill_their_bounds_at_three_sizes() {
+        for px in [18, 27, 36] {
+            for logo in [Logo::Google, Logo::GitHub] {
+                let img = logo_image(logo, px, Color32::WHITE);
+                assert_eq!(img.size, [px, px]);
+                assert_eq!(img.pixels.len(), px * px);
+                for (x, y) in [(0, 0), (px - 1, 0), (0, px - 1), (px - 1, px - 1)] {
+                    assert_eq!(img.pixels[y * px + x].a(), 0, "{logo:?} {px} corner");
+                }
+                // Premultiplied: no channel exceeds alpha.
+                assert!(
+                    img.pixels
+                        .iter()
+                        .all(|c| c.r().max(c.g()).max(c.b()) <= c.a())
+                );
+                let solid = img.pixels.iter().filter(|c| c.a() == 255).count();
+                assert!(solid > px * px / 8, "{logo:?} {px}: {solid} solid");
+            }
+        }
+    }
+
+    #[test]
+    fn the_google_g_keeps_its_four_colours() {
+        for px in [18, 27, 36] {
+            let img = logo_image(Logo::Google, px, Color32::BLACK);
+            for (c, _) in GOOGLE_G {
+                assert!(img.pixels.contains(&c), "{px}: {c:?} missing");
+            }
+        }
+    }
+
+    #[test]
+    fn parts_that_meet_leave_no_seam() {
+        // The same four parts as one outline: where they meet, nothing may thin out.
+        let union: Vec<Sub> = GOOGLE_G.iter().flat_map(|(_, d)| parse(d)).collect();
+        for px in [18, 27, 36] {
+            let img = logo_image(Logo::Google, px, Color32::BLACK);
+            let one = raster(
+                48.0,
+                &[(
+                    Color32::WHITE,
+                    union
+                        .iter()
+                        .map(|s| Sub {
+                            pts: s.pts.clone(),
+                            closed: s.closed,
+                        })
+                        .collect(),
+                )],
+                px,
+            );
+            for (a, b) in img.pixels.iter().zip(&one.pixels) {
+                assert!(
+                    a.a().abs_diff(b.a()) <= 12,
+                    "{px}: alpha {} vs {}",
+                    a.a(),
+                    b.a()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_github_cat_is_a_hole_in_a_disc() {
+        for px in [18, 27, 36] {
+            let img = logo_image(Logo::GitHub, px, Color32::WHITE);
+            assert_eq!(at(&img, 12.0, 13.0, 24.0).a(), 0, "{px}: cat centre");
+            assert_eq!(at(&img, 11.0, 10.0, 24.0).a(), 0, "{px}: cat head");
+            for (x, y) in [(2.5, 12.0), (21.5, 12.0), (12.0, 2.5)] {
+                assert_eq!(
+                    at(&img, x, y, 24.0),
+                    Color32::WHITE,
+                    "{px}: disc at {x},{y}"
+                );
+            }
         }
     }
 }

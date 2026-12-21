@@ -9,6 +9,7 @@ use eframe::egui;
 use wangungis_account::{self as acct, Config, Device, Error, Licence, Provider, Status, Store};
 use wangungis_i18n::{t, tf};
 
+use crate::icons;
 use crate::menu::Action;
 
 /// Seconds between refreshes while the app stays open.
@@ -18,6 +19,84 @@ const RETRY_LOCKED: f64 = 300.0;
 /// The warning starts when less than this is left of the licence.
 const WARN_SECS: u64 = 2 * 86400;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Lock screen sizes in points.
+const CARD_W: f32 = 360.0;
+const BUTTON_H: f32 = 44.0;
+const LOGO: f32 = 18.0;
+
+struct LockArt {
+    /// Logo pixel size and the GitHub mark's colour the textures were drawn for.
+    key: (usize, egui::Color32),
+    app: egui::TextureHandle,
+    google: egui::TextureHandle,
+    github: egui::TextureHandle,
+}
+
+fn rgb(c: u32) -> egui::Color32 {
+    egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// Google and GitHub buttons, stacked, in the same style (Google wants equal
+/// prominence). Returns which one was clicked. The widget visuals are set in a scope,
+/// so egui's own hover, press and disabled looks keep working; a focus ring is drawn on
+/// top because the fill alone would not show the keyboard focus.
+fn sign_in_buttons(
+    ui: &mut egui::Ui,
+    can: bool,
+    dark: bool,
+    art: [egui::TextureId; 3],
+) -> (bool, bool) {
+    let (fill, hover, press, border, text, ring) = if dark {
+        (0x131314, 0x232425, 0x353638, 0x8E918F, 0xE3E3E3, 0xA8C7FA)
+    } else {
+        (0xFFFFFF, 0xF1F3F4, 0xE0E3E6, 0x747775, 0x1F1F1F, 0x0B57D0)
+    };
+    ui.scope(|ui| {
+        let w = &mut ui.style_mut().visuals.widgets;
+        for (state, bg) in [
+            (&mut w.noninteractive, fill),
+            (&mut w.inactive, fill),
+            (&mut w.hovered, hover),
+            (&mut w.active, press),
+        ] {
+            state.bg_fill = rgb(bg);
+            state.weak_bg_fill = rgb(bg);
+            state.bg_stroke = egui::Stroke::new(1.0, rgb(border));
+            state.fg_stroke = egui::Stroke::new(1.0, rgb(text));
+            state.corner_radius = 8.0.into();
+            state.expansion = 0.0;
+        }
+        ui.spacing_mut().item_spacing.y = 12.0;
+        let width = ui.available_width();
+        let mut clicked = [false; 2];
+        for (i, (tex, key)) in [
+            (art[1], "account.sign_google"),
+            (art[2], "account.sign_github"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = egui::RichText::new(t(key)).size(15.0).color(rgb(text));
+            let image = egui::Image::new((tex, egui::vec2(LOGO, LOGO)));
+            let button = egui::Button::new((egui::Atom::grow(), image, label, egui::Atom::grow()))
+                .gap(10.0)
+                .min_size(egui::vec2(width, BUTTON_H));
+            let r = ui.add_enabled(can, button);
+            if r.has_focus() {
+                let outer = r.rect.expand(1.0);
+                ui.painter().rect_stroke(
+                    outer,
+                    9.0,
+                    egui::Stroke::new(2.0, rgb(ring)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            clicked[i] = r.clicked();
+        }
+        (clicked[0], clicked[1])
+    })
+    .inner
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lock {
@@ -133,6 +212,7 @@ pub struct Account {
     window_error: Option<String>,
     delete_typed: String,
     export_json: Option<String>,
+    art: Option<LockArt>,
 }
 
 impl Account {
@@ -181,6 +261,7 @@ impl Account {
             window_error: None,
             delete_typed: String::new(),
             export_json: None,
+            art: None,
         }
     }
 
@@ -378,74 +459,205 @@ impl Account {
     }
 
     /// The lock screen, over everything. Returns the project action asked for:
-    /// saving and exporting always work (ADR-015).
-    pub fn lock_window(&mut self, ctx: &egui::Context) -> Option<Action> {
+    /// saving and exporting always work (ADR-015). `has_work`: there is something
+    /// to save, so the footer with Save and Export shows.
+    pub fn lock_window(&mut self, ctx: &egui::Context, has_work: bool) -> Option<Action> {
         let Gate::Locked(why) = self.gate() else {
             return None;
         };
+        let dark = ctx.global_style().visuals.dark_mode;
+        let ppp = ctx.pixels_per_point();
+        // At least 1: a minimized window can report scale 0, and wgpu panics on 0 x 0.
+        let px = ((LOGO * ppp).round() as usize).max(1);
+        // Google: text #E3E3E3 on #131314, or #1F1F1F on white.
+        let text = if dark { rgb(0xE3E3E3) } else { rgb(0x1F1F1F) };
+        let (app, google, github) = self.art(ctx, px, text);
+        let v = &ctx.global_style().visuals;
+        let frame = egui::Frame::new()
+            .fill(v.window_fill)
+            .stroke(v.window_stroke)
+            .shadow(v.popup_shadow)
+            .corner_radius(16.0)
+            .inner_margin(32.0);
+        // The card's margin and the screen's own gap must not push it off the screen.
+        let max_h = (ctx.content_rect().height() - 64.0 - 24.0).max(120.0);
         let mut picked = None;
-        egui::Modal::new(egui::Id::NULL.with("account_lock")).show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.heading(t("account.lock_title"));
-            let (key, warn) = match why {
-                Lock::SignedOut => ("account.lock_signed_out", false),
-                Lock::Expired => ("account.lock_expired", false),
-                Lock::Revoked => ("account.lock_revoked", true),
+        egui::Modal::new(egui::Id::NULL.with("account_lock"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                // A modal's own room is whatever it had last frame: give the scroll area
+                // the full height to grow into, and let it shrink to the content.
+                ui.allocate_ui(egui::vec2(CARD_W, max_h), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            ui.set_width(CARD_W);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            picked = self.lock_body(ui, why, has_work, [app, google, github], dark);
+                        });
+                });
+            });
+        picked
+    }
+
+    fn lock_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        why: Lock,
+        has_work: bool,
+        art: [egui::TextureId; 3],
+        dark: bool,
+    ) -> Option<Action> {
+        use egui::RichText;
+        let mut picked = None;
+        // Quiet text: egui's own weak colour is under 4.5:1 on the card.
+        let quiet = if dark { rgb(0xA8A8A8) } else { rgb(0x5F6368) };
+        let (key, warn) = match why {
+            Lock::SignedOut => ("account.lock_signed_out", false),
+            Lock::Expired => ("account.lock_expired", false),
+            Lock::Revoked => ("account.lock_revoked", true),
+        };
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Image::new((art[0], egui::vec2(56.0, 56.0))));
+            ui.add_space(16.0);
+            ui.label(RichText::new(t("account.lock_title")).size(22.0).strong());
+            ui.add_space(6.0);
+            let msg = RichText::new(t(key));
+            // Amber 8A4B00 on white and FFB454 on dark gray both pass 4.5:1.
+            let msg = match (warn, dark) {
+                (false, _) => msg.color(quiet),
+                (true, true) => msg.color(rgb(0xFFB454)),
+                (true, false) => msg.color(rgb(0x8A4B00)),
             };
-            if warn {
-                ui.colored_label(egui::Color32::from_rgb(200, 120, 0), t(key));
-            } else {
-                ui.label(t(key));
-            }
-            ui.separator();
-            ui.label(t("account.privacy"));
-            if ui.link(t("account.privacy_link")).clicked()
+            ui.add(egui::Label::new(msg).halign(egui::Align::Center));
+        });
+        ui.add_space(24.0);
+        ui.checkbox(&mut self.consent, t("account.consent"));
+        ui.add_space(4.0);
+        // Under the checkbox's text, not its box.
+        let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(indent);
+            let link = ui
+                .link(t("account.privacy_link"))
+                .on_hover_text(t("account.privacy"));
+            if link.clicked()
                 && let Some(c) = &self.cfg
             {
                 // Best effort: without a browser the link has nowhere to go.
                 let _ = acct::open_browser(&format!("{}/privacy", c.url));
             }
-            ui.checkbox(&mut self.consent, t("account.consent"));
-            let waiting = self.logging_in.is_some();
-            let can = self.consent && !waiting && self.store.is_some();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(can, egui::Button::new(t("account.sign_google")))
-                    .clicked()
-                {
-                    self.start_login(ctx, Provider::Google);
-                }
-                if ui
-                    .add_enabled(can, egui::Button::new(t("account.sign_github")))
-                    .clicked()
-                {
-                    self.start_login(ctx, Provider::GitHub);
-                }
-            });
-            if waiting {
-                ui.horizontal(|ui| {
-                    ui.spinner();
+        });
+        ui.add_space(20.0);
+        let waiting = self.logging_in.is_some();
+        let can = self.consent && !waiting && self.store.is_some();
+        if waiting {
+            // As tall as the two buttons, so the card does not jump.
+            ui.allocate_ui_with_layout(
+                egui::vec2(CARD_W, 2.0 * BUTTON_H + 12.0),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.set_min_height(2.0 * BUTTON_H + 12.0);
+                    ui.add_space(6.0);
+                    ui.add(egui::Spinner::new().size(24.0));
+                    ui.add_space(8.0);
                     ui.label(t("account.waiting"));
+                    ui.add_space(8.0);
                     if ui.button(t("dialog.cancel")).clicked() {
                         self.logging_in = None;
                     }
-                });
+                },
+            );
+        } else {
+            let (google, github) = sign_in_buttons(ui, can, dark, art);
+            if google {
+                self.start_login(ui.ctx(), Provider::Google);
+            } else if github {
+                self.start_login(ui.ctx(), Provider::GitHub);
             }
-            if let Some(e) = self.login_error.as_ref().or(self.store_error.as_ref()) {
-                ui.colored_label(egui::Color32::RED, e);
-            }
-            ui.separator();
-            ui.label(t("account.keep_data"));
-            ui.horizontal(|ui| {
-                if ui.button(t("menu.save")).clicked() {
-                    picked = Some(Action::Save);
-                }
-                if ui.button(t("menu.export")).clicked() {
-                    picked = Some(Action::Export);
-                }
+        }
+        if let Some(e) = self.login_error.as_ref().or(self.store_error.as_ref()) {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                let red = if dark { rgb(0xF2B8B5) } else { rgb(0xB3261E) };
+                ui.add(egui::Label::new(RichText::new(e).color(red)).halign(egui::Align::Center));
             });
-        });
+        }
+        if has_work {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(t("account.keep_data")).small().color(quiet));
+            });
+            ui.add_space(8.0);
+            // Columns take the room they are given: give them one row.
+            let row = egui::vec2(CARD_W, ui.spacing().interact_size.y);
+            ui.allocate_ui(row, |ui| {
+                ui.columns(2, |c| {
+                    let right = egui::Layout::right_to_left(egui::Align::Center);
+                    if c[0]
+                        .with_layout(right, |ui| ui.button(t("menu.save")))
+                        .inner
+                        .clicked()
+                    {
+                        picked = Some(Action::Save);
+                    }
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    if c[1]
+                        .with_layout(left, |ui| ui.button(t("menu.export")))
+                        .inner
+                        .clicked()
+                    {
+                        picked = Some(Action::Export);
+                    }
+                });
+            });
+        }
         picked
+    }
+
+    /// The textures of the lock screen: app icon, Google, GitHub. The logos are
+    /// drawn at the physical pixel size and again when it or the text colour changes.
+    fn art(
+        &mut self,
+        ctx: &egui::Context,
+        px: usize,
+        mono: egui::Color32,
+    ) -> (egui::TextureId, egui::TextureId, egui::TextureId) {
+        if self.art.as_ref().is_none_or(|a| a.key != (px, mono)) {
+            let app = self.art.take().map_or_else(
+                || {
+                    let i = crate::app_icon();
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [i.width as usize, i.height as usize],
+                        &i.rgba,
+                    );
+                    let opts = egui::TextureOptions::LINEAR
+                        .with_mipmap_mode(Some(egui::TextureFilter::Linear));
+                    ctx.load_texture("lock_app_icon", img, opts)
+                },
+                |a| a.app,
+            );
+            let logo = |name, l| {
+                let img = icons::logo_image(l, px, mono);
+                ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
+            };
+            self.art = Some(LockArt {
+                key: (px, mono),
+                app,
+                google: logo("lock_google", icons::Logo::Google),
+                github: logo("lock_github", icons::Logo::GitHub),
+            });
+        }
+        let a = self.art.as_ref().expect("just built");
+        (a.app.id(), a.google.id(), a.github.id())
+    }
+
+    /// A login in flight and an error shown, for the lock screen pictures.
+    #[cfg(test)]
+    pub fn fake(&mut self, waiting: bool, error: Option<&str>) {
+        self.logging_in = waiting.then_some(0);
+        self.login_error = error.map(Into::into);
     }
 
     /// Help > Account.

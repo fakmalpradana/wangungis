@@ -433,7 +433,7 @@
   "account.title": "Akun",
   "account.not_configured": "Layanan akun tidak dikonfigurasi untuk build ini.",
   "account.lock_title": "Masuk ke WangunGIS",
-  "account.lock_signed_out": "Masuk dengan akun untuk memakai WangunGIS. Kamu perlu terhubung ke internet saat masuk.",
+  "account.lock_signed_out": "Kamu perlu terhubung ke internet untuk masuk.",
   "account.lock_expired": "Masuk luringmu sudah berakhir. Hubungkan ke internet lalu masuk lagi.",
   "account.lock_revoked": "Perangkat ini dikeluarkan karena akunmu dipakai di perangkat lain. Masuk lagi untuk melanjutkan.",
   "account.privacy": "Yang kami simpan hanya email, nama perangkat, id perangkat, dan waktu masuk. Server berada di luar Indonesia.",

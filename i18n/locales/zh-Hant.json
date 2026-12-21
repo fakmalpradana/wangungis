@@ -433,7 +433,7 @@
   "account.title": "帳戶",
   "account.not_configured": "此版本未設定帳戶服務。",
   "account.lock_title": "登入 WangunGIS",
-  "account.lock_signed_out": "請登入後使用 WangunGIS。登入時需要連線網際網路。",
+  "account.lock_signed_out": "登入時需要連線網際網路。",
   "account.lock_expired": "離線登入已結束。請連線網際網路並重新登入。",
   "account.lock_revoked": "由於您的帳戶在另一台裝置上使用，此裝置已登出。請重新登入以繼續。",
   "account.privacy": "我們只儲存您的電子郵件、裝置名稱、裝置 ID 和登入時間。伺服器位於印尼境外。",

@@ -23,5 +23,8 @@ The AGPL also requires the fork to give its users the complete corresponding sou
 ## Official builds
 Official builds are published only on the project's [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases), each with a `.sha256` checksum. A build from anywhere else is not an official WangunGIS build. Official builds sign in to the official WangunGIS account service. Accounts, devices and future paid features are provided by that service, which is not part of this repository.
 
+## Third-party logos
+The Google and GitHub logos on the sign-in buttons are trademarks of their owners. They are used only there, under the owners' brand guidelines, and are not covered by the AGPL.
+
 ## Status
 Registration of the name at DJKI (Indonesia) is planned. This policy applies in the meantime as far as the law allows. This document is not legal advice.

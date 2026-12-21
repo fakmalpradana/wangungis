@@ -3063,7 +3063,9 @@ impl App {
             self.dialog = Some(Dialog::AccountData);
         }
         // The lock screen covers the Account window, and has the same answer.
-        if let Some(action) = self.account.lock_window(ctx) {
+        let has_work = self.account.locked()
+            && (!self.blank_project() || self.stats.values().any(|s| s.objects > 0));
+        if let Some(action) = self.account.lock_window(ctx, has_work) {
             self.apply(ctx, action);
         } else if !self.account.locked() {
             self.account.account_window(ctx);

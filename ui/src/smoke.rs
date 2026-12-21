@@ -66,6 +66,12 @@ struct Driver {
     commands: Vec<String>,
     /// Texts the last frame put on the clipboard.
     copied: Vec<String>,
+    screen: egui::Vec2,
+    /// Texture uploads the frames made, kept for `shot` (only with WANGUNGIS_UI_SHOT).
+    pending: egui::TexturesDelta,
+    shots: bool,
+    /// Buttons by accessibility node: name and whether they are enabled.
+    buttons: std::collections::HashMap<egui::accesskit::NodeId, (String, bool)>,
 }
 
 impl Driver {
@@ -85,7 +91,12 @@ impl Driver {
             text: String::new(),
             commands: Vec::new(),
             copied: Vec::new(),
+            screen: SCREEN,
+            pending: Default::default(),
+            shots: std::env::var_os("WANGUNGIS_UI_SHOT").is_some(),
+            buttons: Default::default(),
         };
+        d.ctx.enable_accesskit();
         // Panels take their size from the frame before: let the layout settle.
         for _ in 0..3 {
             d.frame(vec![]);
@@ -96,7 +107,7 @@ impl Driver {
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.05;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             time: Some(self.time),
             predicted_dt: 0.05,
             events,
@@ -105,7 +116,23 @@ impl Driver {
         let app = &mut self.app;
         // Only the 3D view is under test, nothing paints the egui output.
         let mut output = self.ctx.run_ui(input, |ui| app.shell(ui));
-        output.textures_delta.clear();
+        if self.shots {
+            self.pending
+                .append(std::mem::take(&mut output.textures_delta));
+        } else {
+            output.textures_delta.clear();
+        }
+        for (id, node) in output
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|u| &u.nodes)
+        {
+            if node.role() == egui::accesskit::Role::Button {
+                let name = node.label().unwrap_or_default().to_owned();
+                self.buttons.insert(*id, (name, !node.is_disabled()));
+            }
+        }
         self.commands = output
             .viewport_output
             .values()
@@ -151,7 +178,13 @@ impl Driver {
             ..Default::default()
         };
         let app = &mut self.app;
-        let output = self.ctx.run_ui(input, |ui| app.shell(ui));
+        let mut output = self.ctx.run_ui(input, |ui| app.shell(ui));
+        if self.shots {
+            self.pending
+                .append(std::mem::take(&mut output.textures_delta));
+        } else {
+            output.textures_delta.clear();
+        }
         let mut out = Vec::new();
         for clipped in &output.shapes {
             walk(&clipped.shape, &mut out);
@@ -255,9 +288,14 @@ impl Driver {
 
     /// The 3D view as RGBA, read back from its texture.
     fn pixels(&self) -> (u32, u32, Vec<u8>) {
-        let rs = &self.app.rs;
         let v = self.app.view.as_ref().expect("view exists after a frame");
         let [w, h] = v.size;
+        (w, h, self.readback(&v.color, w, h))
+    }
+
+    /// The RGBA bytes of a `w` x `h` texture.
+    fn readback(&self, texture: &wgpu::Texture, w: u32, h: u32) -> Vec<u8> {
+        let rs = &self.app.rs;
         let bytes_per_row = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = rs.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("smoke readback"),
@@ -267,7 +305,7 @@ impl Driver {
         });
         let mut enc = rs.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            v.color.as_image_copy(),
+            texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -291,7 +329,7 @@ impl Driver {
         for row in data.chunks(bytes_per_row as usize) {
             out.extend_from_slice(&row[..(4 * w) as usize]);
         }
-        (w, h, out)
+        out
     }
 
     /// Pixels neither background nor an axis line would explain: gray model.
@@ -316,6 +354,102 @@ impl Driver {
             out.extend_from_slice(&p[..3]);
         }
         std::fs::write(PathBuf::from(dir).join(format!("{name}.ppm")), out).unwrap();
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.pending.clear();
+    }
+}
+
+impl Driver {
+    /// With `WANGUNGIS_UI_SHOT=dir`: the whole window of a `size` screen at 2 pixels
+    /// per point, painted by egui_wgpu, as `<name>.ppm`. Otherwise nothing.
+    fn shot(&mut self, name: &str, size: egui::Vec2) {
+        let Some(dir) = std::env::var_os("WANGUNGIS_UI_SHOT") else {
+            return;
+        };
+        const PPP: f32 = 2.0;
+        self.screen = size;
+        self.ctx.set_pixels_per_point(PPP);
+        let mut output = None;
+        for _ in 0..4 {
+            self.frame(vec![]);
+            // `frame` drops its output: run the last pass again to paint it.
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(self.time),
+            predicted_dt: 0.05,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        output.replace(self.ctx.run_ui(input, |ui| app.shell(ui)));
+        let mut output = output.unwrap();
+        self.pending
+            .append(std::mem::take(&mut output.textures_delta));
+        let jobs = self.ctx.tessellate(output.shapes, PPP);
+        let (w, h) = ((size.x * PPP) as u32, (size.y * PPP) as u32);
+        let rs = self.app.rs.clone();
+        let target = rs.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui shot"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: rs.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [w, h],
+            pixels_per_point: PPP,
+        };
+        let mut enc = rs.device.create_command_encoder(&Default::default());
+        {
+            let mut renderer = rs.renderer.write();
+            for (id, deltas) in &self.pending.set {
+                for delta in deltas {
+                    renderer.update_texture(&rs.device, &rs.queue, *id, delta);
+                }
+            }
+            renderer.update_buffers(&rs.device, &rs.queue, &mut enc, &jobs, &screen);
+            let view = target.create_view(&Default::default());
+            let mut pass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            renderer.render(&mut pass, &jobs, &screen);
+        }
+        rs.queue.submit([enc.finish()]);
+        let bgra = matches!(
+            rs.target_format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
+        for p in self.readback(&target, w, h).chunks(4) {
+            let (r, b) = if bgra { (p[2], p[0]) } else { (p[0], p[2]) };
+            ppm.extend_from_slice(&[r, p[1], b]);
+        }
+        std::fs::write(PathBuf::from(dir).join(format!("{name}.ppm")), ppm).unwrap();
+        self.pending.clear();
+        self.screen = SCREEN;
+        self.ctx.set_pixels_per_point(1.0);
     }
 }
 
@@ -4271,7 +4405,8 @@ fn a_missing_or_expired_licence_locks_but_the_project_can_be_saved() {
         assert!(d.text.contains(t("account.consent")), "{name}");
         assert!(d.text.contains(t("account.sign_google")), "{name}");
         assert!(d.text.contains(t("account.sign_github")), "{name}");
-        assert!(d.text.contains(t("account.keep_data")), "{name}");
+        // Nothing to save in an empty project: no footer.
+        assert!(!d.text.contains(t("account.keep_data")), "{name}");
         // Modelling is blocked: the tool key and the clicks do nothing.
         d.letter(egui::Key::R, "r");
         d.click([2.0, 2.0, 0.0]);
@@ -4288,6 +4423,126 @@ fn a_missing_or_expired_licence_locks_but_the_project_can_be_saved() {
         // And the account window stays closed under the lock.
         assert!(!d.app.account.window_open(), "{name}");
     }
+}
+
+/// The lock screen of a licence that has run out, after a box was drawn.
+fn locked_with_a_box(name: &str) -> Option<Driver> {
+    let mut d = Driver::start_with(gated_account(name, Some(7 * 86400)))?;
+    draw_a_box(&mut d);
+    d.app.account.sign_out();
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.app.account.locked());
+    Some(d)
+}
+
+/// The centre of the text `s` on screen.
+fn center_of(d: &mut Driver, s: &str) -> egui::Pos2 {
+    let all = d.texts();
+    all.iter()
+        .rev()
+        .find(|(t, _)| t == s)
+        .unwrap_or_else(|| panic!("no text {s:?} in {all:?}"))
+        .1
+        .center()
+}
+
+#[test]
+fn the_lock_footer_shows_when_there_is_work_to_save() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = locked_with_a_box("lock-work") else {
+        return;
+    };
+    for key in ["account.keep_data", "menu.save", "menu.export"] {
+        assert!(d.text.contains(t(key)), "{key}: {}", d.text);
+    }
+    // Save through the real widget.
+    let at = center_of(&mut d, t("menu.save"));
+    d.click_at(at);
+    assert_eq!(d.app.dialog.take(), Some(Dialog::SaveAs));
+    let at = center_of(&mut d, t("menu.export"));
+    d.click_at(at);
+    assert_eq!(d.app.dialog.take(), Some(Dialog::Export));
+}
+
+#[test]
+fn sign_in_waits_for_the_consent_box() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("lock-consent", None)) else {
+        return;
+    };
+    let enabled = |d: &Driver| {
+        let find = |label: &str| {
+            let hit: Vec<_> = d.buttons.values().filter(|(n, _)| n == label).collect();
+            assert_eq!(hit.len(), 1, "one button named {label:?}: {:?}", d.buttons);
+            hit[0].1
+        };
+        (
+            find(t("account.sign_google")),
+            find(t("account.sign_github")),
+        )
+    };
+    assert_eq!(enabled(&d), (false, false), "starts unticked");
+    let at = center_of(&mut d, t("account.consent"));
+    d.click_at(at);
+    d.frame(vec![]);
+    assert_eq!(enabled(&d), (true, true), "ticked");
+    let at = center_of(&mut d, t("account.consent"));
+    d.click_at(at);
+    d.frame(vec![]);
+    assert_eq!(enabled(&d), (false, false), "unticked again");
+}
+
+/// With `WANGUNGIS_UI_SHOT=dir`: the lock screen as PPM pictures, to look at by eye.
+#[test]
+fn lock_screen_pictures() {
+    use wangungis_i18n::Lang;
+    if std::env::var_os("WANGUNGIS_UI_SHOT").is_none() {
+        return;
+    }
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start_with(gated_account("lock-shots", None)) else {
+        return;
+    };
+    let tick = |d: &mut Driver| {
+        d.frame(vec![]);
+        d.frame(vec![]);
+        let at = center_of(d, t("account.consent"));
+        d.click_at(at);
+    };
+    let big = egui::vec2(640.0, 760.0);
+    let light = |d: &Driver, on: bool| {
+        d.ctx.set_theme(if on {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
+    };
+    for on in [false, true] {
+        let n = if on { "light" } else { "dark" };
+        light(&d, on);
+        d.shot(&format!("{n}-unticked"), big);
+        tick(&mut d);
+        d.shot(&format!("{n}-ticked"), big);
+        tick(&mut d);
+    }
+    light(&d, false);
+    tick(&mut d);
+    d.app.account.fake(true, None);
+    d.shot("dark-waiting", big);
+    // A failed login over a project with a box in it: the footer shows.
+    let Some(mut d) = locked_with_a_box("lock-shots-work") else {
+        return;
+    };
+    d.app.account.fake(
+        false,
+        Some("Tidak bisa menghubungi server. Coba lagi nanti."),
+    );
+    d.shot("dark-error-footer", big);
+    wangungis_i18n::set(Lang::De);
+    d.shot("dark-german", big);
+    d.shot("dark-small", egui::vec2(480.0, 420.0));
+    wangungis_i18n::set(Lang::Id);
 }
 
 #[test]
