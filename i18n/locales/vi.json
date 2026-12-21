@@ -433,7 +433,7 @@
   "account.title": "Tài khoản",
   "account.not_configured": "Dịch vụ tài khoản chưa được cấu hình cho bản dựng này.",
   "account.lock_title": "Đăng nhập vào WangunGIS",
-  "account.lock_signed_out": "Hãy đăng nhập để dùng WangunGIS. Bạn cần kết nối internet để đăng nhập.",
+  "account.lock_signed_out": "Bạn cần kết nối internet để đăng nhập.",
   "account.lock_expired": "Phiên đăng nhập ngoại tuyến đã hết. Hãy kết nối internet rồi đăng nhập lại.",
   "account.lock_revoked": "Thiết bị này đã bị đăng xuất vì tài khoản của bạn được dùng trên thiết bị khác. Hãy đăng nhập lại để tiếp tục.",
   "account.privacy": "Chúng tôi chỉ lưu email, tên thiết bị, ID thiết bị và thời điểm đăng nhập. Máy chủ nằm ngoài Indonesia.",

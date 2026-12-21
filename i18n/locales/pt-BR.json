@@ -433,7 +433,7 @@
   "account.title": "Conta",
   "account.not_configured": "O serviço de conta não está configurado nesta versão.",
   "account.lock_title": "Entrar no WangunGIS",
-  "account.lock_signed_out": "Entre para usar o WangunGIS. Você precisa de conexão com a internet para entrar.",
+  "account.lock_signed_out": "Você precisa de conexão com a internet para entrar.",
   "account.lock_expired": "Seu login offline terminou. Conecte-se à internet e entre novamente.",
   "account.lock_revoked": "Este dispositivo foi desconectado porque sua conta foi usada em outro dispositivo. Entre novamente para continuar.",
   "account.privacy": "Guardamos apenas seu e-mail, o nome e o ID do dispositivo e os horários de login. O servidor fica fora da Indonésia.",

@@ -433,7 +433,7 @@
   "account.title": "계정",
   "account.not_configured": "이 빌드에는 계정 서비스가 설정되어 있지 않습니다.",
   "account.lock_title": "WangunGIS에 로그인",
-  "account.lock_signed_out": "WangunGIS를 사용하려면 로그인하세요. 로그인하려면 인터넷 연결이 필요합니다.",
+  "account.lock_signed_out": "로그인하려면 인터넷 연결이 필요합니다.",
   "account.lock_expired": "오프라인 로그인이 끝났습니다. 인터넷에 연결한 후 다시 로그인하세요.",
   "account.lock_revoked": "계정이 다른 기기에서 사용되어 이 기기는 로그아웃되었습니다. 계속하려면 다시 로그인하세요.",
   "account.privacy": "이메일, 기기 이름, 기기 ID, 로그인 시각만 저장합니다. 서버는 인도네시아 밖에 있습니다.",

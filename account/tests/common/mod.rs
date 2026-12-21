@@ -51,6 +51,8 @@ pub struct Mock {
     pub token_bodies: Mutex<Vec<String>>,
     /// When set, `/licence/refresh` answers this `(status, body)`.
     pub refresh_reply: Mutex<Option<(u16, String)>>,
+    /// Runs once while a `/licence/refresh` request waits for its answer.
+    pub during_refresh: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Plain-HTTP stand-in for the Worker. Serves `/auth/token`, `/licence/refresh`, `/devices`.
@@ -110,6 +112,9 @@ pub fn spawn_mock() -> (Config, Arc<Mock>) {
                     }
                 }
                 "POST /licence/refresh" => {
+                    if let Some(f) = m.during_refresh.lock().unwrap().take() {
+                        f();
+                    }
                     let forced = m.refresh_reply.lock().unwrap().clone();
                     if let Some(f) = forced {
                         f

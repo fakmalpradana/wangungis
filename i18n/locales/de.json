@@ -433,7 +433,7 @@
   "account.title": "Konto",
   "account.not_configured": "Der Kontodienst ist für diesen Build nicht konfiguriert.",
   "account.lock_title": "Bei WangunGIS anmelden",
-  "account.lock_signed_out": "Melde dich an, um WangunGIS zu nutzen. Zum Anmelden brauchst du eine Internetverbindung.",
+  "account.lock_signed_out": "Zum Anmelden brauchst du eine Internetverbindung.",
   "account.lock_expired": "Die Offline-Anmeldung ist abgelaufen. Verbinde dich mit dem Internet und melde dich erneut an.",
   "account.lock_revoked": "Dieses Gerät wurde abgemeldet, weil dein Konto auf einem anderen Gerät verwendet wurde. Melde dich erneut an, um fortzufahren.",
   "account.privacy": "Wir speichern nur deine E-Mail-Adresse, den Gerätenamen, die Geräte-ID und die Anmeldezeiten. Der Server steht außerhalb Indonesiens.",
