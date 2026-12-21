@@ -2,7 +2,7 @@
 
 > **Untuk agen pelaksana:** pakai superpowers:subagent-driven-development, satu tugas per subagen Sonnet (effort medium). Langkah memakai checkbox `- [ ]`.
 
-Status: **usulan, menunggu persetujuan pemilik** (2026-12-21).
+Status: **disetujui pemilik** (2026-12-21).
 
 **Goal:** toolbar yang bisa digeser dan disusun, grouping yang mudah, dan Move pada titik, garis, dan face.
 

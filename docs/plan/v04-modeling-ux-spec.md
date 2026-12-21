@@ -1,6 +1,6 @@
 # Spec v0.4 bagian 1 — toolbar, grouping, Move titik/garis/face
 
-Status: **usulan, menunggu persetujuan pemilik** (2026-12-21). Rencana kerja: [`v04-modeling-ux-plan.md`](v04-modeling-ux-plan.md).
+Status: **disetujui pemilik** (2026-12-21). Rencana kerja: [`v04-modeling-ux-plan.md`](v04-modeling-ux-plan.md).
 
 ## Tujuan
 Empat keluhan pemilik diselesaikan sebelum fitur LOD3, karena jendela, pintu, dan fasad bergantung pada seleksi, grup, dan edit titik/face.
