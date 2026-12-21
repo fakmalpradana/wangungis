@@ -231,6 +231,10 @@ struct App {
     unit_file: Option<PathBuf>,
     /// Same for the language.
     lang_file: Option<PathBuf>,
+    /// Which toolbar groups stand in which row.
+    toolbar: toolbar::Layout,
+    /// Same for the toolbar.
+    toolbar_file: Option<PathBuf>,
     /// What the user is typing for the tool.
     typed: String,
     /// The Outliner's lines and what is open in it, refreshed when something changed.
@@ -339,6 +343,10 @@ impl App {
             app.unit = read_unit(p);
             app.tool.set_unit(app.unit);
         }
+        app.toolbar_file = user_file("toolbar");
+        if let Some(p) = &app.toolbar_file {
+            app.toolbar = toolbar::read(p);
+        }
         // Last: a project's clouds need the folders above.
         if let Some(path) = path {
             app.open_path(Path::new(&path));
@@ -359,6 +367,8 @@ impl App {
             unit: Unit::default(),
             paint: Some(ready_paint(named_paint(PAINTS[0]))),
             unit_file: None,
+            toolbar: Default::default(),
+            toolbar_file: None,
             lang_file: None,
             typed: String::new(),
             outline_rows: Vec::new(),
@@ -1611,6 +1621,7 @@ impl App {
             Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => {}
             Action::Tool(i) => self.switch_tool(TOOLS[i].2),
             Action::ZoomExtents => self.fit_pending = true,
+            Action::ResetToolbar => self.set_toolbar(Default::default()),
             Action::View(i) => {
                 let (_, yaw, pitch) = camera::VIEWS[i];
                 self.orbit.yaw = yaw;

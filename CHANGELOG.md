@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - unreleased
+
+### Added
+- The toolbar can be rearranged: drag the dotted grip in front of a group (Select, Draw, Modify, Building, Point cloud, History, Group, View) to another place or to a second or third row. Right-clicking a grip moves the group to a row without dragging, and View > Reset toolbar brings the default back. The layout is remembered per user in `~/.wangungis/toolbar`.
+
 ## [0.3.0] - unreleased
 
 ### Added
