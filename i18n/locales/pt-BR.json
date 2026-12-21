@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Clique em um objeto para selecioná-lo. Shift + clique adiciona à seleção.",
+  "tool.hint.select": "Clique em um objeto ou arraste uma caixa para selecionar. Shift adiciona à seleção.",
   "tool.hint.line_start": "Clique no ponto inicial.",
   "tool.hint.line_locked": "Travado em {0}. Clique ou digite um comprimento. {1}",
   "tool.hint.lock_change": "Uma tecla de seta muda a trava.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Não salvo",
   "status.editing": "Editando: {0}",
   "status.guide_made": "Guia criada: uma linha rosa, o encaixe gruda nela.",
+  "status.box_one_tile": "Só os objetos de um bloco foram selecionados; os de outros blocos ficaram de fora.",
   "status.exported": "Exportado para {0}",
   "status.exported_3dtiles": "{1} blocos exportados como 3D Tiles para {0}",
   "status.exported_skipped": "Exportado para {0}. {1} sólidos foram omitidos por estarem abertos ou colapsarem na grade de 1 mm.",
@@ -257,6 +258,7 @@
   "error.lang_not_saved": "Não é possível lembrar o idioma: {0}",
   "error.pick_first": "Selecione primeiro um objeto com Selecionar (Space).",
   "error.pick_one_tile": "selecionar objetos de vários blocos de uma vez",
+  "error.group_drawing": "Um desenho 2D ainda não pode ser agrupado. Primeiro transforme-o em sólido com Push/Pull.",
   "panel.outliner": "Estrutura",
   "panel.rename": "Renomear",
   "panel.tags": "Etiquetas",

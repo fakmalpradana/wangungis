@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Objekt anklicken, um es auszuwählen. Shift + Klick fügt zur Auswahl hinzu.",
+  "tool.hint.select": "Objekt anklicken oder Rahmen aufziehen, um auszuwählen. Shift fügt zur Auswahl hinzu.",
   "tool.hint.line_start": "Startpunkt anklicken.",
   "tool.hint.line_locked": "Gesperrt auf {0}. Klicken oder eine Länge eingeben. {1}",
   "tool.hint.lock_change": "Eine Pfeiltaste ändert die Sperre.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Nicht gespeichert",
   "status.editing": "Bearbeitung: {0}",
   "status.guide_made": "Hilfslinie erstellt: eine rosa Linie, der Fang rastet darauf ein.",
+  "status.box_one_tile": "Nur die Objekte einer Kachel wurden ausgewählt; die in anderen Kacheln blieben außen vor.",
   "status.exported": "Exportiert nach {0}",
   "status.exported_3dtiles": "{1} Kacheln als 3D Tiles nach {0} exportiert",
   "status.exported_skipped": "Exportiert nach {0}. {1} Volumenkörper ausgelassen, weil sie offen sind oder auf dem 1-mm-Raster zusammenfallen.",
@@ -257,6 +258,7 @@
   "error.lang_not_saved": "Die Sprache kann nicht gemerkt werden: {0}",
   "error.pick_first": "Zuerst ein Objekt mit Auswählen (Space) auswählen.",
   "error.pick_one_tile": "Objekte aus mehreren Kacheln gleichzeitig auswählen",
+  "error.group_drawing": "Eine 2D-Zeichnung kann noch nicht gruppiert werden. Machen Sie sie zuerst mit Push/Pull zum Volumenkörper.",
   "panel.outliner": "Gliederung",
   "panel.rename": "Umbenennen",
   "panel.tags": "Tags",

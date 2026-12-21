@@ -41,7 +41,7 @@ use wangungis_pointcloud::{
 use wangungis_render::{DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
-use wangungis_tools::tool::{Input, Preview, Tool};
+use wangungis_tools::tool::{Input, Preview, Target, Tool};
 use wangungis_tools::vcb::Unit;
 use wangungis_tools::{OutlineRow, Paint, Scene};
 
@@ -254,6 +254,8 @@ struct App {
     overlay_shown: Option<Preview>,
     last_pointer: Option<egui::Pos2>,
     moved_since_click: bool,
+    /// Where the box selection being dragged started, on screen.
+    boxing: Option<egui::Pos2>,
     /// A file window waiting for the end of the frame.
     dialog: Option<Dialog>,
     /// What to do once the Save As window this question opened has saved.
@@ -384,6 +386,7 @@ impl App {
             overlay_shown: None,
             last_pointer: None,
             moved_since_click: false,
+            boxing: None,
             dialog: None,
             after_save: None,
             formats_open: false,
@@ -659,6 +662,7 @@ impl App {
     /// Ends what the tool holds, the way Esc does: a gesture may have moved something
     /// on its way, and only the tool knows where it came from.
     fn cancel_gesture(&mut self) {
+        self.boxing = None;
         // Cancel never refuses.
         let _ = self.tool.handle(&mut self.scene, Input::Cancel);
     }
@@ -1281,26 +1285,52 @@ impl App {
     }
 
     /// Runs `edit` on what Select holds, then starts the tool over: the ids it
-    /// held may be gone.
+    /// held may be gone. A node the edit hands back is picked.
     fn on_picked(
         &mut self,
         edit: impl FnOnce(
             &mut Scene,
             TileKey,
             &[kernel::NodeId],
-        ) -> Result<(), wangungis_tools::EditError>,
+        ) -> Result<Option<NodeId>, wangungis_tools::EditError>,
     ) {
         self.notice = None;
         let Some((tile, nodes)) = self.tool.picked_nodes() else {
             self.error = Some(t("error.pick_first").into());
             return;
         };
-        match edit(&mut self.scene, tile, &nodes) {
-            Ok(()) => self.error = None,
-            Err(e) => self.error = Some(e.to_string()),
-        }
+        let made = match edit(&mut self.scene, tile, &nodes) {
+            Ok(made) => {
+                self.error = None;
+                made
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                None
+            }
+        };
         self.tool.reset();
         self.sync_edits();
+        if let Some(node) = made {
+            self.tool.pick_node(&self.scene, tile, node);
+        }
+    }
+
+    /// Group or Component, by `make`.
+    fn group_picked(
+        &mut self,
+        make: fn(&mut Scene, TileKey, &[NodeId]) -> Result<NodeId, wangungis_tools::EditError>,
+    ) {
+        if matches!(self.tool.selected(), Some(Target::Region { .. })) {
+            self.notice = None;
+            self.error = Some(t("error.group_drawing").into());
+            return;
+        }
+        self.on_picked(|s, t, n| make(s, t, n).map(Some));
+    }
+
+    fn dissolve_picked(&mut self) {
+        self.on_picked(|s, t, n| s.dissolve(t, n).map(|()| None));
     }
 
     /// What the side panel lists. Walks the project: not for every frame.
@@ -1339,7 +1369,7 @@ impl App {
     fn rename_picked(&mut self, name: &str) {
         let name = name.to_owned();
         self.on_picked(move |s, t, n| match n {
-            [node] => s.rename_node(t, *node, &name),
+            [node] => s.rename_node(t, *node, &name).map(|()| None),
             _ => Err(wangungis_tools::EditError::Unsupported("error.rename_many")),
         });
     }
@@ -1424,12 +1454,12 @@ impl App {
 
     fn tag_picked(&mut self, name: &str) {
         let name = name.to_owned();
-        self.on_picked(move |s, t, n| s.tag_nodes(t, n, &name));
+        self.on_picked(move |s, t, n| s.tag_nodes(t, n, &name).map(|()| None));
     }
 
     fn untag_picked(&mut self, name: &str) {
         let name = name.to_owned();
-        self.on_picked(move |s, t, n| s.untag_nodes(t, n, &name));
+        self.on_picked(move |s, t, n| s.untag_nodes(t, n, &name).map(|()| None));
     }
 
     fn set_tag_visible(&mut self, name: &str, visible: bool) {
@@ -1541,7 +1571,7 @@ impl App {
     /// Opens the one group or component that is picked.
     fn enter_picked(&mut self) {
         self.on_picked(|s, t, n| match n {
-            [node] => s.enter(t, *node),
+            [node] => s.enter(t, *node).map(|()| None),
             _ => Err(wangungis_tools::EditError::Unsupported("error.edit_many")),
         });
     }
@@ -1569,7 +1599,7 @@ impl App {
 
     fn delete_picked(&mut self) {
         if self.tool.picked_nodes().is_some() {
-            self.on_picked(|s, t, n| s.delete_nodes(t, n));
+            self.on_picked(|s, t, n| s.delete_nodes(t, n).map(|()| None));
         }
     }
 
@@ -1617,6 +1647,12 @@ impl App {
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::Delete => self.delete_picked(),
+            // Cmd+G is not for the model while a text box has the keyboard.
+            Action::Group | Action::MakeComponent | Action::Dissolve if ctx.text_edit_focused() => {
+            }
+            Action::Group => self.group_picked(Scene::group),
+            Action::MakeComponent => self.group_picked(Scene::make_component),
+            Action::Dissolve => self.dissolve_picked(),
             // Only a text box has anything to cut, copy, paste or select.
             Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => {}
             Action::Tool(i) => self.switch_tool(TOOLS[i].2),
@@ -1669,11 +1705,14 @@ impl App {
         let free = !self.modal();
         // Saving stays on while locked; editing does not.
         let editing = free && !self.account.locked();
+        let picked = self.tool.picked_nodes().is_some();
+        let drawing = matches!(self.tool.selected(), Some(Target::Region { .. }));
         menu::Enabled {
             save: free && (self.unsaved || self.source.path.is_none()),
             undo: typing || (editing && self.scene.can_undo()),
             redo: typing || (editing && self.scene.can_redo()),
-            delete: editing && !typing && self.tool.picked_nodes().is_some(),
+            delete: editing && !typing && picked,
+            group: editing && !typing && (picked || drawing),
         }
     }
 
@@ -1879,6 +1918,8 @@ impl App {
                 self.typed.pop();
             }
             K::Delete | K::Backspace => self.delete_picked(),
+            // Esc during a box drops the box and nothing else.
+            K::Escape if self.boxing.take().is_some() => {}
             K::Escape => {
                 // Nothing left for Esc to cancel: it leaves the open group.
                 let idle = self.typed.is_empty()
@@ -2137,6 +2178,31 @@ fn paint_tip(ui: &egui::Ui, view: egui::Rect, at: egui::Pos2, text: &str) {
     let back = egui::Rect::from_min_size(pos, size).expand(3.0);
     painter.rect_filled(back, 3.0, egui::Color32::from_black_alpha(190));
     painter.galley(pos, text, white);
+}
+
+/// Whether the pointer went further than egui lets a click wander. A slow click
+/// is a drag to egui, and its jitter must not make a box.
+fn dragged_far(ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) -> bool {
+    from.distance(to) > ctx.options(|o| o.input_options.max_click_dist)
+}
+
+/// The box being dragged: solid from left to right (only what is inside), dashed
+/// from right to left (also what it touches).
+fn box_shapes(from: egui::Pos2, to: egui::Pos2) -> Vec<egui::Shape> {
+    let r = egui::Rect::from_two_pos(from, to);
+    let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(0, 110, 170));
+    let path = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    if to.x < from.x {
+        egui::Shape::dashed_line(&path, stroke, 6.0, 4.0)
+    } else {
+        vec![egui::Shape::line(path.to_vec(), stroke)]
+    }
 }
 
 /// What a snap is called on screen. A point of a cloud is not a model's corner.
@@ -2717,7 +2783,9 @@ impl App {
                 {
                     self.view_rect = rect;
                 }
-                if !self.modal() && !self.account.locked() {
+                if self.modal() || self.account.locked() {
+                    self.boxing = None;
+                } else {
                     self.navigate(ui, &resp, size);
                     // The panels above were drawn before this input: show it now.
                     if self.pointer_input(&resp, rect, size) {
@@ -2731,6 +2799,11 @@ impl App {
                 }
                 if let Some(v) = &self.view {
                     egui::Image::new((v.id, size)).paint_at(ui, rect);
+                }
+                if let (Some(from), Some(to)) = (self.boxing, ui.input(|i| i.pointer.latest_pos()))
+                    && dragged_far(ui.ctx(), from, to)
+                {
+                    ui.painter_at(rect).extend(box_shapes(from, to));
                 }
                 if let (Some(hit), Some(at)) = (self.tool.preview().snap, resp.hover_pos()) {
                     paint_tip(ui, rect, at, hit_label(&hit));
@@ -3458,11 +3531,12 @@ impl App {
     }
 
     /// Middle-drag, or Alt + left-drag on a trackpad: orbit; with Shift: pan.
-    /// Scroll: zoom. The plain left button belongs to the tool.
+    /// Scroll: zoom. The plain left button belongs to the tool, and Alt pressed
+    /// during a box selection does not take it over.
     fn navigate(&mut self, ui: &egui::Ui, resp: &egui::Response, size: egui::Vec2) {
         let m = ui.input(|i| i.modifiers);
         let held = resp.dragged_by(egui::PointerButton::Middle)
-            || (m.alt && resp.dragged_by(egui::PointerButton::Primary));
+            || (m.alt && self.boxing.is_none() && resp.dragged_by(egui::PointerButton::Primary));
         let d = resp.drag_delta();
         // A held button that does not move changes nothing, and must not spin.
         if held && d != egui::Vec2::ZERO {
@@ -3544,13 +3618,64 @@ impl App {
             self.enter_picked();
             fed = true;
         }
-        fed
+        fed | self.box_drag(resp, rect, size)
+    }
+
+    /// Box selection with Select: a plain left drag over the view. Returns whether
+    /// a box was taken.
+    fn box_drag(&mut self, resp: &egui::Response, rect: egui::Rect, size: egui::Vec2) -> bool {
+        let primary = egui::PointerButton::Primary;
+        let (start, at, m) = resp.ctx.input(|i| {
+            (
+                i.pointer.press_origin(),
+                i.pointer.latest_pos(),
+                i.modifiers,
+            )
+        });
+        if resp.drag_started_by(primary) && !m.alt && self.tool.same_kind(&Tool::select(0.0)) {
+            self.boxing = start;
+        }
+        let Some(from) = self.boxing else {
+            return false;
+        };
+        if !resp.drag_stopped_by(primary) {
+            // The pointer or the button went away unseen: nothing may stay stuck.
+            if at.is_none() || !resp.dragged_by(primary) {
+                self.boxing = None;
+            }
+            return false;
+        }
+        self.boxing = None;
+        let Some(to) = at.filter(|p| rect.contains(*p)) else {
+            return false;
+        };
+        if !dragged_far(&resp.ctx, from, to) || from.x == to.x || from.y == to.y {
+            return false;
+        }
+        let volume =
+            self.orbit
+                .box_volume(from - rect.min.to_vec2(), to - rect.min.to_vec2(), size);
+        self.error = None;
+        self.typed.clear();
+        // Right to left also takes what the box only touches.
+        let crossing = to.x < from.x;
+        let left_out = self.tool.pick_box(&self.scene, &volume, crossing, m.shift);
+        self.notice = left_out.then(|| t("status.box_one_tile").into());
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_box_is_solid_and_a_crossing_box_dashed() {
+        let (a, b) = (egui::pos2(10.0, 20.0), egui::pos2(110.0, 80.0));
+        let solid = box_shapes(a, b);
+        assert!(matches!(&solid[..], [egui::Shape::Path(p)] if p.points.len() == 5));
+        assert!(box_shapes(b, a).len() > 10, "one segment per dash");
+    }
 
     #[test]
     fn app_icon_is_256_rgba_with_transparent_corner_and_opaque_centre() {

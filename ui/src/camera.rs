@@ -1,6 +1,9 @@
 //! Orbit camera controls (#31 orbit/pan/zoom, #32 zoom extents), pure `f64`.
 
+use eframe::egui;
+use kernel::{Point3, Vec3};
 use wangungis_render::Camera;
+use wangungis_tools::HalfSpace;
 
 pub const FOVY: f32 = 0.8;
 /// Standard views: label key, yaw, pitch (rad).
@@ -120,6 +123,29 @@ impl Orbit {
         )
     }
 
+    /// What the eye sees through the box with corners `a` and `b` of a viewport
+    /// of `size`: its four sides and the plane of the eye, normals inward. A box
+    /// without width or height gives no volume: do not ask for one.
+    pub fn box_volume(&self, a: egui::Pos2, b: egui::Pos2, size: egui::Vec2) -> [HalfSpace; 5] {
+        let toward = |x, y| {
+            let d = self.ray(x, y, size.x, size.y).1;
+            Vec3::new(d[0], d[1], d[2])
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        // Clockwise on screen, so that each cross product points inward.
+        let corners = [
+            toward(lo.x, lo.y),
+            toward(hi.x, lo.y),
+            toward(hi.x, hi.y),
+            toward(lo.x, hi.y),
+        ];
+        let e = self.eye();
+        let eye = Point3::new(e[0], e[1], e[2]);
+        let side = |i: usize| (eye, corners[i].cross(corners[(i + 1) % 4]));
+        let ahead = toward(size.x / 2.0, size.y / 2.0);
+        [side(0), side(1), side(2), side(3), (eye, ahead)]
+    }
+
     /// Meters per viewport unit at distance `d` from the eye, for a viewport
     /// `h` units tall.
     pub fn m_per_unit(d: f64, h: f32) -> f64 {
@@ -211,6 +237,63 @@ mod tests {
                     (sx - x as f64).abs() < 1e-3 && (sy - y as f64).abs() < 1e-3,
                     "yaw {yaw} pitch {pitch}: ({x}, {y}) came back as ({sx}, {sy})"
                 );
+            }
+        }
+    }
+
+    /// What a ray through the box meets is inside; what the eye sees outside it,
+    /// and what is behind the eye, is not. Any view, either corner order.
+    #[test]
+    fn box_volume_holds_the_rays_inside_it() {
+        let size = egui::vec2(800.0, 600.0);
+        let (lo, hi) = (egui::pos2(100.0, 150.0), egui::pos2(500.0, 400.0));
+        for (yaw, pitch) in [(-2.2, 0.6), (0.7, PITCH_LIMIT), (2.0, -1.0), (0.0, 0.0)] {
+            let o = Orbit {
+                target: [430.0, 915.0, 5.0],
+                distance: 80.0,
+                yaw,
+                pitch,
+                scene: None,
+            };
+            let volume = o.box_volume(lo, hi, size);
+            // The fifth is the eye plane: ahead of the eye in, behind it out.
+            let (eye, ahead) = (o.eye(), o.ray(400.0, 300.0, size.x, size.y).1);
+            for (d, inside) in [(10.0, true), (-10.0, false)] {
+                let p = Point3::new(
+                    eye[0] + ahead[0] * d,
+                    eye[1] + ahead[1] * d,
+                    eye[2] + ahead[2] * d,
+                );
+                let (q, n) = volume[4];
+                assert_eq!((p - q).dot(n) > 0.0, inside, "{yaw} {pitch}: {d}");
+            }
+            let (other_lo, other_hi) = (egui::pos2(lo.x, hi.y), egui::pos2(hi.x, lo.y));
+            for (a, b) in [(hi, lo), (other_lo, other_hi), (other_hi, other_lo)] {
+                assert_eq!(o.box_volume(a, b, size), volume, "{a} {b}");
+            }
+            let holds = |p: Point3| volume.iter().all(|(q, n)| (p - *q).dot(*n) >= 0.0);
+            let at = |x: f32, y: f32, d: f64| {
+                let (e, dir) = o.ray(x, y, size.x, size.y);
+                Point3::new(e[0] + dir[0] * d, e[1] + dir[1] * d, e[2] + dir[2] * d)
+            };
+            for d in [0.5, 80.0, 5000.0] {
+                for (x, y) in [
+                    (101.0, 151.0),
+                    (499.0, 399.0),
+                    (300.0, 275.0),
+                    (101.0, 399.0),
+                ] {
+                    assert!(holds(at(x, y, d)), "{yaw} {pitch}: in ({x}, {y}) at {d}");
+                    assert!(!holds(at(x, y, -d)), "{yaw} {pitch}: behind ({x}, {y})");
+                }
+                for (x, y) in [
+                    (99.0, 275.0),
+                    (501.0, 275.0),
+                    (300.0, 149.0),
+                    (300.0, 401.0),
+                ] {
+                    assert!(!holds(at(x, y, d)), "{yaw} {pitch}: out ({x}, {y}) at {d}");
+                }
             }
         }
     }

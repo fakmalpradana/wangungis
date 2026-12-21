@@ -1113,7 +1113,7 @@ fn edit_a_group_in_place_through_the_app() {
 
     d.key(K::Space);
     d.click([4.5, 4.0, 3.0]);
-    d.app.on_picked(|s, t, n| s.group(t, n).map(drop));
+    d.app.on_picked(|s, t, n| s.group(t, n).map(Some));
     assert_eq!(d.app.error, None);
 
     // A member of a closed group is out of reach.
@@ -2693,7 +2693,7 @@ fn select_delete_and_group_through_the_app() {
     d.hold(egui::Modifiers::NONE);
     assert_eq!(d.app.tool.picked_nodes().unwrap().1.len(), 2);
 
-    d.app.on_picked(|s, t, n| s.group(t, n).map(drop));
+    d.app.on_picked(|s, t, n| s.group(t, n).map(Some));
     assert_eq!(d.app.error, None);
     assert_eq!(d.counts().0, 2, "two solids in one group");
 
@@ -2767,7 +2767,7 @@ fn outliner_through_the_app() {
 
     d.key(K::Space);
     d.click([4.5, 4.0, 3.0]);
-    d.app.on_picked(|s, t, n| s.group(t, n).map(drop));
+    d.app.on_picked(|s, t, n| s.group(t, n).map(Some));
     assert_eq!(d.app.outline_rows.len(), 1, "a collapsed group");
     let group = d.app.outline_rows[0].clone();
     assert_eq!((group.kind, group.has_children), ("Grup", true));
@@ -4835,6 +4835,20 @@ fn a_toolbar_group_moves_to_a_new_row() {
     assert_eq!(d.app.toolbar, toolbar::Layout::default());
     assert_eq!(toolbar::read(&file), toolbar::Layout::default());
 
+    // Two rows, with company in this one: every row is to be had.
+    d.app.toolbar = toolbar::Layout::parse("draw select\nmodify building cloud history group view");
+    d.frame(vec![]);
+    d.frame(vec![]);
+    d.buttons.clear();
+    grip_menu(&mut d, G::Draw);
+    let labels = [1, 2, 3].map(|r| tf("toolbar.to_row", &[&r]));
+    let offered = labels.map(|l| d.buttons.values().find(|b| b.0 == l).unwrap().1);
+    assert_eq!(offered, [true, true, true]);
+    d.key(egui::Key::Escape);
+    d.app.toolbar = toolbar::Layout::default();
+    d.frame(vec![]);
+    d.frame(vec![]);
+
     // One row: row 2 is the next new one, row 3 is not to be had.
     d.buttons.clear();
     grip_menu(&mut d, G::Draw);
@@ -4928,4 +4942,412 @@ fn a_toolbar_drag_dropped_outside_changes_nothing() {
     d.frame(vec![egui::Event::PointerMoved(strip)]);
     d.shot("toolbar-dragging", SCREEN);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The screen rectangle that holds the whole box `lo`..`hi`, with a margin.
+fn around(d: &Driver, lo: [f64; 3], hi: [f64; 3]) -> egui::Rect {
+    let mut r = egui::Rect::NOTHING;
+    for i in 0..8 {
+        r.extend_with(d.pixel(std::array::from_fn(|k| {
+            if i >> k & 1 == 0 { lo[k] } else { hi[k] }
+        })));
+    }
+    let r = r.expand(8.0);
+    assert!(
+        d.app.view_rect.contains_rect(r),
+        "{r} in {}",
+        d.app.view_rect
+    );
+    r
+}
+
+/// The two boxes of `two_boxes`.
+fn around_a(d: &Driver) -> egui::Rect {
+    around(d, [2.0, 2.0, 0.0], [7.0, 6.0, 3.0])
+}
+
+fn around_b(d: &Driver) -> egui::Rect {
+    around(d, [12.0, 2.0, 0.0], [17.0, 6.0, 6.0])
+}
+
+/// All of A and the near half of B.
+fn a_and_half_of_b(d: &Driver) -> egui::Rect {
+    let (a, b) = (around_a(d), around_b(d));
+    assert!(a.right() < b.left(), "{a} apart from {b}");
+    egui::Rect::from_min_max(
+        a.min.min(b.min),
+        egui::pos2(b.center().x, a.max.y.max(b.max.y)),
+    )
+}
+
+/// Presses at `from` and drags to `to`, without letting go.
+fn drag_to(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
+    // Later than a double click reaches.
+    d.time += 1.0;
+    d.frame(vec![egui::Event::PointerMoved(from)]);
+    d.frame(vec![pointer(from, egui::PointerButton::Primary, true)]);
+    d.frame(vec![egui::Event::PointerMoved(from.lerp(to, 0.5))]);
+    d.frame(vec![egui::Event::PointerMoved(to)]);
+}
+
+fn release(d: &mut Driver, at: egui::Pos2) {
+    d.frame(vec![pointer(at, egui::PointerButton::Primary, false)]);
+    d.frame(vec![]);
+}
+
+/// Left to right: what is wholly inside `r`.
+fn window_box(d: &mut Driver, r: egui::Rect) {
+    drag_to(d, r.min, r.max);
+    release(d, r.max);
+}
+
+/// Right to left: what `r` touches.
+fn crossing_box(d: &mut Driver, r: egui::Rect) {
+    drag_to(d, r.right_top(), r.left_bottom());
+    release(d, r.left_bottom());
+}
+
+fn picked(d: &Driver) -> Vec<kernel::NodeId> {
+    d.app.tool.picked_nodes().map_or_else(Vec::new, |p| p.1)
+}
+
+#[test]
+fn box_select_group_and_move() {
+    use egui::Key as K;
+    use kernel::NodeId as N;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    two_boxes(&mut d);
+    d.letter(K::Space, " ");
+    let both = around_a(&d).union(around_b(&d));
+
+    if std::env::var_os("WANGUNGIS_UI_SHOT").is_some() {
+        for (name, from, to) in [
+            ("box-window", both.min, both.max),
+            ("box-crossing", both.max, both.min),
+        ] {
+            drag_to(&mut d, from, to);
+            d.shot(name, SCREEN);
+            d.key(K::Escape);
+            release(&mut d, to);
+        }
+    }
+    window_box(&mut d, both);
+    assert_eq!(picked(&d).len(), 2);
+    assert_eq!(d.app.error, None);
+
+    d.key_with(K::G, COMMAND);
+    assert_eq!(d.app.error, None);
+    assert!(matches!(picked(&d)[..], [N::Group(_)]), "{:?}", picked(&d));
+    assert_eq!(d.counts().0, 2);
+
+    d.key_with(K::G, COMMAND | egui::Modifiers::SHIFT);
+    assert_eq!(d.app.error, None);
+    window_box(&mut d, both);
+    assert!(
+        matches!(picked(&d)[..], [N::Object(_), N::Object(_)]),
+        "{:?}",
+        picked(&d)
+    );
+
+    // The menu's Component does the same, and hands back the instance.
+    d.app.apply(&ctx, Action::MakeComponent);
+    d.frame(vec![]);
+    assert_eq!(d.app.error, None);
+    assert!(
+        matches!(picked(&d)[..], [N::Instance(_)]),
+        "{:?}",
+        picked(&d)
+    );
+    d.app.apply(&ctx, Action::Undo);
+
+    // The toolbar buttons do too, and what they make moves as one.
+    window_box(&mut d, both);
+    // The outliner of the undone group is still on record.
+    d.buttons.clear();
+    d.frame(vec![]);
+    d.click_at(d.button(t("toolbar.group")).center());
+    assert!(matches!(picked(&d)[..], [N::Group(_)]), "{:?}", picked(&d));
+    d.letter(K::M, "m");
+    d.click([4.5, 4.0, 3.0]);
+    d.key(K::ArrowRight);
+    d.hover([8.0, 4.0, 3.0]);
+    d.value("1");
+    let (lo, _) = d.app.bounds().unwrap();
+    close(lo, [3.0, 2.0, 0.0]);
+    close(d.extents(), [15.0, 4.0, 6.0]);
+}
+
+#[test]
+fn box_direction_and_modifiers() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    two_boxes(&mut d);
+    d.letter(K::Space, " ");
+    let partial = a_and_half_of_b(&d);
+    let (a, b) = (around_a(&d), around_b(&d));
+    let both = a.union(b);
+
+    window_box(&mut d, partial);
+    let only_a = picked(&d);
+    assert_eq!(only_a.len(), 1, "B is only partly inside");
+    crossing_box(&mut d, partial);
+    assert_eq!(picked(&d).len(), 2);
+
+    // Shift, read at the release, adds.
+    window_box(&mut d, a);
+    assert_eq!(picked(&d), only_a);
+    drag_to(&mut d, b.min, b.max);
+    d.hold(egui::Modifiers::SHIFT);
+    release(&mut d, b.max);
+    d.hold(egui::Modifiers::NONE);
+    assert_eq!(picked(&d).len(), 2);
+    window_box(&mut d, b);
+    let only_b = picked(&d);
+    assert_eq!(only_b.len(), 1);
+    assert_ne!(only_a, only_b);
+
+    // A click is still a click.
+    d.click([4.5, 4.0, 3.0]);
+    assert_eq!(picked(&d), only_a);
+    // A box without width or height takes nothing and changes nothing.
+    for to in [
+        egui::pos2(b.left(), b.bottom()),
+        egui::pos2(b.right(), b.top()),
+    ] {
+        drag_to(&mut d, b.min, to);
+        release(&mut d, to);
+        assert_eq!(picked(&d), only_a, "{to}");
+    }
+
+    // A shaky click is a click, however slow: no box from that little.
+    let on_b = d.pixel([14.5, 4.0, 6.0]);
+    for jitter in [egui::vec2(2.0, 2.0), egui::vec2(-2.0, -2.0)] {
+        for slow in [false, true] {
+            window_box(&mut d, a);
+            d.time += 1.0;
+            d.frame(vec![egui::Event::PointerMoved(on_b)]);
+            d.frame(vec![pointer(on_b, egui::PointerButton::Primary, true)]);
+            d.frame(vec![egui::Event::PointerMoved(on_b + jitter)]);
+            if slow {
+                d.time += 1.0;
+                d.frame(vec![]);
+            }
+            release(&mut d, on_b + jitter);
+            let want = if slow { &only_a } else { &only_b };
+            assert_eq!(&picked(&d), want, "{jitter} slow: {slow}");
+            assert_eq!(d.app.error, None);
+            assert_eq!(d.app.notice, None);
+        }
+    }
+    window_box(&mut d, a);
+
+    // Alt + drag orbits and picks nothing, also when Alt goes up mid-drag.
+    let view = d.app.orbit;
+    d.hold(egui::Modifiers::ALT);
+    drag_to(&mut d, both.min, both.center());
+    d.hold(egui::Modifiers::NONE);
+    d.frame(vec![egui::Event::PointerMoved(both.max)]);
+    release(&mut d, both.max);
+    assert_ne!(d.app.orbit.yaw, view.yaw);
+    assert_eq!(picked(&d), only_a);
+    d.app.orbit = view;
+    d.frame(vec![]);
+    // Alt held only after the box started does not turn the camera under it.
+    drag_to(&mut d, b.min, b.center());
+    d.hold(egui::Modifiers::ALT);
+    d.frame(vec![egui::Event::PointerMoved(b.max)]);
+    release(&mut d, b.max);
+    d.hold(egui::Modifiers::NONE);
+    assert_eq!(d.app.orbit, view);
+    assert_eq!(picked(&d), only_b);
+    window_box(&mut d, a);
+    assert_eq!(picked(&d), only_a);
+
+    // Esc, then moving on and letting go.
+    drag_to(&mut d, b.min, b.center());
+    d.key(K::Escape);
+    d.frame(vec![egui::Event::PointerMoved(b.max)]);
+    release(&mut d, b.max);
+    assert_eq!(picked(&d), only_a);
+    d.click([14.5, 4.0, 6.0]);
+    assert_eq!(picked(&d), only_b);
+    window_box(&mut d, a);
+    assert_eq!(picked(&d), only_a);
+
+    // Let go outside the window, or over a panel.
+    for out in [
+        egui::pos2(-50.0, 300.0),
+        egui::pos2(2000.0, 300.0),
+        egui::pos2(600.0, -50.0),
+        egui::pos2(600.0, 2000.0),
+        egui::pos2(d.screen.x - 20.0, 400.0),
+    ] {
+        assert!(!d.app.view_rect.contains(out), "{out}");
+        drag_to(&mut d, b.min, out);
+        release(&mut d, out);
+        assert_eq!(picked(&d), only_a, "{out}");
+        d.click([14.5, 4.0, 6.0]);
+        assert_eq!(picked(&d), only_b, "{out}");
+        window_box(&mut d, a);
+        assert_eq!(picked(&d), only_a, "{out}");
+    }
+    // The pointer leaves and comes back: that box is over.
+    drag_to(&mut d, b.min, b.center());
+    d.frame(vec![egui::Event::PointerGone]);
+    d.frame(vec![egui::Event::PointerMoved(b.max)]);
+    release(&mut d, b.max);
+    assert_eq!(picked(&d), only_a);
+    window_box(&mut d, b);
+    assert_eq!(picked(&d), only_b);
+
+    // A tool key mid-drag: the fresh Select holds nothing, and takes nothing.
+    drag_to(&mut d, both.min, both.center());
+    d.key(K::Space);
+    d.frame(vec![egui::Event::PointerMoved(both.max)]);
+    release(&mut d, both.max);
+    assert_eq!(picked(&d), []);
+    window_box(&mut d, a);
+    assert_eq!(picked(&d), only_a);
+
+    // A window that asks something opens mid-drag.
+    drag_to(&mut d, b.min, b.center());
+    d.app.apply(&ctx, Action::Quit);
+    assert!(d.app.leaving.is_some());
+    d.frame(vec![egui::Event::PointerMoved(b.max)]);
+    d.app.leaving = None;
+    release(&mut d, b.max);
+    assert_eq!(picked(&d), only_a);
+    window_box(&mut d, b);
+    assert_eq!(picked(&d), only_b);
+
+    // Undo mid-drag.
+    drag_to(&mut d, both.min, both.center());
+    d.key_with(K::Z, COMMAND);
+    d.frame(vec![egui::Event::PointerMoved(both.max)]);
+    release(&mut d, both.max);
+    assert_eq!(picked(&d), []);
+    d.key_with(K::Z, COMMAND | egui::Modifiers::SHIFT);
+    window_box(&mut d, a);
+    assert_eq!(picked(&d).len(), 1);
+
+    // No box with another tool.
+    d.letter(K::T, "t");
+    window_box(&mut d, both);
+    assert!(d.app.boxing.is_none());
+    d.letter(K::Space, " ");
+    assert_eq!(picked(&d), []);
+
+    // From another side the screen box still takes what is under it.
+    d.app.apply(&ctx, Action::View(0));
+    d.frame(vec![]);
+    let (a, b) = (around_a(&d), around_b(&d));
+    window_box(&mut d, a);
+    let top_a = picked(&d);
+    assert_eq!(top_a.len(), 1);
+    d.app.orbit.yaw = 0.7;
+    d.app.orbit.pitch = 1.0;
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let (a, b2) = (around_a(&d), around_b(&d));
+    assert_ne!(b, b2);
+    window_box(&mut d, b2);
+    let turned_b = picked(&d);
+    assert_eq!(turned_b.len(), 1);
+    assert_ne!(turned_b, top_a);
+    crossing_box(&mut d, a.union(b2));
+    assert_eq!(picked(&d).len(), 2);
+}
+
+#[test]
+fn a_box_over_two_tiles_says_what_stayed_out() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(K::R, "r");
+    d.click([1.0, 1.0, 0.0]);
+    d.hover([2.0, 2.0, 0.0]);
+    d.value("800;10");
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    d.click([790.0, 40.0, 0.0]);
+    d.hover([795.0, 45.0, 0.0]);
+    d.value("10;10");
+    assert_eq!(d.app.tile_count(), 2);
+    for at in [[400.0, 6.0, 0.0], [795.0, 45.0, 0.0]] {
+        d.letter(K::P, "p");
+        d.click(at);
+        d.value("3");
+    }
+    assert_eq!(d.counts().0, 2);
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    d.letter(K::Space, " ");
+    let all = d.app.view_rect.shrink(4.0);
+    crossing_box(&mut d, all);
+    assert_eq!(picked(&d).len(), 1);
+    assert_eq!(d.app.notice.as_deref(), Some(t("status.box_one_tile")));
+    assert_eq!(d.app.error, None);
+    assert!(d.text.contains(t("status.box_one_tile")));
+}
+
+#[test]
+fn grouping_a_drawing_says_why() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.letter(K::Space, " ");
+    assert!(!d.app.menu_state(&ctx).group, "nothing picked");
+    d.click([4.5, 4.0, 0.0]);
+    assert!(matches!(
+        d.app.tool.selected(),
+        Some(wangungis_tools::tool::Target::Region { .. })
+    ));
+    // The menu offers it, to say why not.
+    assert!(d.app.menu_state(&ctx).group);
+    assert!(!d.app.menu_state(&ctx).delete);
+
+    let why = Some(t("error.group_drawing").to_owned());
+    for label in ["toolbar.group", "toolbar.component"] {
+        d.app.error = None;
+        d.click_at(d.button(t(label)).center());
+        assert_eq!(d.app.error, why, "{label}");
+    }
+    d.app.error = None;
+    d.key_with(K::G, COMMAND);
+    assert_eq!(d.app.error, why);
+    d.app.error = None;
+    d.app.apply(&ctx, Action::MakeComponent);
+    assert_eq!(d.app.error, why);
+}
+
+/// A text box has the keyboard: the grouping keys leave the model alone.
+#[test]
+fn grouping_keys_stay_out_of_a_text_box() {
+    use egui::Key as K;
+    use kernel::NodeId as N;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    two_boxes(&mut d);
+    d.letter(K::Space, " ");
+    let both = around_a(&d).union(around_b(&d));
+    window_box(&mut d, both);
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    assert!(ctx.text_edit_focused());
+    assert!(!d.app.menu_state(&ctx).group);
+    d.key_with(K::G, COMMAND);
+    assert!(matches!(picked(&d)[..], [N::Object(_), N::Object(_)]));
 }

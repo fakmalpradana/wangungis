@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "انقر على كائن لتحديده. Shift + نقر يضيف إلى التحديد.",
+  "tool.hint.select": "انقر كائنًا أو اسحب مربعًا للتحديد. Shift يضيف إلى التحديد.",
   "tool.hint.line_start": "انقر على نقطة البداية.",
   "tool.hint.line_locked": "مقفل على {0}. انقر أو اكتب طولاً. {1}",
   "tool.hint.lock_change": "مفتاح سهم يغيّر القفل.",
@@ -218,6 +218,7 @@
   "status.unsaved": "غير محفوظ",
   "status.editing": "قيد التحرير: {0}",
   "status.guide_made": "أُنشئ خط إرشادي: خط وردي، ويلتصق به الالتقاط.",
+  "status.box_one_tile": "حُددت كائنات بلاطة واحدة فقط؛ لم تُضمَّن كائنات البلاطات الأخرى.",
   "status.exported": "صُدِّر إلى {0}",
   "status.exported_3dtiles": "تم تصدير {1} بلاطة كـ 3D Tiles إلى {0}",
   "status.exported_skipped": "صُدِّر إلى {0}. تم تخطي {1} من المجسمات لأنها مفتوحة أو تنهار على شبكة 1 مم.",
@@ -257,6 +258,7 @@
   "error.lang_not_saved": "تعذّر تذكّر اللغة: {0}",
   "error.pick_first": "حدّد كائناً أولاً بأداة تحديد (Space).",
   "error.pick_one_tile": "تحديد كائنات من عدة بلاطات في آن واحد",
+  "error.group_drawing": "لا يمكن بعد تجميع رسم ثنائي الأبعاد. حوّله أولاً إلى مجسم باستخدام Push/Pull.",
   "panel.outliner": "المخطط",
   "panel.rename": "إعادة تسمية",
   "panel.tags": "الوسوم",

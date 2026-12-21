@@ -445,13 +445,13 @@ impl App {
             }
             Group::Group => {
                 if icon_button(ui, Icon::Group, t("toolbar.group"), false, true).clicked() {
-                    self.on_picked(|s, t, n| s.group(t, n).map(drop));
+                    self.group_picked(wangungis_tools::Scene::group);
                 }
                 if icon_button(ui, Icon::Component, t("toolbar.component"), false, true).clicked() {
-                    self.on_picked(|s, t, n| s.make_component(t, n).map(drop));
+                    self.group_picked(wangungis_tools::Scene::make_component);
                 }
                 if icon_button(ui, Icon::Dissolve, t("toolbar.dissolve"), false, true).clicked() {
-                    self.on_picked(|s, t, n| s.dissolve(t, n));
+                    self.dissolve_picked();
                 }
                 if icon_button(
                     ui,

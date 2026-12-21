@@ -30,6 +30,9 @@ pub enum Action {
     Undo,
     Redo,
     Delete,
+    Group,
+    MakeComponent,
+    Dissolve,
     Cut,
     Copy,
     Paste,
@@ -75,6 +78,9 @@ impl Action {
             Undo,
             Redo,
             Delete,
+            Group,
+            MakeComponent,
+            Dissolve,
             Cut,
             Copy,
             Paste,
@@ -212,6 +218,10 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         I(Item::new(Action::SelectAll, "menu.select_all").cmd(K::A)),
         Sep,
         I(Item::new(Action::Delete, "menu.delete")),
+        Sep,
+        I(Item::new(Action::Group, "toolbar.group").cmd(K::G)),
+        I(Item::new(Action::MakeComponent, "toolbar.component")),
+        I(Item::new(Action::Dissolve, "toolbar.dissolve").cmd_shift(K::G)),
     ];
     let mut view = vec![
         I(Item::new(Action::ZoomExtents, "toolbar.zoom_extents")),
@@ -293,6 +303,8 @@ pub struct Enabled {
     pub undo: bool,
     pub redo: bool,
     pub delete: bool,
+    /// Group and Component: also on for a drawing, which gets told why not.
+    pub group: bool,
 }
 
 impl Enabled {
@@ -301,7 +313,8 @@ impl Enabled {
             Action::Save => self.save,
             Action::Undo => self.undo,
             Action::Redo => self.redo,
-            Action::Delete => self.delete,
+            Action::Delete | Action::Dissolve => self.delete,
+            Action::Group | Action::MakeComponent => self.group,
             _ => true,
         }
     }
@@ -519,7 +532,13 @@ mod native {
                             }
                             if matches!(
                                 it.action,
-                                Action::Save | Action::Undo | Action::Redo | Action::Delete
+                                Action::Save
+                                    | Action::Undo
+                                    | Action::Redo
+                                    | Action::Delete
+                                    | Action::Group
+                                    | Action::MakeComponent
+                                    | Action::Dissolve
                             ) {
                                 b.gated.push((it.action, mi.clone()));
                             }
@@ -770,6 +789,8 @@ mod tests {
         assert_eq!(shortcut(K::Z, false), Some(Action::Undo));
         assert_eq!(shortcut(K::Z, true), Some(Action::Redo));
         assert_eq!(shortcut(K::S, true), Some(Action::SaveAs));
+        assert_eq!(shortcut(K::G, false), Some(Action::Group));
+        assert_eq!(shortcut(K::G, true), Some(Action::Dissolve));
         assert_eq!(shortcut(K::L, false), None);
     }
 
