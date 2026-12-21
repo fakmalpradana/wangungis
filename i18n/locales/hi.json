@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "टूलबार का विन्यास याद नहीं रखा जा सका: {0}",
   "error.lang_not_saved": "भाषा याद नहीं रखी जा सकी: {0}",
   "error.pick_first": "पहले चुनें (Space) से कोई ऑब्जेक्ट चुनें।",
+  "error.pick_one_tile": "एक साथ कई टाइलों के ऑब्जेक्ट चुनना",
   "panel.outliner": "रूपरेखा",
   "panel.rename": "नाम बदलें",
   "panel.tags": "टैग",

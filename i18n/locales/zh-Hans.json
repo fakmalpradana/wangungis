@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "无法记住工具栏布局：{0}",
   "error.lang_not_saved": "无法记住语言：{0}",
   "error.pick_first": "请先用选择 (Space) 选取一个对象。",
+  "error.pick_one_tile": "同时选择多个瓦片中的对象",
   "panel.outliner": "大纲",
   "panel.rename": "重命名",
   "panel.tags": "标签",

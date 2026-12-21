@@ -1113,7 +1113,7 @@ fn edit_a_group_in_place_through_the_app() {
 
     d.key(K::Space);
     d.click([4.5, 4.0, 3.0]);
-    d.app.on_picked(|s, t, n| s.group(t, n));
+    d.app.on_picked(|s, t, n| s.group(t, n).map(drop));
     assert_eq!(d.app.error, None);
 
     // A member of a closed group is out of reach.
@@ -2693,7 +2693,7 @@ fn select_delete_and_group_through_the_app() {
     d.hold(egui::Modifiers::NONE);
     assert_eq!(d.app.tool.picked_nodes().unwrap().1.len(), 2);
 
-    d.app.on_picked(|s, t, n| s.group(t, n));
+    d.app.on_picked(|s, t, n| s.group(t, n).map(drop));
     assert_eq!(d.app.error, None);
     assert_eq!(d.counts().0, 2, "two solids in one group");
 
@@ -2767,7 +2767,7 @@ fn outliner_through_the_app() {
 
     d.key(K::Space);
     d.click([4.5, 4.0, 3.0]);
-    d.app.on_picked(|s, t, n| s.group(t, n));
+    d.app.on_picked(|s, t, n| s.group(t, n).map(drop));
     assert_eq!(d.app.outline_rows.len(), 1, "a collapsed group");
     let group = d.app.outline_rows[0].clone();
     assert_eq!((group.kind, group.has_children), ("Grup", true));

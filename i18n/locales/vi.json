@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "Không thể ghi nhớ bố cục thanh công cụ: {0}",
   "error.lang_not_saved": "Không thể ghi nhớ ngôn ngữ: {0}",
   "error.pick_first": "Hãy chọn một đối tượng trước bằng Chọn (Space).",
+  "error.pick_one_tile": "chọn đối tượng từ nhiều ô cùng lúc",
   "panel.outliner": "Dàn ý",
   "panel.rename": "Đổi tên",
   "panel.tags": "Thẻ",

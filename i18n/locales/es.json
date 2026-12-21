@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "No se puede recordar la disposición de la barra de herramientas: {0}",
   "error.lang_not_saved": "No se puede recordar el idioma: {0}",
   "error.pick_first": "Selecciona primero un objeto con Seleccionar (Space).",
+  "error.pick_one_tile": "seleccionar objetos de varias teselas a la vez",
   "panel.outliner": "Esquema",
   "panel.rename": "Renombrar",
   "panel.tags": "Etiquetas",

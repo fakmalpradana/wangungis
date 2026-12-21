@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "도구 모음 배치를 기억할 수 없습니다: {0}",
   "error.lang_not_saved": "언어를 기억할 수 없습니다: {0}",
   "error.pick_first": "먼저 선택 (Space)으로 개체를 고르세요.",
+  "error.pick_one_tile": "여러 타일의 객체를 한 번에 선택하기",
   "panel.outliner": "아웃라이너",
   "panel.rename": "이름 바꾸기",
   "panel.tags": "태그",

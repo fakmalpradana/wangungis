@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "無法記住工具列配置：{0}",
   "error.lang_not_saved": "無法記住語言：{0}",
   "error.pick_first": "請先用選取 (Space) 選取一個物件。",
+  "error.pick_one_tile": "同時選取多個圖磚中的物件",
   "panel.outliner": "大綱",
   "panel.rename": "重新命名",
   "panel.tags": "標籤",

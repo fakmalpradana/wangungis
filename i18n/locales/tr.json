@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "Araç çubuğu düzeni hatırlanamıyor: {0}",
   "error.lang_not_saved": "Dil hatırlanamıyor: {0}",
   "error.pick_first": "Önce Seç (Space) ile bir nesne seçin.",
+  "error.pick_one_tile": "birden çok karodaki nesneleri aynı anda seçmek",
   "panel.outliner": "Ana hat",
   "panel.rename": "Yeniden adlandır",
   "panel.tags": "Etiketler",

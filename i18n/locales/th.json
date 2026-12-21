@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "จดจำการจัดวางแถบเครื่องมือไม่ได้: {0}",
   "error.lang_not_saved": "จดจำภาษาไม่ได้: {0}",
   "error.pick_first": "เลือกวัตถุก่อนด้วยเลือก (Space)",
+  "error.pick_one_tile": "การเลือกวัตถุจากหลายไทล์พร้อมกัน",
   "panel.outliner": "โครงร่าง",
   "panel.rename": "เปลี่ยนชื่อ",
   "panel.tags": "แท็ก",

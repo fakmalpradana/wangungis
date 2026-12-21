@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "Gagal mengingat susunan toolbar: {0}",
   "error.lang_not_saved": "Gagal mengingat bahasa: {0}",
   "error.pick_first": "Pilih objek dulu dengan Pilih (Spasi).",
+  "error.pick_one_tile": "memilih objek dari beberapa tile sekaligus",
   "panel.outliner": "Outliner",
   "panel.rename": "Ubah nama",
   "panel.tags": "Tags",

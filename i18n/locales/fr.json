@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "Impossible de mémoriser la disposition de la barre d'outils : {0}",
   "error.lang_not_saved": "Impossible de mémoriser la langue : {0}",
   "error.pick_first": "Sélectionnez d'abord un objet avec Sélectionner (Space).",
+  "error.pick_one_tile": "sélectionner des objets de plusieurs tuiles à la fois",
   "panel.outliner": "Structure",
   "panel.rename": "Renommer",
   "panel.tags": "Étiquettes",

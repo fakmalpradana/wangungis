@@ -256,6 +256,7 @@
   "error.toolbar_not_saved": "Cannot remember the toolbar layout: {0}",
   "error.lang_not_saved": "Cannot remember the language: {0}",
   "error.pick_first": "Select an object first with Select (Space).",
+  "error.pick_one_tile": "picking objects from several tiles at once",
   "panel.outliner": "Outliner",
   "panel.rename": "Rename",
   "panel.tags": "Tags",
