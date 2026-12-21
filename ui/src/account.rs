@@ -366,7 +366,8 @@ impl Account {
 
     pub fn sign_out(&mut self) {
         if let Some(s) = &self.store {
-            let _ = acct::logout(s);
+            // A token that could not be removed must not go unnoticed.
+            self.login_error = acct::logout(s).err().map(|e| error_text(&e));
         }
         self.epoch += 1;
         self.status = Status::SignedOut;

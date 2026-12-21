@@ -255,6 +255,7 @@ fn clock_one_hour_behind_server_is_valid() {
     let store = Store::open_with_file_secrets(tmp_dir("behind")).unwrap();
     *mock.device.lock().unwrap() = store.device_id().unwrap();
     store.set_refresh_token("rt-1").unwrap();
+    store.set_licence("x").unwrap();
     let local = now() - 3600; // token iat is `now()`: 1 h in the local future
     assert!(matches!(
         refresh(&cfg, &store, local).unwrap(),
@@ -325,6 +326,7 @@ fn redirect_is_an_error_and_body_is_not_resent() {
     cfg.url = format!("http://127.0.0.1:{port}");
     let store = Store::open_with_file_secrets(tmp_dir("redir")).unwrap();
     store.set_refresh_token("rt-1").unwrap();
+    store.set_licence("x").unwrap();
     assert!(refresh(&cfg, &store, now()).is_err());
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(hits.load(SeqCst), 1);
@@ -422,6 +424,55 @@ fn refresh_ok_then_revoked() {
 }
 
 #[test]
+fn a_late_refresh_answer_does_not_touch_a_newer_session() {
+    let (cfg, mock) = spawn_mock();
+    let store = Store::open_with_file_secrets(tmp_dir("late")).unwrap();
+    // Signed in again while the old token was being refused: the new session stays.
+    login_ok(&cfg, &store, &mock);
+    let new = token(&store.device_id().unwrap(), now(), now() + 1000);
+    let (s, n) = (store.clone(), new.clone());
+    *mock.revoked.lock().unwrap() = true;
+    *mock.during_refresh.lock().unwrap() = Some(Box::new(move || {
+        s.set_refresh_token("rt-2").unwrap();
+        s.set_licence(&n).unwrap();
+    }));
+    assert!(matches!(
+        refresh(&cfg, &store, now()).unwrap(),
+        Status::Valid(_)
+    ));
+    assert_eq!(store.refresh_token().unwrap().as_deref(), Some("rt-2"));
+    assert_eq!(store.licence().unwrap(), Some(new));
+
+    // Signed out while a good answer was on its way: it does not sign in again.
+    *mock.revoked.lock().unwrap() = false;
+    store.set_refresh_token("rt-1").unwrap();
+    let s = store.clone();
+    *mock.during_refresh.lock().unwrap() = Some(Box::new(move || logout(&s).unwrap()));
+    assert_eq!(refresh(&cfg, &store, now()).unwrap(), Status::SignedOut);
+    assert_eq!(store.licence().unwrap(), None);
+}
+
+#[test]
+fn a_token_left_behind_by_a_sign_out_does_not_sign_in_again() {
+    let (cfg, mock) = spawn_mock();
+    let store = Store::open_with_file_secrets(tmp_dir("left")).unwrap();
+    login_ok(&cfg, &store, &mock);
+    logout(&store).unwrap();
+    // As if the keychain had refused the delete. The server would still take it.
+    store.set_refresh_token("rt-1").unwrap();
+    assert_eq!(refresh(&cfg, &store, now()).unwrap(), Status::SignedOut);
+    assert_eq!(store.licence().unwrap(), None);
+    // An expired licence is still a session: coming back online renews it.
+    login_ok(&cfg, &store, &mock);
+    let old = token(&store.device_id().unwrap(), 1, 2);
+    store.set_licence(&old).unwrap();
+    assert!(matches!(
+        refresh(&cfg, &store, now()).unwrap(),
+        Status::Valid(_)
+    ));
+}
+
+#[test]
 fn network_failure() {
     // A port nobody listens on.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -440,6 +491,7 @@ fn network_failure() {
     .unwrap();
     let store = Store::open_with_file_secrets(tmp_dir("net")).unwrap();
     store.set_refresh_token("rt-1").unwrap();
+    store.set_licence("x").unwrap();
     assert!(matches!(refresh(&cfg, &store, now()), Err(Error::Network)));
     // Offline state and the token survive.
     assert_eq!(store.refresh_token().unwrap().as_deref(), Some("rt-1"));

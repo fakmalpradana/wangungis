@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::client::{check, persist, unix_now};
+use crate::client::{check, clear_session, persist, session_lock, unix_now};
 use crate::config::Config;
 use crate::error::Error;
 use crate::http::{Verb, call, json, ok_body};
@@ -234,10 +234,12 @@ pub fn login(
     let now = unix_now();
     let licence = check(cfg, store, &r.licence, now)?;
     // Refresh token first: a licence without one would read as signed in but never refresh.
-    store.set_refresh_token(&r.refresh_token)?;
-    if let Err(e) = persist(store, &r.licence, now) {
-        let _ = store.clear_refresh_token();
-        let _ = store.clear_licence();
+    let _lock = session_lock();
+    let saved = store
+        .set_refresh_token(&r.refresh_token)
+        .and_then(|()| persist(store, &r.licence, now));
+    if let Err(e) = saved {
+        let _ = clear_session(store);
         return Err(e);
     }
     if let Some(email) = &r.email {

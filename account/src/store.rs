@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::error::Error;
 
 const CLOCK_SLACK: u64 = 300;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const SERVICE: &str = "wangungis";
 
 #[derive(Debug, Clone, Copy)]
 enum Secrets {
@@ -155,17 +157,38 @@ impl Store {
     pub fn set_refresh_token(&self, token: &str) -> Result<(), Error> {
         match self.secrets {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            Secrets::Keychain => self
-                .entry()?
-                .set_password(token)
-                .map_err(|e| Error::Io(e.to_string())),
+            Secrets::Keychain => {
+                // An entry made by another build cannot be updated in place.
+                #[cfg(target_os = "macos")]
+                self.clear_refresh_token()?;
+                self.entry()?
+                    .set_password(token)
+                    .map_err(|e| Error::Io(e.to_string()))
+            }
             Secrets::File => write_atomic(&self.dir.join("session"), token),
         }
     }
 
     pub fn clear_refresh_token(&self) -> Result<(), Error> {
         match self.secrets {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            // macOS ties an entry to the binary that made it, so after an app update
+            // `delete_credential`, which reads the secret first, is refused, and it hides
+            // a failed delete. The system tool deletes without reading. No secret is passed.
+            #[cfg(target_os = "macos")]
+            Secrets::Keychain => {
+                const NOT_FOUND: i32 = 44;
+                let out = std::process::Command::new("/usr/bin/security")
+                    .args(["delete-generic-password", "-s", SERVICE, "-a"])
+                    .arg(self.device_id()?)
+                    .output()?;
+                if out.status.success() || out.status.code() == Some(NOT_FOUND) {
+                    return Ok(());
+                }
+                // Not stdout: it describes the entry.
+                let why = String::from_utf8_lossy(&out.stderr);
+                Err(Error::Io(why.trim().to_string()))
+            }
+            #[cfg(target_os = "windows")]
             Secrets::Keychain => match self.entry()?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(Error::Io(e.to_string())),
@@ -176,7 +199,7 @@ impl Store {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn entry(&self) -> Result<keyring::Entry, Error> {
-        keyring::Entry::new("wangungis", &self.device_id()?).map_err(|e| Error::Io(e.to_string()))
+        keyring::Entry::new(SERVICE, &self.device_id()?).map_err(|e| Error::Io(e.to_string()))
     }
 }
 

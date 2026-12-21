@@ -1,3 +1,4 @@
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -22,6 +23,13 @@ pub struct Device {
     pub name: String,
     pub last_seen: u64,
     pub current: bool,
+}
+
+/// Held while the stored session changes, so that a refresh answer, a sign-in and a
+/// sign-out on different threads do not mix their writes. Never held during a network call.
+pub(crate) fn session_lock() -> MutexGuard<'static, ()> {
+    static SESSION: Mutex<()> = Mutex::new(());
+    SESSION.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn unix_now() -> u64 {
@@ -79,6 +87,11 @@ fn require_token(store: &Store) -> Result<String, Error> {
 
 /// POST /licence/refresh. `Error::Network` means keep the offline status.
 pub fn refresh(cfg: &Config, store: &Store, sys_now: u64) -> Result<Status, Error> {
+    // No licence file: signed out, even if a token could not be removed at the time.
+    let before = store.licence()?;
+    if before.is_none() {
+        return Ok(Status::SignedOut);
+    }
     let Some(rt) = store.refresh_token()? else {
         return Ok(Status::SignedOut);
     };
@@ -88,8 +101,15 @@ pub fn refresh(cfg: &Config, store: &Store, sys_now: u64) -> Result<Status, Erro
         Verb::Post(Some(body)),
         None,
     )?;
+    // A sign-out or a new sign-in happened while we waited: this answer is about the old
+    // token and must not touch what is stored now. Both change the licence file; reading
+    // the token again could ask for keychain access twice.
+    let _lock = session_lock();
+    if store.licence()? != before {
+        return Ok(status(cfg, store, sys_now));
+    }
     if is_revoked(code, &text) {
-        logout(store)?;
+        clear_session(store)?;
         return Ok(Status::Revoked);
     }
     #[derive(Deserialize)]
@@ -143,6 +163,11 @@ pub fn delete_account(cfg: &Config, store: &Store) -> Result<(), Error> {
 
 /// Clears the local refresh token and licence only. The device stays registered server-side.
 pub fn logout(store: &Store) -> Result<(), Error> {
+    let _lock = session_lock();
+    clear_session(store)
+}
+
+pub(crate) fn clear_session(store: &Store) -> Result<(), Error> {
     let a = store.clear_refresh_token();
     let b = store.clear_licence();
     let c = store.clear_email();
