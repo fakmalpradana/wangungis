@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - The toolbar can be rearranged: drag the dotted grip in front of a group (Select, Draw, Modify, Building, Point cloud, History, Group, View) to another place or to a second or third row. Right-clicking a grip moves the group to a row without dragging, and View > Reset toolbar brings the default back. The layout is remembered per user in `~/.wangungis/toolbar`.
 - Box selection with the Select tool: drag left to right to take what is wholly inside the box, right to left to also take what it touches; Shift adds. Esc or letting go outside the view cancels. One tile at a time, and the status bar says when others were left out.
 - Group, Component and Explode are in the Edit menu, with Cmd/Ctrl+G (Group) and Cmd/Ctrl+Shift+G (Explode). A new group or component comes back selected. Grouping a 2D drawing now says why it cannot be done yet.
+- Move works on the parts of a 2D drawing: click a corner, a line or a region and only that moves, staying on the drawing's plane, while the lines attached to it follow. With things selected first, Move takes all of them, from a base point anywhere, as one undo step.
+
+### Changed
+- Clicking a 2D drawing with Move now lifts the corner, line or region clicked, not the whole drawing. A single shape such as a rectangle or circle still moves whole when its inside is clicked; there is no gesture yet that moves several joined regions at once (copying with C still takes them all). Solids, groups and components move as a whole, as before.
 
 ## [0.3.0] - unreleased
 

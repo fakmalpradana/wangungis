@@ -16,12 +16,12 @@ use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
 use crate::{
-    BooleanOp, EditError, GUIDE_REACH_M, HalfSpace, Hit, Movable, Paint, RoofKind, Scene,
-    mirroring_about,
+    BooleanOp, EditError, GUIDE_REACH_M, HalfSpace, Hit, Movable, Paint, PartKind, PartRef,
+    RoofKind, Scene, mirroring_about,
 };
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
-const MIN_LEN: f64 = 1e-4;
+pub(crate) const MIN_LEN: f64 = 1e-4;
 /// A point this close to a plane (m) lies on it.
 const ON_PLANE: f64 = 1e-6;
 /// Pick cone (rad) when choosing what to push: narrow, so a corner does not
@@ -232,9 +232,16 @@ enum State {
         moving: Option<Moving>,
         /// Edges of what a click would pick up.
         hover: Vec<(Point3, Point3)>,
+        /// The part a click would pick up, for the hint.
+        hover_part: Option<PartKind>,
+        /// Whole things carried over from Select: they move instead of what is
+        /// clicked, and stay picked.
+        picked: Option<(TileKey, Vec<NodeId>)>,
+        /// Their outline.
+        picked_lines: Vec<(Point3, Point3)>,
         copy: bool,
         /// The copy just made, which a typed count turns into an array.
-        last: Option<(Movable, Vec3)>,
+        last: Option<(Grab, Vec3)>,
     },
     Rotate {
         turning: Option<Turning>,
@@ -329,9 +336,81 @@ struct Mirroring {
     axis: Option<Axis>,
 }
 
+/// What Move has hold of.
+#[derive(Debug, Clone, PartialEq)]
+enum Grab {
+    Whole(Movable),
+    Nodes(TileKey, Vec<NodeId>),
+    Part(PartRef),
+}
+
+impl Grab {
+    /// What a click on `hit` takes: what Select had picked, else the part of a
+    /// drawing there, else (and always when copying) the whole thing.
+    fn at(
+        scene: &Scene,
+        hit: Option<&Hit>,
+        copy: bool,
+        picked: Option<&(TileKey, Vec<NodeId>)>,
+    ) -> Option<Grab> {
+        if let Some((tile, nodes)) = picked {
+            return Some(Grab::Nodes(*tile, nodes.clone()));
+        }
+        let hit = hit?;
+        if !copy && let Some(part) = scene.part_at(hit) {
+            return Some(Grab::Part(part));
+        }
+        scene.movable_at(hit).map(Grab::Whole)
+    }
+
+    /// Its edges, project-local. A part's are those once moved by `d`; a whole
+    /// thing's are where it stands, for the preview to shift.
+    fn lines(&self, scene: &Scene, d: Vec3) -> Vec<(Point3, Point3)> {
+        match self {
+            Grab::Whole(m) => scene.movable_lines(m),
+            Grab::Nodes(tile, nodes) => picked_outline(scene, *tile, nodes),
+            // Only its own points move: the attached lines stretch.
+            Grab::Part(p) => scene.part_lines(p, d),
+        }
+    }
+
+    /// Whether `hit` is on what moves, which it must not snap to.
+    fn holds(&self, scene: &Scene, hit: &Hit) -> bool {
+        match self {
+            Grab::Whole(m) => scene.movable_at(hit).as_ref() == Some(m),
+            Grab::Nodes(tile, nodes) => matches!(
+                scene.movable_at(hit),
+                Some(Movable::Node { tile: t, node }) if t == *tile && nodes.contains(&node)
+            ),
+            Grab::Part(p) => scene.on_part(p, hit),
+        }
+    }
+}
+
+fn picked_outline(scene: &Scene, tile: TileKey, nodes: &[NodeId]) -> Vec<(Point3, Point3)> {
+    nodes
+        .iter()
+        .flat_map(|&node| scene.movable_lines(&Movable::Node { tile, node }))
+        .collect()
+}
+
+/// The outline of what stays picked, once a move has put it elsewhere: their
+/// ids last through a move, their places do not.
+fn refresh_picked(
+    scene: &Scene,
+    picked: Option<&(TileKey, Vec<NodeId>)>,
+    lines: &mut Vec<(Point3, Point3)>,
+) {
+    if let Some((tile, nodes)) = picked {
+        *lines = picked_outline(scene, *tile, nodes);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Moving {
-    what: Movable,
+    what: Grab,
+    /// The snap it was taken at, so that the copy toggle can take it again.
+    hit: Option<Box<Hit>>,
     base: Point3,
     cursor: Option<Point3>,
     lock: Option<Axis>,
@@ -377,6 +456,14 @@ impl Lock {
             Lock::Normal(_) => t("tool.lock.normal").into(),
             Lock::Angle { name, degrees, .. } => tf("tool.lock.angle", &[&degrees, &name]),
         }
+    }
+}
+
+fn part_hint(kind: &PartKind) -> &'static str {
+    match kind {
+        PartKind::Point => t("tool.hint.move_point"),
+        PartKind::Edge => t("tool.hint.move_edge"),
+        PartKind::Face => t("tool.hint.move_face"),
     }
 }
 
@@ -847,8 +934,9 @@ fn next_point(
 }
 
 /// Where a moved thing's base point lands: a snap, the locked axis, or the
-/// horizontal plane through the base. It never snaps to itself: its faces and
-/// corners travel with it, and would pull it towards the eye.
+/// horizontal plane through the base; a part of a drawing stays on the drawing's
+/// plane. It never snaps to itself: its faces and corners travel with it, and
+/// would pull it towards the eye.
 // ponytail: a snap on itself hides whatever was behind it for that frame. Taking
 // the object out of its cell's index (`remove_object`) would fix that.
 fn move_point(
@@ -862,9 +950,7 @@ fn move_point(
         lock: m.lock.map(SnapLock::Axis),
         ..query(ray, aperture)
     };
-    let hit = scene
-        .snap(&q)
-        .filter(|h| scene.movable_at(h).as_ref() != Some(&m.what));
+    let hit = scene.snap(&q).filter(|h| !m.what.holds(scene, h));
     if let Some(h) = hit {
         return Some((h.snap.position, hit));
     }
@@ -872,7 +958,11 @@ fn move_point(
         let u = axis.unit();
         return Some((m.base + u * along_line(&ray, m.base, u)?, None));
     }
-    let plane = Plane::from_point_normal(m.base, Vec3::new(0.0, 0.0, 1.0)).ok()?;
+    let normal = match &m.what {
+        Grab::Part(p) => scene.part_normal(p)?,
+        _ => Vec3::new(0.0, 0.0, 1.0),
+    };
+    let plane = Plane::from_point_normal(m.base, normal).ok()?;
     ray_on_plane(&ray, &plane).map(|p| (p, None))
 }
 
@@ -1209,6 +1299,9 @@ impl Tool {
             State::Move {
                 moving: None,
                 hover: Vec::new(),
+                hover_part: None,
+                picked: None,
+                picked_lines: Vec::new(),
                 copy: false,
                 last: None,
             },
@@ -1433,8 +1526,20 @@ impl Tool {
             } => t("tool.hint.pushpull_keep"),
             State::PushPull { armed: None, .. } => t("tool.hint.pushpull_pick"),
             State::PushPull { .. } => t("tool.hint.pushpull_height"),
-            State::Move { moving: None, .. } => t("tool.hint.move_pick"),
-            State::Move { .. } => t("tool.hint.move_dest"),
+            State::Move {
+                moving: Some(m), ..
+            } => match &m.what {
+                Grab::Part(p) => part_hint(&p.kind),
+                _ => t("tool.hint.move_dest"),
+            },
+            State::Move {
+                picked: Some(_), ..
+            } => t("tool.hint.move_picked"),
+            State::Move {
+                hover_part: Some(kind),
+                ..
+            } => part_hint(kind),
+            State::Move { .. } => t("tool.hint.move_pick"),
             State::Rotate { turning: None, .. } => t("tool.hint.rotate_pick"),
             State::Rotate {
                 turning: Some(turning),
@@ -1648,24 +1753,31 @@ impl Tool {
         !found.is_empty()
     }
 
-    /// Push/Pull takes over what Select had picked. Any other tool ignores it.
+    /// Push/Pull and Move take over what Select had picked. Any other tool
+    /// ignores it.
     pub fn carry_selection(&mut self, scene: &Scene, from: Option<(TileKey, Vec<NodeId>)>) {
-        let State::PushPull {
-            picked,
-            picked_lines,
-            ..
-        } = &mut self.state
-        else {
+        let Some((tile, nodes)) = from.filter(|(_, nodes)| !nodes.is_empty()) else {
             return;
         };
-        let Some((tile, nodes)) = from else {
-            return;
-        };
-        *picked_lines = nodes
-            .iter()
-            .flat_map(|&node| scene.movable_lines(&Movable::Node { tile, node }))
-            .collect();
-        *picked = nodes.into_iter().map(|node| (tile, node)).collect();
+        match &mut self.state {
+            State::PushPull {
+                picked,
+                picked_lines,
+                ..
+            } => {
+                *picked_lines = picked_outline(scene, tile, &nodes);
+                *picked = nodes.into_iter().map(|node| (tile, node)).collect();
+            }
+            State::Move {
+                picked,
+                picked_lines,
+                ..
+            } => {
+                *picked_lines = picked_outline(scene, tile, &nodes);
+                *picked = Some((tile, nodes));
+            }
+            _ => return,
+        }
         self.refresh_lines();
     }
 
@@ -2811,6 +2923,9 @@ impl Tool {
         let State::Move {
             moving,
             hover,
+            hover_part,
+            picked,
+            picked_lines,
             copy,
             last,
         } = &mut self.state
@@ -2823,29 +2938,52 @@ impl Tool {
                     let next = move_point(scene, ray, m, aperture);
                     m.cursor = next.map(|n| n.0);
                     self.preview.snap = next.and_then(|n| n.1);
+                    // A whole thing keeps the lines it was lifted with: walking
+                    // thousands of buildings on every hover is too slow.
+                    if let Grab::Part(p) = &m.what {
+                        let d = m.cursor.map_or(Vec3::new(0.0, 0.0, 0.0), |c| c - m.base);
+                        m.lines = scene.part_lines(p, d);
+                    }
                 }
                 None => {
                     let hit = scene.snap(&query(ray, aperture));
                     self.preview.snap = hit;
-                    *hover = hit
-                        .and_then(|h| scene.movable_at(&h))
-                        .map_or_else(Vec::new, |m| scene.movable_lines(&m));
+                    // What is picked is already shown.
+                    let what = hit
+                        .filter(|_| picked.is_none())
+                        .and_then(|h| Grab::at(scene, Some(&h), *copy, None));
+                    *hover_part = match &what {
+                        Some(Grab::Part(p)) => Some(p.kind.clone()),
+                        _ => None,
+                    };
+                    *hover =
+                        what.map_or_else(Vec::new, |w| w.lines(scene, Vec3::new(0.0, 0.0, 0.0)));
                 }
             },
             Input::Click(ray) => match moving {
                 None => {
-                    if let Some(hit) = scene.snap(&query(ray, aperture))
-                        && let Some(what) = scene.movable_at(&hit)
+                    let hit = scene.snap(&query(ray, aperture));
+                    // With things picked any point will do, the ground among them.
+                    let base = hit.map(|h| h.snap.position).or_else(|| {
+                        picked.as_ref()?;
+                        let up = Vec3::new(0.0, 0.0, 1.0);
+                        let ground = Plane::from_point_normal(Point3::ORIGIN, up).ok()?;
+                        ray_on_plane(&ray, &ground)
+                    });
+                    if let Some(base) = base
+                        && let Some(what) = Grab::at(scene, hit.as_ref(), *copy, picked.as_ref())
                     {
                         *moving = Some(Moving {
-                            lines: scene.movable_lines(&what),
+                            lines: what.lines(scene, Vec3::new(0.0, 0.0, 0.0)),
                             what,
-                            base: hit.snap.position,
+                            hit: hit.map(Box::new),
+                            base,
                             cursor: None,
                             lock: None,
                         });
                         *last = None;
                         hover.clear();
+                        *hover_part = None;
                     }
                 }
                 Some(m) => {
@@ -2854,6 +2992,7 @@ impl Tool {
                         if Self::finish_move(scene, m, delta, *copy, last)? {
                             *moving = None;
                             *copy = false;
+                            refresh_picked(scene, picked.as_ref(), picked_lines);
                         }
                     }
                 }
@@ -2869,16 +3008,23 @@ impl Tool {
                         Some(axis) => axis.unit(),
                         None => toward.normalized().map_err(|_| needs("error.aim_first"))?,
                     };
-                    let m = moving.as_mut().expect("matched above");
                     if Self::finish_move(scene, m, dir * len, *copy, last)? {
                         *moving = None;
                         *copy = false;
+                        refresh_picked(scene, picked.as_ref(), picked_lines);
                     }
                 }
                 (None, Some(v @ (Vcb::Copies(_) | Vcb::Divide(_)))) => {
                     let (what, step) = last.as_ref().ok_or(needs("error.copy_first"))?;
                     let (n, part) = typed_array(v).expect("matched above");
-                    scene.respace_copy(what, &Transform::translation(*step * part), n)?;
+                    let step = Transform::translation(*step * part);
+                    match what {
+                        Grab::Whole(m) => scene.respace_copy(m, &step, n)?,
+                        Grab::Nodes(tile, nodes) => scene.respace_nodes(*tile, nodes, &step, n)?,
+                        // A copy always takes the whole thing.
+                        Grab::Part(_) => return Err(needs("error.copy_first")),
+                    }
+                    refresh_picked(scene, picked.as_ref(), picked_lines);
                 }
                 _ => return Err(needs("error.move_needs_distance")),
             },
@@ -2891,7 +3037,19 @@ impl Tool {
                     };
                 }
             }
-            Input::ToggleCopy => *copy = !*copy,
+            Input::ToggleCopy => {
+                *copy = !*copy;
+                if let Some(m) = moving
+                    && let Some(what) = Grab::at(scene, m.hit.as_deref(), *copy, picked.as_ref())
+                {
+                    let d = m.cursor.map_or(Vec3::new(0.0, 0.0, 0.0), |c| c - m.base);
+                    m.lines = what.lines(scene, d);
+                    m.what = what;
+                }
+                // The next hover says again what a click would take.
+                hover.clear();
+                *hover_part = None;
+            }
             Input::ClickAdd(_) | Input::LockNormal | Input::Cancel => {}
         }
         Ok(())
@@ -2904,16 +3062,23 @@ impl Tool {
         m: &Moving,
         delta: Vec3,
         copy: bool,
-        last: &mut Option<(Movable, Vec3)>,
+        last: &mut Option<(Grab, Vec3)>,
     ) -> Result<bool, EditError> {
         if delta.length() < MIN_LEN {
             return Ok(false);
         }
+        let t = Transform::translation(delta);
+        match &m.what {
+            Grab::Whole(w) if copy => scene.copy(w, &t, NonZeroU32::MIN)?,
+            Grab::Whole(w) => scene.transform(w, &t)?,
+            Grab::Nodes(tile, nodes) if copy => {
+                scene.copy_nodes(*tile, nodes, &t, NonZeroU32::MIN)?
+            }
+            Grab::Nodes(tile, nodes) => scene.transform_nodes(*tile, nodes, &t)?,
+            Grab::Part(p) => scene.move_part(p, delta)?,
+        }
         if copy {
-            scene.copy(&m.what, &Transform::translation(delta), NonZeroU32::MIN)?;
             *last = Some((m.what.clone(), delta));
-        } else {
-            scene.transform(&m.what, &Transform::translation(delta))?;
         }
         Ok(true)
     }
@@ -3454,10 +3619,20 @@ impl Tool {
                     }
                 },
             },
-            State::Move { moving, hover, .. } => match moving {
-                None => hover.clone(),
+            State::Move {
+                moving,
+                hover,
+                picked_lines,
+                ..
+            } => match moving {
+                None => hover.iter().chain(picked_lines).copied().collect(),
                 Some(m) => {
-                    let d = m.cursor.map_or(Vec3::new(0.0, 0.0, 0.0), |c| c - m.base);
+                    // A part's lines are already where the cursor puts them.
+                    let d = match m.what {
+                        Grab::Part(_) => None,
+                        _ => m.cursor.map(|c| c - m.base),
+                    };
+                    let d = d.unwrap_or(Vec3::new(0.0, 0.0, 0.0));
                     let mut lines: Vec<_> = m.lines.iter().map(|(a, b)| (*a + d, *b + d)).collect();
                     lines.extend(m.cursor.map(|c| (m.base, c)));
                     lines

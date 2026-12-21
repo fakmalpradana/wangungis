@@ -7,6 +7,8 @@
 //! when a ray first passes near them; results are merged across cells by the
 //! same priority Hew uses inside one scene.
 
+mod part;
+pub use part::{PartKind, PartOwner, PartRef};
 pub mod tool;
 pub mod vcb;
 
@@ -152,6 +154,15 @@ fn kernel_err<E: fmt::Debug>(e: E) -> EditError {
     EditError::Kernel(text)
 }
 
+/// A move of a drawing that Hew cannot draw reads as one sentence, not as
+/// Hew's own words.
+fn shape_err(e: kernel::DocumentError) -> EditError {
+    match e {
+        kernel::DocumentError::Sketch(_) => EditError::Unsupported("error.part_shape"),
+        other => kernel_err(other),
+    }
+}
+
 /// A visible top-level solid of the tile (no group member, no definition member,
 /// not hidden by a user or a tag, not an operand an earlier boolean consumed).
 fn combinable(doc: &Document, object: ObjectId) -> bool {
@@ -245,6 +256,27 @@ fn planes_coincide(p: &Plane, q: &Plane) -> bool {
     let anchor = Point3::ORIGIN + p.normal() * (-p.signed_distance(Point3::ORIGIN));
     (p.normal() - q.normal()).length() < kernel::tol::NORMAL_DIRECTION
         && q.signed_distance(anchor).abs() <= kernel::tol::PLANE_DIST
+}
+
+/// Whether `p` lies on the segment `a`–`b`.
+fn on_segment(p: Point3, a: Point3, b: Point3) -> bool {
+    let (u, v) = (b - a, p - a);
+    let t = (v.dot(u) / u.dot(u)).clamp(0.0, 1.0);
+    (v - u * t).length() <= IN_PLANE
+}
+
+/// Refuses tile-local points of `key` past the tile or project bound.
+fn check_reach(key: TileKey, points: impl IntoIterator<Item = Point3>) -> Result<(), EditError> {
+    let c = key.center();
+    for p in points {
+        let reach_m = p.x.hypot(p.y);
+        if reach_m > KERNEL_FRAME_BOUND_M {
+            return Err(EditError::OutOfTile { tile: key, reach_m });
+        }
+        let q = onset(p, c);
+        check_local([q.x, q.y, q.z]).map_err(|_| EditError::OutOfProject)?;
+    }
+    Ok(())
 }
 
 /// The solids on `plane` that a drawing may split.
@@ -1948,7 +1980,11 @@ impl Scene {
                 if !existed {
                     self.project.tiles.remove(&key);
                 }
-                return Err(kernel_err(e));
+                return Err(if label == "move" {
+                    shape_err(e)
+                } else {
+                    kernel_err(e)
+                });
             }
         };
         // Segments lying on existing edges change nothing: Hew records no step,
@@ -2270,11 +2306,7 @@ impl Scene {
                 let (report, _) = doc
                     .draft(*plane, None, &objects, "erase", |sk| {
                         // Drafting may have split it where other drawing meets it.
-                        let on = |p: Point3| {
-                            let (u, v) = (*b - *a, p - *a);
-                            let t = (v.dot(u) / u.dot(u)).clamp(0.0, 1.0);
-                            (v - u * t).length() <= IN_PLANE
-                        };
+                        let on = |p: Point3| on_segment(p, *a, *b);
                         let pieces: Vec<_> = sk
                             .edges()
                             .iter()
@@ -2318,20 +2350,98 @@ impl Scene {
                 segments.iter().flat_map(|(a, b)| [*a, *b]).collect()
             }
         };
-        let c = key.center();
-        let local = tile_transform(step, c);
+        let local = tile_transform(step, key.center());
         for _ in 0..count {
             for p in &mut points {
                 *p = local.apply_point(*p);
-                let reach_m = p.x.hypot(p.y);
-                if reach_m > KERNEL_FRAME_BOUND_M {
-                    return Err(EditError::OutOfTile { tile: key, reach_m });
-                }
-                let q = onset(*p, c);
-                check_local([q.x, q.y, q.z]).map_err(|_| EditError::OutOfProject)?;
             }
+            check_reach(key, points.iter().copied())?;
         }
         Ok(())
+    }
+
+    /// [`Scene::check_moved`] for every node of a list, which it returns without
+    /// repeats.
+    fn check_moved_nodes(
+        &self,
+        tile: TileKey,
+        nodes: &[NodeId],
+        step: &Transform,
+        count: u32,
+    ) -> Result<Vec<NodeId>, EditError> {
+        let mut once = Vec::with_capacity(nodes.len());
+        for &node in nodes {
+            if !once.contains(&node) {
+                self.check_moved(&Movable::Node { tile, node }, step, count)?;
+                once.push(node);
+            }
+        }
+        Ok(once)
+    }
+
+    /// Applies `t` (project-local) to several nodes of `tile` as one undo step.
+    pub fn transform_nodes(
+        &mut self,
+        tile: TileKey,
+        nodes: &[NodeId],
+        t: &Transform,
+    ) -> Result<(), EditError> {
+        let nodes = self.check_moved_nodes(tile, nodes, t, 1)?;
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let local = tile_transform(t, tile.center());
+        self.project
+            .tile_mut(tile)?
+            .transform_selection(&nodes, &[], &local)
+            .map_err(kernel_err)?;
+        self.record(tile);
+        Ok(())
+    }
+
+    /// Makes `count` copies of several nodes, each `step` past the last, as one
+    /// undo step.
+    pub(crate) fn copy_nodes(
+        &mut self,
+        tile: TileKey,
+        nodes: &[NodeId],
+        step: &Transform,
+        count: NonZeroU32,
+    ) -> Result<(), EditError> {
+        let nodes = self.check_moved_nodes(tile, nodes, step, count.get())?;
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let local = tile_transform(step, tile.center());
+        self.project
+            .tile_mut(tile)?
+            .duplicate_nodes_array(&nodes, &local, count)
+            .map_err(kernel_err)?;
+        self.record(tile);
+        Ok(())
+    }
+
+    /// [`Scene::respace_copy`] for [`Scene::copy_nodes`].
+    pub(crate) fn respace_nodes(
+        &mut self,
+        tile: TileKey,
+        nodes: &[NodeId],
+        step: &Transform,
+        count: NonZeroU32,
+    ) -> Result<(), EditError> {
+        // With nothing to copy, `undo` would take back an unrelated edit.
+        if self
+            .check_moved_nodes(tile, nodes, step, count.get())?
+            .is_empty()
+        {
+            return Ok(());
+        }
+        self.undo()?;
+        let made = self.copy_nodes(tile, nodes, step, count);
+        if made.is_err() {
+            self.redo()?;
+        }
+        made
     }
 
     /// Applies `t` (project-local) to `m` as one undo step. It stays in its
