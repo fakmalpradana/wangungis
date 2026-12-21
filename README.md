@@ -1,8 +1,20 @@
-# WangunGIS
+<p align="center">
+  <img src="ui/assets/icon-256.png" width="128" height="128" alt="WangunGIS logo">
+</p>
+
+<h1 align="center">WangunGIS</h1>
+
+<p align="center">
+  Open-source desktop 3D modeler for buildings, LOD1 to LOD3.<br>
+  <a href="https://github.com/fakmalpradana/wangungis/releases">Download</a> ·
+  <a href="docs/user/">User guide (Indonesian)</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="ROADMAP.md">Roadmap</a>
+</p>
 
 WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LOD3. It follows a SketchUp-like workflow: draw faces, then Push/Pull them into solids. It runs on Windows, macOS and Linux from one Rust codebase (egui/eframe for the UI, wgpu for rendering). LAS point clouds can be imported and used as a reference to model on top of.
 
-**Status: pre-release / beta (v0.2.0, not yet published).** Expect rough edges, and keep backups of anything that matters.
+**Status: pre-release / beta (v0.3.0-rc.1).** Expect rough edges, and keep backups of anything that matters.
 
 ## Features
 
@@ -25,10 +37,17 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 **Units**
 - Typed values with units (`5;4`, `250cm`, `1500mm`, `10ft`); display unit selectable (m, mm, ft) and remembered
 
+**LOD2 roofs and solids**
+- Roof tool: flat, shed, gable, hip and mansard roofs, with a typed ridge height and optional eave overhang (`2.5;0.5`)
+- Hip, gable and shed roofs on any upright prism outline (L, T, U, H, courtyards), using a straight skeleton
+- Boolean tool: union, subtract and intersect two solids into one, in one undo step
+- File > Check model: geometry check with val3dity error codes, re-checked after each edit while the window is open
+
 **Point clouds**
 - Import `.las` with a progress window, cached for fast re-import
 - Snap to points while drawing, per-cloud point size, translate the cloud to align it
 - Slice box (clip to an area) to isolate one building
+- Show or hide each LAS class (ground, building, vegetation, ...) per cloud
 
 **Terrain**
 - Import a single-band GeoTIFF DEM (File > Import DEM) as a terrain surface, thinned by a grid step to at most 500,000 triangles, in one undo step
@@ -38,15 +57,20 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Entity Info panel lists the attributes of the selected building
 
 **Files**
-- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf` and CityJSON (`.city.json`)
+- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`, CityJSON 2.0 (`.city.json`, LOD1 and LOD2 with ground, wall and roof surfaces), CityGML 2.0 (`.gml`) and 3D Tiles 1.1 (a folder with `tileset.json`)
 - Autosave every 60 seconds with crash recovery, and prompts before discarding unsaved changes
 
 **Languages**
 - 16 UI languages. Indonesian and English are maintained; the other 14 are machine-translated drafts, marked with `*` in the language menu.
 
+**Account**
+- Official builds ask you to sign in with Google or GitHub (free). A sign-in stays valid offline for 7 days, and one account works on 2 devices; signing in on a third signs out the oldest. Help > Account lists your devices and lets you export or delete your account data.
+- While signed out, modelling is locked, but Save and Export always work: your projects are never held back.
+- Builds from source without the account settings (development builds, forks) run without a login. See [ADR-015](docs/adr/ADR-015-akun-lisensi.md) (Indonesian) and the privacy notice shown on the sign-in screen.
+
 ## Download and install
 
-Download the archive for your OS from the [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases) page. Archives are named `wangungis-<commit>-<os>.tar.gz` (Linux, macOS) or `.zip` (Windows), each with a matching `.sha256` file. Builds are unsigned.
+Pre-release builds (`-rc`) are for beta testing. Download the archive for your OS from the [GitHub Releases](https://github.com/fakmalpradana/wangungis/releases) page. Archives are named `wangungis-<commit>-<os>.tar.gz` (Linux, macOS) or `.zip` (Windows), each with a matching `.sha256` file. Builds are unsigned.
 
 Installers (`.dmg`, Windows setup `.exe`, `.deb`) are also on the Releases page; see the [installation guide](docs/user/instalasi.md) (Indonesian).
 
@@ -89,8 +113,11 @@ cargo build --release -p wangungis --locked
 - File dialogs on Windows and Linux have not been tested by a human yet.
 - Footprints: GeoJSON, Shapefile and DXF polygons only (no points or lines). In DXF only closed polylines and circles in model space count; blocks (`INSERT`), hatches and open lines are skipped, a polygon with a hole must be drawn as separate shapes, and the file carries no CRS, so you choose the EPSG. Blocks always start at z = 0: heights in the file are not read as elevation. A polygon whose rings touch itself, or that is too small, is skipped and counted in the status bar. The project CRS cannot be set after work exists, so a project with drawings but no CRS refuses the import; import into an empty project. Entity Info is read-only.
 - DEM: single-band GeoTIFF only, at most 100 million pixels and 500,000 triangles after thinning. Heights are used as they are (no vertical datum change), buildings are not placed on the terrain, and the file is read on the UI thread. Like footprints, it needs a project without work or with a CRS.
-- Point clouds: `.las` only (no `.laz`), X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), no per-class filtering, and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
+- Point clouds: `.las` only (no `.laz`), X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
 - 14 of the 16 UI languages are unreviewed machine drafts. Arabic is not laid out right-to-left.
+- Roofs: the mansard roof works on rectangular boxes only, with fixed proportions. A solid that already has a roof, a stepped top or a sloped side is refused by the Roof tool. Boolean results must be one closed solid, and both solids must be outside groups and in the same tile.
+- 3D Tiles: heights are ellipsoidal with no geoid correction, and there are no textures, feature attributes or levels of detail yet.
+- Sign-in needs an internet connection; after 7 days offline the app locks modelling until you are online again.
 - While a component is open for editing, its other copies are hidden.
 - You cannot draw on a plane that has geometry on the other side of a group boundary.
 - Paint is solid color only (no textures or transparency). Tags have no colors.
