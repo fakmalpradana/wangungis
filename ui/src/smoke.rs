@@ -4703,3 +4703,229 @@ fn a_narrow_window_scrolls_the_toolbar() {
         d.shot(&format!("toolbar-{}", screen.x), screen);
     }
 }
+
+/// Presses on the grip of `g` and drags to `to`, without letting go.
+fn drag_grip(d: &mut Driver, g: toolbar::Group, to: egui::Pos2) {
+    let from = grip(d, g).center();
+    d.frame(vec![egui::Event::PointerMoved(from)]);
+    d.frame(vec![pointer(from, egui::PointerButton::Primary, true)]);
+    d.frame(vec![egui::Event::PointerMoved(
+        from + egui::vec2(20.0, 4.0),
+    )]);
+    d.frame(vec![egui::Event::PointerMoved(to)]);
+    d.frame(vec![]);
+}
+
+fn drop_at(d: &mut Driver, at: egui::Pos2) {
+    d.frame(vec![pointer(at, egui::PointerButton::Primary, false)]);
+    // The release draws the old rows; rects of the new ones are read a frame later.
+    d.frame(vec![]);
+    d.frame(vec![]);
+}
+
+fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn grip(d: &Driver, g: toolbar::Group) -> egui::Rect {
+    d.ctx
+        .read_response(toolbar::grip_id(g))
+        .expect("the grip is drawn")
+        .rect
+}
+
+/// Where the "new row" strip is; only while a group is dragged.
+fn new_row(d: &Driver) -> egui::Rect {
+    d.ctx
+        .read_response(toolbar::new_row_id())
+        .expect("the new row strip is drawn")
+        .rect
+}
+
+fn grip_menu(d: &mut Driver, g: toolbar::Group) {
+    // The frame after a move still reports the old rects.
+    d.frame(vec![]);
+    let at = grip(d, g).center();
+    d.frame(vec![egui::Event::PointerMoved(at)]);
+    d.frame(vec![pointer(at, egui::PointerButton::Secondary, true)]);
+    d.frame(vec![pointer(at, egui::PointerButton::Secondary, false)]);
+    d.frame(vec![]);
+}
+
+fn dragging(d: &Driver) -> bool {
+    egui::DragAndDrop::has_any_payload(&d.ctx)
+}
+
+#[test]
+fn a_toolbar_group_moves_to_a_new_row() {
+    use toolbar::Group as G;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("toolbar");
+    let file = dir.join("data").join("toolbar");
+    d.app.toolbar_file = Some(file.clone());
+    // Wide enough for one row to end inside the window.
+    d.screen = egui::vec2(2000.0, 800.0);
+    d.frame(vec![]);
+    d.frame(vec![]);
+
+    // In front of the first group, then back to the end.
+    let first = grip(&d, G::Select);
+    drag_grip(&mut d, G::View, first.center());
+    drop_at(&mut d, first.center());
+    assert_eq!(d.app.toolbar.rows()[0][..2], [G::View, G::Select]);
+    let end = egui::pos2(d.screen.x - 2.0, first.center().y);
+    drag_grip(&mut d, G::View, end);
+    drop_at(&mut d, end);
+    assert_eq!(d.app.toolbar, toolbar::Layout::default());
+
+    let yaw = d.app.orbit.yaw;
+    drag_grip(&mut d, G::View, egui::pos2(600.0, 500.0));
+    assert!(dragging(&d));
+    let strip = new_row(&d).center();
+    d.frame(vec![egui::Event::PointerMoved(strip)]);
+    drop_at(&mut d, strip);
+    assert!(!dragging(&d), "nothing is left over");
+    assert_eq!(d.app.orbit.yaw, yaw, "the drag stays out of the view");
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.toolbar.rows().len(), 2);
+    assert_eq!(d.app.toolbar.rows()[1], [G::View]);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        d.app.toolbar.to_text()
+    );
+    assert!(grip(&d, G::View).min.y >= grip(&d, G::Select).max.y);
+
+    // Alone in the last row, a new row would change nothing: no strip for it.
+    drag_grip(&mut d, G::View, egui::pos2(600.0, 500.0));
+    assert!(d.ctx.read_response(toolbar::new_row_id()).is_none());
+    drop_at(&mut d, egui::pos2(600.0, 500.0));
+
+    // The grips are not mistaken for the controls named like their groups.
+    d.button(t("toolbar.group"));
+    d.button(t("menu.view"));
+
+    // Into the second row, after what is there.
+    let beside = egui::pos2(d.screen.x - 2.0, grip(&d, G::View).center().y);
+    drag_grip(&mut d, G::Group, beside);
+    drop_at(&mut d, beside);
+    assert_eq!(d.app.toolbar.rows()[1], [G::View, G::Group]);
+
+    // What a restart reads.
+    {
+        let Some(mut again) = Driver::start() else {
+            return;
+        };
+        again.app.toolbar = toolbar::read(&file);
+        again.frame(vec![]);
+        again.frame(vec![]);
+        assert_eq!(again.app.toolbar, d.app.toolbar);
+        assert!(grip(&again, G::View).min.y >= grip(&again, G::Select).max.y);
+    }
+
+    grip_menu(&mut d, G::View);
+    let reset = d.button(t("toolbar.reset"));
+    d.click_at(reset.center());
+    d.frame(vec![]);
+    assert_eq!(d.app.toolbar, toolbar::Layout::default());
+    assert_eq!(toolbar::read(&file), toolbar::Layout::default());
+
+    // One row: row 2 is the next new one, row 3 is not to be had.
+    d.buttons.clear();
+    grip_menu(&mut d, G::Draw);
+    let enabled = |d: &Driver, row: usize| {
+        let label = tf("toolbar.to_row", &[&row]);
+        d.buttons.values().find(|b| b.0 == label).unwrap().1
+    };
+    assert_eq!([1, 2, 3].map(|r| enabled(&d, r)), [true, true, false]);
+    let second = d.button(&tf("toolbar.to_row", &[&2]));
+    d.click_at(second.center());
+    d.frame(vec![]);
+    assert_eq!(d.app.toolbar.rows()[1], [G::Draw]);
+
+    // Alone in the last row: row 3 would only be row 2 again.
+    d.buttons.clear();
+    grip_menu(&mut d, G::Draw);
+    assert_eq!([1, 2, 3].map(|r| enabled(&d, r)), [true, true, false]);
+    d.key(egui::Key::Escape);
+    d.frame(vec![]);
+
+    // Alone in an earlier row: no new row by menu, but the strip reorders the rows.
+    d.app.toolbar = toolbar::Layout::parse("draw\nselect modify building cloud history group view");
+    d.frame(vec![]);
+    d.frame(vec![]);
+    d.buttons.clear();
+    grip_menu(&mut d, G::Draw);
+    assert_eq!([1, 2, 3].map(|r| enabled(&d, r)), [true, true, false]);
+    d.key(egui::Key::Escape);
+    d.frame(vec![]);
+    drag_grip(&mut d, G::Draw, egui::pos2(600.0, 500.0));
+    let strip = new_row(&d).center();
+    d.frame(vec![egui::Event::PointerMoved(strip)]);
+    drop_at(&mut d, strip);
+    assert_eq!(d.app.toolbar.rows()[1], [G::Draw]);
+
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::ResetToolbar);
+    assert_eq!(toolbar::read(&file), toolbar::Layout::default());
+
+    // A file that cannot be written is said so.
+    d.app.toolbar_file = Some(file.join("below-a-file"));
+    d.app.apply(&ctx, Action::ResetToolbar);
+    assert!(d.app.error.is_some());
+
+    d.app.error = None;
+    d.app.toolbar =
+        toolbar::Layout::parse("select draw modify\nbuilding cloud history\ngroup view");
+    d.shot("toolbar-three-rows", SCREEN);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_toolbar_drag_dropped_outside_changes_nothing() {
+    use toolbar::Group as G;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("toolbar-outside");
+    let file = dir.join("toolbar");
+    d.app.toolbar_file = Some(file.clone());
+    let (yaw, pitch) = (d.app.orbit.yaw, d.app.orbit.pitch);
+
+    // Over the view, then outside the window on every side.
+    for out in [
+        d.app.view_rect.center(),
+        egui::pos2(-50.0, 20.0),
+        egui::pos2(600.0, -50.0),
+        egui::pos2(2000.0, 40.0),
+        egui::pos2(600.0, 2000.0),
+    ] {
+        drag_grip(&mut d, G::Draw, out);
+        assert!(dragging(&d), "{out}");
+        drop_at(&mut d, out);
+        assert!(!dragging(&d), "{out}");
+        assert_eq!(d.app.toolbar, toolbar::Layout::default(), "{out}");
+    }
+
+    // Esc, then letting go where it would have landed.
+    drag_grip(&mut d, G::Draw, egui::pos2(600.0, 500.0));
+    let strip = new_row(&d).center();
+    d.frame(vec![egui::Event::PointerMoved(strip)]);
+    d.key(egui::Key::Escape);
+    assert!(!dragging(&d));
+    drop_at(&mut d, strip);
+    assert_eq!(d.app.toolbar, toolbar::Layout::default());
+
+    assert!(!file.exists(), "nothing was saved");
+    assert_eq!((d.app.orbit.yaw, d.app.orbit.pitch), (yaw, pitch));
+
+    drag_grip(&mut d, G::Draw, egui::pos2(600.0, 500.0));
+    let strip = new_row(&d).center();
+    d.frame(vec![egui::Event::PointerMoved(strip)]);
+    d.shot("toolbar-dragging", SCREEN);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

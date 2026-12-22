@@ -37,6 +37,7 @@ pub enum Action {
     Tool(usize),
     ZoomExtents,
     View(usize),
+    ResetToolbar,
     SetLang(Lang),
     Account,
     About,
@@ -79,6 +80,7 @@ impl Action {
             Paste,
             SelectAll,
             ZoomExtents,
+            ResetToolbar,
             Account,
             About,
             Quit,
@@ -221,6 +223,7 @@ pub fn tree(mac: bool) -> Vec<Menu> {
             .enumerate()
             .map(|(i, v)| I(Item::new(Action::View(i), v.0))),
     );
+    view.extend([Sep, I(Item::new(Action::ResetToolbar, "toolbar.reset"))]);
     // A single letter is a tool key: it stays in the label, not on a native
     // accelerator, which would take the letter from the text boxes.
     let tools = crate::TOOLS
