@@ -198,6 +198,40 @@ fn opening_ref(doc: &Document, tile: TileKey, id: ObjectId, back: FaceId) -> Opt
     })
 }
 
+/// The middle of the sideways span of a wall.
+fn middle(mesh: &Mesh, face: usize, frame: &Wall) -> f64 {
+    let (low, high) = corners(mesh, face)
+        .map(|p| frame.local(p)[0])
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), u| {
+            (a.min(u), b.max(u))
+        });
+    0.5 * (low + high)
+}
+
+/// The openings in the wall `face`, by their back faces.
+fn recesses<'a>(
+    doc: &'a Document,
+    object: ObjectId,
+    mesh: &'a Mesh,
+    face: usize,
+) -> impl Iterator<Item = (FaceId, Recess)> + 'a {
+    mesh.from.iter().enumerate().filter_map(move |(back, &id)| {
+        matches!(
+            face_label(doc, object, id),
+            Some(Surface::Window | Surface::Door)
+        )
+        .then(|| find(mesh, back).filter(|f| f.0 == face))
+        .flatten()
+        .map(|f| (id, f.1))
+    })
+}
+
+/// Where the middle of an opening `width` wide lines up with `r`: middle on
+/// middle, left side on left side, right on right.
+fn beside(r: &Recess, width: f64) -> [f64; 3] {
+    [0.5 * (r.u0 + r.u1), r.u0 + 0.5 * width, r.u1 - 0.5 * width]
+}
+
 /// What to paint the recesses just cut: they are the last faces of the mesh.
 struct Fresh {
     /// Index of each back face, and how many sides follow it: 3 for a notch.
@@ -226,8 +260,6 @@ impl Scene {
     /// Several of the same opening in one wall, as ONE undo step; one refused is
     /// all refused. Each sill comes from the height of its point, as in
     /// [`Scene::move_opening`].
-    // The array tool is its caller; so far only the test is.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn add_openings(
         &mut self,
         tile: TileKey,
@@ -241,6 +273,16 @@ impl Scene {
 
     /// Moves `o` within its wall, its middle to `at`. One undo step.
     pub fn move_opening(&mut self, o: &OpeningRef, at: Point3) -> Result<OpeningRef, EditError> {
+        self.place_opening(o, at, None)
+    }
+
+    /// [`Scene::move_opening`] with the sill given, when it was snapped to.
+    pub(crate) fn place_opening(
+        &mut self,
+        o: &OpeningRef,
+        at: Point3,
+        sill: Option<f64>,
+    ) -> Result<OpeningRef, EditError> {
         let (object, doc, now) = self.recognised(o)?;
         // Only the part along the wall moves anything. NaN is never close; it is
         // refused below.
@@ -264,7 +306,7 @@ impl Scene {
             .position(|&f| f == now.wall)
             .ok_or(CHANGED)?;
         let frame = wall(&filled, face).map_err(refusal)?;
-        let (moved, _) = cut_at(&filled, face, &frame, o.tile, at, &now.spec, None)?;
+        let (moved, _) = cut_at(&filled, face, &frame, o.tile, at, &now.spec, sill)?;
         let first = filled.faces.len();
         let fresh = Fresh {
             backs: vec![(first, moved.faces.len() - first - 1)],
@@ -302,6 +344,145 @@ impl Scene {
         }
         let doc = self.project.tiles.get(&hit.tile)?;
         opening_ref(doc, hit.tile, hit.source.object, face)
+    }
+
+    /// `o` as it is now; `None` once an edit, an undo or a redo has made the
+    /// ref stale, or where openings cannot be edited.
+    pub fn opening_now(&self, o: &OpeningRef) -> Option<OpeningRef> {
+        self.recognised(o).ok().map(|r| r.2)
+    }
+
+    /// The frame of the wall `o` is in, tile-local.
+    fn frame_of(&self, o: &OpeningRef) -> Option<Wall> {
+        let (object, ..) = self.recognised(o).ok()?;
+        wall_of(object, o.wall).ok().map(|w| w.2)
+    }
+
+    /// The edges of the recess of `o`, project-local.
+    pub(crate) fn opening_lines(&self, o: &OpeningRef) -> Vec<(Point3, Point3)> {
+        let Some(frame) = self.frame_of(o) else {
+            return Vec::new();
+        };
+        let c = o.tile.center();
+        let um = frame.local(o.at)[0];
+        let (w, h) = (0.5 * o.spec.width, 0.5 * o.spec.height);
+        let front = [(-w, -h), (w, -h), (w, h), (-w, h)].map(|(du, dz)| {
+            let p = frame.point(um + du, o.at.z + dz);
+            Point3::new(p.x + c[0], p.y + c[1], p.z + c[2])
+        });
+        let back = front.map(|p| p + frame.inward * o.spec.depth);
+        (0..4)
+            .flat_map(|k| {
+                let n = (k + 1) % 4;
+                [
+                    (front[k], front[n]),
+                    (back[k], back[n]),
+                    (front[k], back[k]),
+                ]
+            })
+            .collect()
+    }
+
+    /// The level unit vector square to the wall of `o`, into the solid.
+    pub(crate) fn wall_inward(&self, o: &OpeningRef) -> Option<Vec3> {
+        self.frame_of(o).map(|w| w.inward)
+    }
+
+    /// The part of `d` along the wall of `o`.
+    pub(crate) fn along_wall(&self, o: &OpeningRef, d: Vec3) -> Option<Vec3> {
+        let n = self.wall_inward(o)?;
+        Some(d - n * d.dot(n))
+    }
+
+    /// Whether `p` (project-local) is on the recess of `o`.
+    pub(crate) fn on_opening(&self, o: &OpeningRef, p: Point3) -> bool {
+        let Some(frame) = self.frame_of(o) else {
+            return false;
+        };
+        let c = o.tile.center();
+        let p = Point3::new(p.x - c[0], p.y - c[1], p.z - c[2]);
+        let u = frame.local(p)[0] - frame.local(o.at)[0];
+        let deep = (p - o.at).dot(frame.inward);
+        u.abs() <= 0.5 * o.spec.width + IN_PLANE
+            && (p.z - o.at.z).abs() <= 0.5 * o.spec.height + IN_PLANE
+            && deep >= -IN_PLANE
+            && deep <= o.spec.depth + IN_PLANE
+    }
+
+    /// Where `o`, dragged to `to`, lines up with its wall: sideways with the
+    /// middle of the wall, or its middle or a side with that of an opening;
+    /// upright with a sill, its own among them unless locked upright; each when `eye` sees it within `aperture`. Returns the middle and
+    /// the sill snapped to. `moving` leaves `o` itself out. Tile-local.
+    pub(crate) fn drag_snaps(
+        &self,
+        o: &OpeningRef,
+        to: Point3,
+        moving: bool,
+        (sideways, upright): (bool, bool),
+        eye: Point3,
+        aperture: f64,
+    ) -> (Point3, Option<f64>) {
+        let none = (to, None);
+        let Ok((object, doc, _)) = self.recognised(o) else {
+            return none;
+        };
+        let Ok((mesh, face, frame)) = wall_of(object, o.wall) else {
+            return none;
+        };
+        let low = lowest(&mesh, face);
+        let mut us = vec![middle(&mesh, face, &frame)];
+        let mut sills = Vec::new();
+        for (id, r) in recesses(doc, o.object, &mesh, face) {
+            let own = id == o.back;
+            // A door dragged along by hand stays on the floor.
+            if !own || sideways {
+                sills.push(r.z0 - low);
+            }
+            if !(own && moving) {
+                us.extend(beside(&r, o.spec.width));
+            }
+        }
+        let angle = |p: Point3| {
+            let (a, b) = (p - eye, to - eye);
+            a.cross(b).length().atan2(a.dot(b))
+        };
+        let um = frame.local(to)[0];
+        let u = us
+            .into_iter()
+            .filter(|_| sideways)
+            .map(|u| (angle(frame.point(u, to.z)), u))
+            .filter(|m| m.0 <= aperture)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(um, |m| m.1);
+        let over = 0.5 * o.spec.height;
+        let sill = sills
+            .into_iter()
+            .filter(|_| upright)
+            .map(|s| (angle(frame.point(um, low + s + over)), s))
+            .filter(|m| m.0 <= aperture)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|m| m.1);
+        (frame.point(u, sill.map_or(to.z, |s| low + s + over)), sill)
+    }
+
+    /// Replaces the one copy of `from` just made (the last undo step) by `count`
+    /// copies, each `step` further, as that same step. On refusal the first copy
+    /// stays. Returns the first.
+    pub(crate) fn respace_opening(
+        &mut self,
+        from: &OpeningRef,
+        step: Vec3,
+        count: u32,
+    ) -> Result<OpeningRef, EditError> {
+        let at: Vec<Point3> = (1..=count).map(|k| from.at + step * f64::from(k)).collect();
+        self.undo()?;
+        let made = self
+            .add_openings(from.tile, from.object, from.wall, &at, from.spec)
+            .and_then(|made| made.first().copied().ok_or(CHANGED));
+        if made.is_err() {
+            self.redo()?;
+        }
+        made
     }
 
     /// The solid `id`, if openings may be edited in it now.
@@ -397,14 +578,15 @@ impl Scene {
     }
 
     /// Where on `wall` an opening aimed at `at` may be drawn to, sideways only:
-    /// level with `point`, then level with the middle of the wall or a side of
-    /// another opening in it, the nearest that `ray` passes within `aperture`.
+    /// level with `point`, then level with the middle of the wall, or its middle
+    /// or a side, `width` apart, with that of another opening in it, the nearest that `ray` passes within `aperture`.
     /// Tile-local.
     pub(crate) fn opening_snaps(
         &self,
         (tile, object, wall): (TileKey, ObjectId, FaceId),
         at: Point3,
         point: Option<Point3>,
+        width: f64,
         ray: &PickRay,
         aperture: f64,
     ) -> [Option<Point3>; 2] {
@@ -416,20 +598,9 @@ impl Scene {
             return none;
         };
         let level = |u: f64| frame.point(u, at.z);
-        let (low, high) = corners(&mesh, face)
-            .map(|p| frame.local(p)[0])
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), u| {
-                (a.min(u), b.max(u))
-            });
-        let mut marks = vec![0.5 * (low + high)];
-        for (back, &id) in mesh.from.iter().enumerate() {
-            let labelled = matches!(
-                face_label(doc, object, id),
-                Some(Surface::Window | Surface::Door)
-            );
-            if labelled && let Some((_, r)) = find(&mesh, back).filter(|f| f.0 == face) {
-                marks.extend([r.u0, r.u1]);
-            }
+        let mut marks = vec![middle(&mesh, face, &frame)];
+        for (_, r) in recesses(doc, object, &mesh, face) {
+            marks.extend(beside(&r, width));
         }
         let near = ray.direction.normalized().ok().and_then(|dir| {
             marks
@@ -477,6 +648,12 @@ impl Scene {
     ) -> Result<Vec<OpeningRef>, EditError> {
         let doc = self.project.tiles.get(&tile).ok_or(CHANGED)?;
         let object = doc.object(old).ok_or(CHANGED)?;
+        // One that would not be known again, before anything reaches the palette.
+        if let Some(fresh) = &fresh
+            && fresh.backs.iter().any(|&(b, _)| find(&mesh, b).is_none())
+        {
+            return Err(refusal(RecessError::Failed));
+        }
         let from = mesh.from.clone();
         let still = Vec3::new(0.0, 0.0, 0.0);
         let scene = move_scene(doc, old, object, &BTreeSet::new(), still, mesh, false);

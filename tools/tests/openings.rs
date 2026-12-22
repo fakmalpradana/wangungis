@@ -1300,9 +1300,320 @@ mod tool {
         let mut t = Tool::window(APERTURE);
         typed(&mut t, &mut s, "0,5;0,3;2,5").unwrap();
         // Above it, so that no corner or edge of it is under the cursor.
-        feed(&mut t, &mut s, Input::Hover(at(12.6, 2.6)));
-        near(shown(&t).0, [12.5, 2.5]);
-        feed(&mut t, &mut s, Input::Hover(at(11.4, 2.6)));
-        near(shown(&t).0, [11.5, 2.5]);
+        // 0.5 wide: right on right, left on left, middle on middle.
+        for (x, want) in [(12.33, 12.25), (11.67, 11.75), (12.04, 12.0)] {
+            feed(&mut t, &mut s, Input::Hover(at(x, 2.6)));
+            near(shown(&t).0, [want, 2.5]);
+        }
+    }
+}
+
+/// Select, delete, move and copy an opening.
+mod edit {
+    use inference::Axis;
+    use inference::PickRay;
+    use wangungis_tools::tool::{Input, Tool};
+
+    use super::*;
+
+    const APERTURE: f64 = 0.01;
+
+    /// Level, square to the front wall (y = 10), 20 m away.
+    fn at(x: f64, z: f64) -> PickRay {
+        PickRay {
+            origin: Point3::new(x, -10.0, z),
+            direction: Vec3::new(0.0, 1.0, 0.0),
+        }
+    }
+
+    fn feed(t: &mut Tool, s: &mut Scene, input: Input) {
+        t.handle(s, input).unwrap();
+    }
+
+    fn typed(t: &mut Tool, s: &mut Scene, text: &str) -> Result<(), EditError> {
+        t.handle(s, Input::Typed(text.into()))
+    }
+
+    /// (middle x, sill) of every opening, left to right then bottom up.
+    fn places(s: &Scene) -> Vec<(i64, i64)> {
+        let mm = |v: f64| (v * 1000.0).round() as i64;
+        let mut out: Vec<_> = openings(s)
+            .iter()
+            .map(|o| (mm(o.at.x + o.tile.center()[0]), mm(o.spec.sill)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    fn click(s: &mut Scene, ray: PickRay) -> Tool {
+        let mut t = Tool::select(APERTURE);
+        feed(&mut t, s, Input::Click(ray));
+        t
+    }
+
+    /// Move holding what a click at `ray` selected.
+    fn carried(s: &mut Scene, ray: PickRay) -> Tool {
+        let select = click(s, ray);
+        assert!(select.selected_opening().is_some());
+        let mut t = Tool::move_tool(APERTURE);
+        t.carry_opening(s, select.selected_opening());
+        t
+    }
+
+    /// Clicks `from`, hovers and clicks `to`.
+    fn drag(t: &mut Tool, s: &mut Scene, from: PickRay, to: PickRay) -> Result<(), EditError> {
+        feed(t, s, Input::Click(from));
+        feed(t, s, Input::Hover(to));
+        t.handle(s, Input::Click(to))
+    }
+
+    fn one_window(x: f64) -> Scene {
+        let (mut s, ..) = house();
+        front(&mut s, x, window());
+        s
+    }
+
+    #[test]
+    fn the_back_face_selects_the_opening() {
+        let mut s = one_window(13.0);
+        let t = click(&mut s, at(13.2, 1.4));
+        let o = t.selected_opening().unwrap();
+        assert_eq!(Some(o), openings(&s).first().copied());
+        assert_eq!(t.selected(), None);
+        assert_eq!(t.picked_nodes(), None);
+        assert!(t.busy());
+        // Back and front rectangles, and the four joining edges.
+        let lines = &t.preview().lines;
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        assert!(lines.iter().all(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|p| p.y >= 10.0 - 1e-9 && p.y <= 10.1 + 1e-9)
+        }));
+
+        // The wall, and a side of the recess seen at a slant.
+        for ray in [
+            at(16.0, 1.4),
+            PickRay {
+                origin: Point3::new(3.55, 0.0, 1.5),
+                direction: Point3::new(13.6, 10.05, 1.5) - Point3::new(3.55, 0.0, 1.5),
+            },
+        ] {
+            let t = click(&mut s, ray);
+            assert_eq!(t.selected_opening(), None);
+            assert!(t.picked_nodes().is_some());
+        }
+        let mut t = click(&mut s, at(16.0, 1.4));
+        feed(&mut t, &mut s, Input::ClickAdd(at(13.0, 1.4)));
+        assert_eq!(t.selected_opening(), None);
+        let mut t = click(&mut s, at(13.0, 1.4));
+        feed(&mut t, &mut s, Input::ClickAdd(at(0.0, 30.0)));
+        assert!(t.selected_opening().is_some(), "Shift on nothing");
+        feed(&mut t, &mut s, Input::ClickAdd(at(13.0, 1.4)));
+        assert_eq!(t.selected_opening(), None);
+        assert!(t.picked_nodes().is_some(), "Shift takes the solid");
+    }
+
+    #[test]
+    fn delete_closes_the_wall() {
+        let mut s = one_window(13.0);
+        let t = click(&mut s, at(13.0, 1.4));
+        s.remove_opening(&t.selected_opening().unwrap()).unwrap();
+        assert!(openings(&s).is_empty());
+        assert_volume(&s, 240.0);
+    }
+
+    #[test]
+    fn move_slides_on_the_wall() {
+        let mut s = one_window(13.0);
+        let mut t = carried(&mut s, at(13.0, 1.4));
+        drag(&mut t, &mut s, at(13.0, 1.4), at(14.0, 1.7)).unwrap();
+        assert_eq!(places(&s), [(14000, 1200)]);
+        s.undo().unwrap();
+        assert_eq!(places(&s), [(13000, 900)], "one step");
+        s.redo().unwrap();
+        let mut t = carried(&mut s, at(14.0, 1.7));
+        // Again: the selection followed.
+        drag(&mut t, &mut s, at(14.0, 1.6), at(13.0, 1.6)).unwrap();
+        assert_eq!(places(&s), [(13000, 1200)]);
+        // Typed, along the cursor.
+        feed(&mut t, &mut s, Input::Click(at(13.0, 1.6)));
+        feed(&mut t, &mut s, Input::Hover(at(13.5, 1.6)));
+        typed(&mut t, &mut s, "2").unwrap();
+        assert_eq!(places(&s), [(15000, 1200)]);
+        // A lock along the wall's normal moves nothing and keeps the gesture.
+        feed(&mut t, &mut s, Input::Click(at(15.0, 1.6)));
+        feed(&mut t, &mut s, Input::LockAxis(Axis::Y));
+        feed(&mut t, &mut s, Input::Hover(at(16.0, 2.2)));
+        feed(&mut t, &mut s, Input::Click(at(16.0, 2.2)));
+        assert!(t.busy());
+        assert_eq!(places(&s), [(15000, 1200)]);
+        // Height only under Z.
+        feed(&mut t, &mut s, Input::LockAxis(Axis::Z));
+        feed(&mut t, &mut s, Input::Hover(at(16.0, 1.9)));
+        feed(&mut t, &mut s, Input::Click(at(16.0, 1.9)));
+        assert_eq!(places(&s), [(15000, 1500)]);
+    }
+
+    #[test]
+    fn move_snaps_and_refuses() {
+        let (mut s, ..) = house();
+        front(&mut s, 12.0, window());
+        let high = OpeningSpec {
+            sill: 1.3,
+            ..window()
+        };
+        front(&mut s, 18.0, high);
+        let mut t = carried(&mut s, at(12.0, 1.4));
+        // Near the wall's middle and the other sill.
+        drag(&mut t, &mut s, at(12.0, 1.5), at(14.93, 1.85)).unwrap();
+        assert_eq!(places(&s), [(15000, 1300), (18000, 1300)]);
+        let sills: Vec<_> = openings(&s).iter().map(|o| o.spec.sill).collect();
+        assert!((sills[0] - sills[1]).abs() < 1e-9, "{sills:?}");
+        // Over the other one.
+        drag(&mut t, &mut s, at(15.0, 1.9), at(17.45, 1.9)).unwrap_err();
+        assert!(t.busy(), "refused: still in hand");
+        feed(&mut t, &mut s, Input::Cancel);
+
+        let mut t = carried(&mut s, at(15.0, 1.9));
+        let before = s.project().save();
+        drag(&mut t, &mut s, at(15.0, 1.9), at(30.0, 1.9)).unwrap_err();
+        assert_eq!(s.project().save(), before);
+    }
+
+    #[test]
+    fn a_door_slides_along_the_floor() {
+        let (mut s, ..) = house();
+        front(&mut s, 12.0, door());
+        // A hand never drags level.
+        for (x, z) in [(13.0, 1.1), (14.0, 0.9)] {
+            let from = openings(&s)[0].at.x + openings(&s)[0].tile.center()[0];
+            let mut t = carried(&mut s, at(from, 1.0));
+            drag(&mut t, &mut s, at(from, 1.0), at(x, z)).unwrap();
+            assert_eq!(places(&s), [((x * 1000.0) as i64, 0)]);
+        }
+        // Its copy too.
+        let mut t = carried(&mut s, at(14.0, 1.0));
+        feed(&mut t, &mut s, Input::ToggleCopy);
+        drag(&mut t, &mut s, at(14.0, 1.0), at(17.0, 1.1)).unwrap();
+        assert_eq!(places(&s), [(14000, 0), (17000, 0)]);
+        typed(&mut t, &mut s, "/2").unwrap();
+        assert_eq!(places(&s), [(14000, 0), (15500, 0), (17000, 0)]);
+        assert_volume(&s, 240.0 - 3.0 * 0.9 * 2.1 * 0.1);
+    }
+
+    #[test]
+    fn c_copies_the_opening() {
+        let (mut s, key, o) = house();
+        let red = OpeningSpec {
+            color: Some(Rgba8::rgb(200, 0, 0)),
+            width: 0.8,
+            height: 0.8,
+            ..window()
+        };
+        let wall = facing(&s, key, o, FRONT);
+        s.add_opening(key, o, wall, local(key, [11.0, 10.0, 0.0]), red)
+            .unwrap();
+        let mut t = carried(&mut s, at(11.0, 1.3));
+        feed(&mut t, &mut s, Input::ToggleCopy);
+        drag(&mut t, &mut s, at(11.0, 1.3), at(13.0, 1.3)).unwrap();
+        assert_eq!(places(&s), [(11000, 900), (13000, 900)]);
+        assert!(openings(&s).iter().all(|o| o.spec.color == red.color));
+
+        typed(&mut t, &mut s, "3x").unwrap();
+        let three = [(11000, 900), (13000, 900), (15000, 900), (17000, 900)];
+        assert_eq!(places(&s), three);
+        typed(&mut t, &mut s, "4x").unwrap();
+        assert_eq!(places(&s).len(), 5);
+        typed(&mut t, &mut s, "/2").unwrap();
+        assert_eq!(places(&s), [(11000, 900), (12000, 900), (13000, 900)]);
+        // A row off the wall is refused whole.
+        let before = s.project().save();
+        typed(&mut t, &mut s, "9x").unwrap_err();
+        assert_eq!(s.project().save(), before);
+        typed(&mut t, &mut s, "2x").unwrap();
+        assert_eq!(places(&s).len(), 3);
+        s.undo().unwrap();
+        assert_eq!(places(&s), [(11000, 900)]);
+        typed(&mut t, &mut s, "3x").unwrap_err();
+    }
+
+    #[test]
+    fn a_window_is_copied_one_floor_up() {
+        let (mut s, ..) = scene_tall();
+        front(&mut s, 13.0, window());
+        let mut t = carried(&mut s, at(13.0, 1.4));
+        feed(&mut t, &mut s, Input::ToggleCopy);
+        feed(&mut t, &mut s, Input::Click(at(13.0, 1.4)));
+        feed(&mut t, &mut s, Input::LockAxis(Axis::Z));
+        feed(&mut t, &mut s, Input::Hover(at(13.0, 3.0)));
+        typed(&mut t, &mut s, "3").unwrap();
+        assert_eq!(places(&s), [(13000, 900), (13000, 3900)]);
+    }
+
+    #[test]
+    fn move_lines_up_with_the_window_below() {
+        // The one below: sides at x 13 and 15. The one moved is 1 m wide.
+        for (x, want) in [(13.42, 13.5), (14.08, 14.0), (14.6, 14.5)] {
+            let (mut s, ..) = scene_tall();
+            let wide = OpeningSpec {
+                width: 2.0,
+                ..window()
+            };
+            front(&mut s, 14.0, wide);
+            let high = OpeningSpec {
+                width: 1.0,
+                sill: 4.0,
+                ..window()
+            };
+            front(&mut s, 18.0, high);
+            let mut t = carried(&mut s, at(18.0, 4.5));
+            drag(&mut t, &mut s, at(18.0, 4.5), at(x, 4.5)).unwrap();
+            let want = (want * 1000.0) as i64;
+            assert!(places(&s).contains(&(want, 4000)), "{x}: {:?}", places(&s));
+        }
+    }
+
+    fn scene_tall() -> (Scene, TileKey, ObjectId) {
+        let mut s = scene();
+        s.add_footprints(&[Prism {
+            outer: vec![[10.0, 10.0], [20.0, 10.0], [20.0, 18.0], [10.0, 18.0]],
+            holes: vec![],
+            height: 6.0,
+            attrs: vec![],
+        }])
+        .unwrap();
+        let (key, o) = solids(&s)[0];
+        (s, key, o)
+    }
+
+    #[test]
+    fn undo_drops_a_stale_opening() {
+        let mut s = one_window(13.0);
+        let mut t = click(&mut s, at(13.0, 1.4));
+        s.undo().unwrap();
+        feed(&mut t, &mut s, Input::Hover(at(0.0, 0.0)));
+        assert_eq!(t.selected_opening(), None);
+        assert!(t.preview().lines.is_empty());
+
+        s.redo().unwrap();
+        let mut t = carried(&mut s, at(13.0, 1.4));
+        feed(&mut t, &mut s, Input::Click(at(13.0, 1.4)));
+        s.undo().unwrap();
+        feed(&mut t, &mut s, Input::Click(at(15.0, 1.4)));
+        assert!(openings(&s).is_empty());
+        assert_volume(&s, 240.0);
+    }
+
+    #[test]
+    fn move_without_a_selection_still_takes_the_face() {
+        let mut s = one_window(13.0);
+        let mut t = Tool::move_tool(APERTURE);
+        feed(&mut t, &mut s, Input::Hover(at(13.2, 1.3)));
+        assert_eq!(t.hint(), t_key("tool.hint.move_face"));
+    }
+
+    fn t_key(key: &'static str) -> String {
+        wangungis_i18n::t(key).to_owned()
     }
 }
