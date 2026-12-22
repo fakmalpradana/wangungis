@@ -5351,3 +5351,50 @@ fn grouping_keys_stay_out_of_a_text_box() {
     d.key_with(K::G, COMMAND);
     assert!(matches!(picked(&d)[..], [N::Object(_), N::Object(_)]));
 }
+
+#[test]
+fn move_a_drawn_corner_through_the_app() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([6.0, 5.0, 0.0]);
+    d.value("4;3");
+    let drawn = d.app.scene.project().save();
+    d.letter(K::M, "m");
+    d.hover([6.0, 5.0, 0.0]);
+    assert_eq!(d.app.tool.hint(), t("tool.hint.move_point"));
+    d.click([6.0, 5.0, 0.0]);
+    d.click([7.0, 6.0, 0.0]);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.tool.busy());
+    let [w, h, _] = d.extents();
+    assert!((w - 5.0).abs() < 0.1 && (h - 4.0).abs() < 0.1, "{w} {h}");
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(d.app.scene.project().save(), drawn);
+}
+
+#[test]
+fn box_selected_solids_move_together() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    two_boxes(&mut d);
+    d.letter(K::Space, " ");
+    let both = around_a(&d).union(around_b(&d));
+    window_box(&mut d, both);
+    assert_eq!(picked(&d).len(), 2);
+    let (lo, hi) = d.app.bounds().unwrap();
+    let before = d.app.scene.project().save();
+    d.letter(K::M, "m");
+    d.click([0.0, 0.0, 0.0]);
+    d.key(K::ArrowRight);
+    d.hover([8.0, 0.0, 0.0]);
+    d.value("2");
+    let (to_lo, to_hi) = d.app.bounds().unwrap();
+    close(to_lo, [lo[0] + 2.0, lo[1], lo[2]]);
+    close(to_hi, [hi[0] + 2.0, hi[1], hi[2]]);
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(d.app.scene.project().save(), before, "one step for both");
+}
