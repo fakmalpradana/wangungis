@@ -8,6 +8,8 @@
 //! same priority Hew uses inside one scene.
 
 mod deform;
+#[allow(dead_code)] // called by the Scene API that follows
+mod opening;
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
 pub mod tool;

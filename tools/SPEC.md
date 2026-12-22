@@ -144,6 +144,9 @@ Batas:
 - Mesh yang diterima masih harus dibangun kernel. Pemanggil harus menangani penolakan kernel tanpa mengubah apa pun.
 - Biaya: segitiga yang berubah diuji ke semua segitiga, dan titik yang digeser ke semua titik.
 
+## Ceruk bukaan (`opening`, internal)
+`cut(mesh, face, recess)` memotong ceruk persegi pada dinding datar tegak dan menambahkan face belakang lalu sisi-sisinya di akhir; `find` mengenali ceruk dari face belakangnya, dan `fill` mengembalikan mesh semula. `notch` berarti ambang tepat di titik terendah dinding: tepi bawah dinding dan face bawah ikut dicoak. Hasil `cut` dan `fill` selalu lolos `check` milik `deform`. Ditolak bila sisi atau kedalaman di bawah `MIN_SIDE_M`, keluar dari dinding, berjarak di bawah `MIN_SIDE_M` dari tepi dinding atau face lain, atau (untuk `notch`) tepi bawahnya tidak bertemu satu face mendatar yang menghadap ke bawah. Tanda permukaan lengkung tidak ada di `Mesh`, jadi pemanggil yang harus menolaknya.
+
 ## Batas sengaja (ponytail)
 - Push/Pull pada isi grup atau komponen yang tertutup menghasilkan `OutOfScope`.
 - Tile kosong hasil undo tetap ada di memori untuk redo, tetapi tidak ikut disimpan (`Project::occupied`).
