@@ -237,11 +237,11 @@ impl Scene {
             .object(id)
             .filter(|_| listed && in_scope(doc, node) && node_visible(doc, node))
             .ok_or(EditError::OutOfScope)?;
-        if session.is_some_and(|(_, open)| open.iter().any(|n| matches!(n, NodeId::Instance(_)))) {
-            return Err(EditError::Unsupported("error.move_in_component"));
-        }
         if object.watertight() != kernel::WatertightState::Watertight {
             return Err(EditError::Unsupported("error.move_failed"));
+        }
+        if session.is_some_and(|(_, open)| open.iter().any(|n| matches!(n, NodeId::Instance(_)))) {
+            return Err(EditError::Unsupported("error.move_in_component"));
         }
         Ok(object)
     }
@@ -399,7 +399,7 @@ impl Scene {
             .get(&p.tile)
             .ok_or(EditError::OutOfScope)?;
         let moved = corners(object, &p.points)
-            .ok_or_else(|| EditError::Kernel(wangungis_i18n::t("error.sketch_missing").into()))?;
+            .ok_or_else(|| EditError::Kernel(wangungis_i18n::t("error.object_missing").into()))?;
         if delta.length() < MIN_LEN {
             return Ok(());
         }
@@ -425,6 +425,25 @@ impl Scene {
             other => other,
         })?;
         Ok(())
+    }
+
+    /// Refuses a click on part of a solid in an open component, which would
+    /// otherwise lift the whole solid unasked.
+    pub(crate) fn check_part_at(&self, hit: &Hit) -> Result<(), EditError> {
+        let source = hit.snap.source.filter(|s| s.instance.is_none());
+        match source.map(|s| self.reshapable(hit.tile, s.object)) {
+            Some(Err(e @ EditError::Unsupported("error.move_in_component"))) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// `d` without what leads off the plane of the drawing `p` is part of. A
+    /// solid's part goes anywhere.
+    pub(crate) fn along_part(&self, p: &PartRef, d: Vec3) -> Vec3 {
+        match self.part_normal(p) {
+            Some(n) if matches!(p.owner, PartOwner::Sketch(_)) => d - n * d.dot(n),
+            _ => d,
+        }
     }
 
     /// The normal of the plane `p` moves in when nothing holds it: its

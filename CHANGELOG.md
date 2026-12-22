@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 - Clicking a 2D drawing with Move now lifts the corner, line or region clicked, not the whole drawing. A single shape such as a rectangle or circle still moves whole when its inside is clicked; there is no gesture yet that moves several joined regions at once (copying with C still takes them all). Groups, components and open surfaces such as terrain move as a whole, as before.
-- To move a whole solid, select it first (Space, click), then M. Clicking a solid with Move alone now takes the corner, edge or face under the cursor, where it used to take the solid.
+- To move a whole solid, select it first (Space, click), then M. Clicking a solid with Move alone now takes the corner, edge or face under the cursor, where it used to take the solid. Inside an open component, where solids cannot be reshaped yet, that click is refused with a message; selecting first works there too.
 
 ## [0.3.0] - unreleased
 

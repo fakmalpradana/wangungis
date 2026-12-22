@@ -1455,7 +1455,7 @@ fn a_corner_that_is_not_there_is_refused() {
     let part = solid_part(key, o, &[[14.0, 13.0, 3.5]]);
     assert_eq!(
         solid_refused(&mut s, &part, by(0.0, 0.0, 1.0)),
-        EditError::Kernel(t("error.sketch_missing").into())
+        EditError::Kernel(t("error.object_missing").into())
     );
     let none = solid_part(key, o, &[]);
     assert!(s.move_part(&none, by(0.0, 0.0, 1.0)).is_err());
@@ -2056,9 +2056,74 @@ fn an_open_group_gives_parts_and_an_open_component_does_not() {
     let (mut s, key, o) = a_box();
     let instance = s.make_component(key, &[NodeId::Object(o)]).unwrap();
     s.enter(key, instance).unwrap();
-    let h = hit(&mut s, [14.0, 10.0, 3.0]);
+    let corner = [14.0, 10.0, 3.0];
+    let h = hit(&mut s, corner);
     assert_eq!(s.part_at(&h), None);
-    assert!(s.movable_at(&h).is_some(), "the whole member, as before");
+    // A click says so, instead of taking the whole member.
+    let before = s.project().save();
+    let mut m = Tool::move_tool(APERTURE);
+    let (_, lines) = hovered(&mut m, &mut s, corner);
+    assert_eq!(lines, 0, "nothing shown that a click would refuse");
+    assert_eq!(
+        m.handle(&mut s, Input::Click(ray(corner))),
+        Err(EditError::Unsupported("error.move_in_component"))
+    );
+    assert!(!m.busy());
+    assert_eq!(s.project().save(), before);
+    // Copying it, and moving it once picked, still work.
+    m.handle(&mut s, Input::ToggleCopy).unwrap();
+    click(&mut m, &mut s, corner);
+    assert!(m.busy());
+    let mut pick = Tool::select(APERTURE);
+    click(&mut pick, &mut s, corner);
+    let mut m = Tool::move_tool(APERTURE);
+    m.carry_selection(&s, pick.picked_nodes());
+    click(&mut m, &mut s, corner);
+    assert!(m.busy());
+}
+
+/// C with a part in hand takes the whole solid, however deep the open group is.
+#[test]
+fn copying_a_part_in_a_nested_open_group_copies_the_solid() {
+    let (mut s, key, o) = a_box();
+    let inner = s.group(key, &[NodeId::Object(o)]).unwrap();
+    let outer = s.group(key, &[inner]).unwrap();
+    s.enter(key, outer).unwrap();
+    s.enter(key, inner).unwrap();
+    let mut m = Tool::move_tool(APERTURE);
+    click(&mut m, &mut s, [14.0, 10.0, 3.0]);
+    assert_eq!(m.hint(), t("tool.hint.move_point"));
+    m.handle(&mut s, Input::ToggleCopy).unwrap();
+    assert_eq!(m.hint(), t("tool.hint.move_dest"));
+    m.handle(&mut s, Input::LockAxis(Axis::X)).unwrap();
+    hover(&mut m, &mut s, [30.0, 10.0, 3.0]);
+    m.handle(&mut s, Input::Typed("8".into())).unwrap();
+    assert_spans(&s, &[(10.0, 14.0), (18.0, 22.0)]);
+}
+
+/// A typed distance is measured on the drawing's plane, also when the cursor
+/// rests on something high above it.
+#[test]
+fn a_typed_distance_ignores_the_height_of_the_snap() {
+    let mut s = square();
+    s.add_footprints(&[prism(
+        &[[20.0, 10.0], [22.0, 10.0], [22.0, 12.0], [20.0, 12.0]],
+        &[],
+        9.0,
+    )])
+    .unwrap();
+    let mut m = Tool::move_tool(APERTURE);
+    click(&mut m, &mut s, [14.0, 10.0, 0.0]);
+    assert_eq!(m.hint(), t("tool.hint.move_point"));
+    hover(&mut m, &mut s, [20.0, 10.0, 9.0]);
+    assert_eq!(snapped(&m).map(|s| s.0), Some(SnapKind::Endpoint));
+    m.handle(&mut s, Input::Typed("2".into())).unwrap();
+    let doc = s.project().tiles.values().next().unwrap();
+    let c = s.project().tiles.keys().next().unwrap().center();
+    let sk = doc.sketch(doc.visible_sketch_ids()[0]).unwrap();
+    let x = sk.vertices().values().map(|v| v.position.x + c[0]);
+    let x = x.fold(f64::MIN, f64::max);
+    assert!((x - 16.0).abs() < MM, "{x}");
 }
 
 #[test]

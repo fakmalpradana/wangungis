@@ -2950,7 +2950,7 @@ impl Tool {
                     self.preview.snap = hit;
                     // What is picked is already shown.
                     let what = hit
-                        .filter(|_| picked.is_none())
+                        .filter(|h| picked.is_none() && (*copy || scene.check_part_at(h).is_ok()))
                         .and_then(|h| Grab::at(scene, Some(&h), *copy, None));
                     *hover_part = match &what {
                         Some(Grab::Part(p)) => Some(p.kind.clone()),
@@ -2963,6 +2963,9 @@ impl Tool {
             Input::Click(ray) => match moving {
                 None => {
                     let hit = scene.snap(&query(ray, aperture));
+                    if let Some(hit) = hit.as_ref().filter(|_| picked.is_none() && !*copy) {
+                        scene.check_part_at(hit)?;
+                    }
                     // With things picked any point will do, the ground among them.
                     let base = hit.map(|h| h.snap.position).or_else(|| {
                         picked.as_ref()?;
@@ -3000,7 +3003,11 @@ impl Tool {
             Input::Typed(text) => match (&*moving, vcb::parse_in(&text, self.unit)) {
                 (Some(m), Some(Vcb::One(len))) => {
                     let cursor = m.cursor.ok_or(needs("error.aim_first"))?;
-                    let toward = cursor - m.base;
+                    let toward = match &m.what {
+                        // The cursor may rest on something off the drawing.
+                        Grab::Part(p) if m.lock.is_none() => scene.along_part(p, cursor - m.base),
+                        _ => cursor - m.base,
+                    };
                     // Under a lock the cursor only says which way along the axis:
                     // it may predate the lock.
                     let dir = match m.lock {

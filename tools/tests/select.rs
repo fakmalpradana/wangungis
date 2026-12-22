@@ -306,3 +306,21 @@ fn a_moved_instance_is_found_where_it_stands() {
         );
     }
 }
+
+/// The members of an open component are shown, and boxed, where the instance
+/// that was opened stands.
+#[test]
+fn a_box_takes_the_members_of_an_open_component_where_they_stand() {
+    let mut s = scene();
+    let (tile, a) = add_box(&mut s, 10.0, 10.0, 4.0, 3.0);
+    let node = s.make_component(tile, &[a]).unwrap();
+    let away = Transform::translation(Vec3::new(20.0, 0.0, 0.0));
+    s.transform(&Movable::Node { tile, node }, &away).unwrap();
+    s.enter(tile, node).unwrap();
+    for crossing in [false, true] {
+        let there = found(&s, &volume([29.0, 9.0], [35.0, 14.0]), crossing);
+        assert_eq!(there.len(), 1, "{crossing}");
+        let before = found(&s, &volume([9.0, 9.0], [15.0, 14.0]), crossing);
+        assert_eq!(before, [], "{crossing}");
+    }
+}
