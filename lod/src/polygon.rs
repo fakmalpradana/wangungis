@@ -537,10 +537,49 @@ fn cross3(a: P3, b: P3) -> P3 {
     ]
 }
 
+/// [`validate_closed`] plus what a roof solid must be: every face ground, a
+/// vertical wall or a roof not too steep, with at least one ground and one
+/// roof face.
+pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
+    let (mut has_ground, mut has_roof) = (false, false);
+    let low = p.positions.iter().fold(f64::INFINITY, |m, q| m.min(q[2]));
+    validate_closed(p, |unit, outer| {
+        // Semantics: ground, a vertical wall, or a roof not steeper than the
+        // builders allow. Between wall and roof is a roof that is too steep.
+        // `z` is finite here: the face area was.
+        let z = unit[2];
+        let fine = !(-GROUND_COS..ROOF_BUILD_MIN_Z).contains(&z) || z.abs() <= WALL_MAX_Z;
+        // Ground only: the soffit of an overhang looks down too, but sits
+        // above the lowest point.
+        has_ground |= z < -GROUND_COS
+            && outer
+                .iter()
+                .all(|&i| p.positions[i][2] - low <= crate::semantics::GROUND_LEVEL_M);
+        has_roof |= z >= ROOF_BUILD_MIN_Z;
+        match (fine, z > 0.0) {
+            (true, _) => Ok(()),
+            (false, true) => Err(RoofError::TooSteep),
+            (false, false) => Err(RoofError::Invalid),
+        }
+    })?;
+    // A ridge so high that every roof face is within `WALL_MAX_Z` of
+    // vertical passes the per-face check as "wall": no roof is left.
+    if !has_ground {
+        return Err(RoofError::Invalid);
+    }
+    if !has_roof {
+        return Err(RoofError::TooSteep);
+    }
+    Ok(())
+}
+
 /// The SPEC invariants: every loop has distinct points, every directed edge is
 /// used once and its reverse once, faces are planar (holes included) and not
 /// degenerate, no unused or duplicate points, positive volume.
-pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
+pub(crate) fn validate_closed(
+    p: &Polyhedron,
+    mut face_check: impl FnMut(P3, &[usize]) -> Result<(), RoofError>,
+) -> Result<(), RoofError> {
     let np = p.positions.len();
     if p.faces.len() != p.face_holes.len()
         || np < 4
@@ -561,8 +600,6 @@ pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
     let mut used = vec![false; np];
     let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
     let mut six_volume = 0.0;
-    let (mut has_ground, mut has_roof) = (false, false);
-    let low = p.positions.iter().fold(f64::INFINITY, |m, q| m.min(q[2]));
     for (outer, holes) in p.faces.iter().zip(&p.face_holes) {
         let loops: Vec<&Vec<usize>> = std::iter::once(outer).chain(holes).collect();
         let mut normal = [0.0; 3];
@@ -610,25 +647,7 @@ pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         if !flat {
             return Err(RoofError::Invalid);
         }
-        // Semantics: ground, a vertical wall, or a roof not steeper than the
-        // builders allow. Between wall and roof is a roof that is too steep.
-        let z = unit[2];
-        // `z` is finite here: `twice_area` was.
-        let fine = !(-GROUND_COS..ROOF_BUILD_MIN_Z).contains(&z) || z.abs() <= WALL_MAX_Z;
-        // Ground only: the soffit of an overhang looks down too, but sits
-        // above the lowest point.
-        has_ground |= z < -GROUND_COS
-            && outer
-                .iter()
-                .all(|&i| at(i)[2] - low <= crate::semantics::GROUND_LEVEL_M);
-        has_roof |= z >= ROOF_BUILD_MIN_Z;
-        if !fine {
-            return Err(if z > 0.0 {
-                RoofError::TooSteep
-            } else {
-                RoofError::Invalid
-            });
-        }
+        face_check(unit, outer)?;
     }
     if edges
         .iter()
@@ -638,14 +657,6 @@ pub(crate) fn validate(p: &Polyhedron) -> Result<(), RoofError> {
         || six_volume <= 0.0
     {
         return Err(RoofError::Invalid);
-    }
-    // A ridge so high that every roof face is within `WALL_MAX_Z` of
-    // vertical passes the per-face check as "wall": no roof is left.
-    if !has_ground {
-        return Err(RoofError::Invalid);
-    }
-    if !has_roof {
-        return Err(RoofError::TooSteep);
     }
     let mut order: Vec<usize> = (0..np).collect();
     order.sort_by(|&a, &b| at(a)[0].total_cmp(&at(b)[0]));

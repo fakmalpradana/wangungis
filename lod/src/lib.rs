@@ -1,13 +1,18 @@
 //! Pure geometry of LOD2 roofs: a rectangle becomes a closed solid of walls
 //! plus a flat, shed, gable, hip or mansard roof. Footprints that are not rectangles
 //! (L, T, U, courtyards) go through a straight skeleton (ADR-016). No kernel,
-//! no UI.
+//! no UI. Also the component shapes ([`Part`]) and the fit of a roof to
+//! points ([`fit_roof`]).
 
 use std::fmt;
 
+mod fit;
+mod parts;
 mod polygon;
 pub mod semantics;
 
+pub use fit::{FitError, MAX_POINTS, MIN_COVERAGE, MIN_POINTS, RoofFit, SIMPLER_WINS_M, fit_roof};
+pub use parts::{Leaf, Panes, Part, PartError, Section};
 pub use polygon::roof_solid_polygon;
 pub use semantics::{Surface, classify, classify_at, lod_of, newell_normal};
 
