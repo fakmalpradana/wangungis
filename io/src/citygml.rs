@@ -250,6 +250,8 @@ fn surface_element(kind: Surface) -> &'static str {
         Surface::OuterCeiling => "OuterCeilingSurface",
         Surface::Wall => "WallSurface",
         Surface::Roof => "RoofSurface",
+        Surface::Window => "Window",
+        Surface::Door => "Door",
     }
 }
 

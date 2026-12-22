@@ -1,14 +1,16 @@
 //! Tools driven by scripted input, the way the UI will drive them: rays and
 //! typed text in, geometry out. This is the uji asap without a GPU.
 
-use inference::{ApertureMode, Axis, PickRay, SnapKind, SnapQuery, SnapWeights};
-use kernel::{NodeId, Point3, Rgba8, Vec3};
+use inference::{
+    ApertureMode, Axis, ElementRef, PickRay, SnapKind, SnapQuery, SnapSource, SnapWeights,
+};
+use kernel::{FaceId, Material, NodeId, ObjectId, Point3, Rgba8, Vec3};
 use proptest::prelude::*;
 use wangungis_scene::ProjectOrigin;
-use wangungis_scene::project::Project;
+use wangungis_scene::project::{Project, TileKey};
 use wangungis_tools::tool::{Input, Target, Tool};
 use wangungis_tools::vcb::Unit;
-use wangungis_tools::{EditError, Paint, Scene};
+use wangungis_tools::{BooleanOp, EditError, Paint, Prism, Scene};
 
 const MM: f64 = 1e-3;
 const APERTURE: f64 = 0.01;
@@ -3373,4 +3375,266 @@ fn mirror_tool_refuses_a_plain_box() {
     );
     assert!(!t.busy());
     assert_eq!(s.project().save(), saved);
+}
+
+const WINDOW: &str = "wangungis:window";
+
+/// The one box of `s` with a material `name` of `color` put on the face that
+/// looks along `normal`, the way a file with an opening in it arrives.
+fn labelled(
+    s: Scene,
+    normal: Vec3,
+    name: &str,
+    color: Rgba8,
+) -> (Scene, TileKey, ObjectId, FaceId) {
+    let mut project = Project::open(&s.project().save()).unwrap();
+    let key = *project.tiles.keys().next().unwrap();
+    let doc = project.tile_mut(key).unwrap();
+    let object = doc.visible_object_ids()[0];
+    let face = face_along(doc, object, normal);
+    let material = doc.add_material(Material::solid(name.to_string(), color));
+    doc.paint_face(object, face, Some(material)).unwrap();
+    (Scene::new(project), key, object, face)
+}
+
+/// The face looking along `normal` that lies furthest that way.
+fn face_along(doc: &kernel::Document, object: ObjectId, normal: Vec3) -> FaceId {
+    let o = doc.object(object).unwrap();
+    let along = |p: Point3| (p - Point3::ORIGIN).dot(normal);
+    o.faces()
+        .iter()
+        .filter(|(_, f)| (f.plane.normal() - normal).length() < 1e-9)
+        .max_by(|a, b| along(a.1.plane.point()).total_cmp(&along(b.1.plane.point())))
+        .unwrap()
+        .0
+}
+
+fn source(object: ObjectId, face: FaceId) -> SnapSource {
+    SnapSource {
+        object,
+        element: ElementRef::Face(face),
+        instance: None,
+    }
+}
+
+fn look(s: &Scene, key: TileKey, o: ObjectId, face: FaceId) -> Option<(String, Rgba8)> {
+    let doc = &s.project().tiles[&key];
+    let m = doc.material(doc.face_material(o, face)?).unwrap();
+    Some((m.name.clone(), m.color))
+}
+
+/// Faces that carry the window label, in every tile.
+fn windows(s: &Scene) -> usize {
+    let mut n = 0;
+    for doc in s.project().tiles.values() {
+        for o in doc.visible_object_ids() {
+            for (f, _) in doc.object(o).unwrap().faces().iter() {
+                let material = doc.face_material(o, f).and_then(|m| doc.material(m));
+                n += usize::from(material.is_some_and(|m| m.name == WINDOW));
+            }
+        }
+    }
+    n
+}
+
+/// The name is the label, so paint changes only the color under it.
+#[test]
+fn painting_a_labelled_face_keeps_its_label() {
+    let red = Rgba8::rgb(200, 30, 30);
+    let own = Rgba8::rgb(1, 2, 3);
+    for (name, default) in [
+        (WINDOW, Rgba8::rgb(0x9f, 0xc5, 0xe8)),
+        ("wangungis:door", Rgba8::rgb(0x8b, 0x5e, 0x3c)),
+        ("wangungis:wall", tessellate::DEFAULT_MATERIAL_RGBA),
+    ] {
+        let mut s = scene();
+        box_at_10(&mut s);
+        let (mut s, key, o, face) = labelled(s, Vec3::new(1.0, 0.0, 0.0), name, own);
+        let called = |color| Some((name.to_string(), color));
+        // A plain red is already in the palette, and must not be taken.
+        let top = face_along(&s.project().tiles[&key], o, Vec3::new(0.0, 0.0, 1.0));
+        let paint = paint_of(200, 30, 30);
+        s.paint(key, source(o, top), Some(&paint)).unwrap();
+
+        s.paint(key, source(o, face), Some(&paint)).unwrap();
+        assert_eq!(look(&s, key, o, face), called(red));
+        s.paint(key, source(o, face), None).unwrap();
+        assert_eq!(look(&s, key, o, face), called(default));
+
+        s.undo().unwrap();
+        assert_eq!(look(&s, key, o, face), called(red));
+        s.undo().unwrap();
+        assert_eq!(look(&s, key, o, face), called(own));
+        s.redo().unwrap();
+        assert_eq!(look(&s, key, o, face), called(red));
+        s.redo().unwrap();
+        assert_eq!(look(&s, key, o, face), called(default));
+
+        // Already its default: no step, so this undo takes off the last one.
+        s.paint(key, source(o, face), None).unwrap();
+        s.undo().unwrap();
+        assert_eq!(look(&s, key, o, face), called(red));
+    }
+}
+
+/// A wall painted the color of a window must not become one.
+#[test]
+fn a_plain_face_never_takes_a_label_by_color() {
+    let x = Rgba8::rgb(10, 20, 30);
+    let mut s = scene();
+    box_at_10(&mut s);
+    let (mut s, key, o, _) = labelled(s, Vec3::new(1.0, 0.0, 0.0), WINDOW, x);
+    let wall = face_along(&s.project().tiles[&key], o, Vec3::new(0.0, 1.0, 0.0));
+    let paint = paint_of(10, 20, 30);
+    s.paint(key, source(o, wall), Some(&paint)).unwrap();
+    assert_eq!(look(&s, key, o, wall), Some((paint.name, x)));
+    assert_eq!(windows(&s), 1);
+}
+
+/// Push/Pull and Boolean make no new window out of the one that is there.
+#[test]
+fn other_edits_do_not_spread_a_label() {
+    let blue = Rgba8::rgb(0, 0, 200);
+    let east = Vec3::new(1.0, 0.0, 0.0);
+    let north = Vec3::new(0.0, 1.0, 0.0);
+    let boxed = || {
+        let mut s = scene();
+        box_at_10(&mut s);
+        labelled(s, east, WINDOW, blue)
+    };
+    let pushed = |s: &mut Scene, key, o, normal: Vec3, d: f64| {
+        let face = face_along(&s.project().tiles[&key], o, normal);
+        s.push_pull(key, source(o, face), d).unwrap();
+    };
+
+    // The wall next to it, out and in.
+    let (mut s, key, o, _) = boxed();
+    pushed(&mut s, key, o, north, 1.0);
+    assert_eq!(windows(&s), 1, "neighbour out");
+    pushed(&mut s, key, o, north, -2.0);
+    assert_eq!(windows(&s), 1, "neighbour in");
+
+    // The labelled face itself.
+    let (mut s, key, o, face) = boxed();
+    s.push_pull(key, source(o, face), 1.0).unwrap();
+    assert_eq!(windows(&s), 1, "itself out");
+    pushed(&mut s, key, o, east, -2.0);
+    assert_eq!(windows(&s), 1, "itself in");
+
+    // A labelled face inside a wall, pushed in: the new sides of the hole are
+    // not windows.
+    let mut s = scene();
+    box_at_10(&mut s);
+    let mut r = Tool::rectangle(APERTURE);
+    click(&mut r, &mut s, [11.0, 11.0, 3.0]);
+    hover(&mut r, &mut s, [12.0, 12.0, 3.0]);
+    typed(&mut r, &mut s, "1;1").unwrap();
+    let mut p = Tool::push_pull(APERTURE);
+    click(&mut p, &mut s, [11.5, 11.5, 3.0]);
+    typed(&mut p, &mut s, "-0.5").unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let key = *s.project().tiles.keys().next().unwrap();
+    let doc = &s.project().tiles[&key];
+    let o = doc.visible_object_ids()[0];
+    // The floor of the hole is the lowest of the faces that look up.
+    let floor = doc
+        .object(o)
+        .unwrap()
+        .faces()
+        .iter()
+        .filter(|(_, f)| (f.plane.normal() - up).length() < 1e-9)
+        .min_by(|a, b| a.1.plane.point().z.total_cmp(&b.1.plane.point().z))
+        .unwrap()
+        .0;
+    let (mut s, key, o) = {
+        let mut project = Project::open(&s.project().save()).unwrap();
+        let doc = project.tile_mut(key).unwrap();
+        let material = doc.add_material(Material::solid(WINDOW.to_string(), blue));
+        doc.paint_face(o, floor, Some(material)).unwrap();
+        (Scene::new(project), key, o)
+    };
+    assert_eq!(windows(&s), 1);
+    let faces = s.project().tiles[&key].object(o).unwrap().faces().len();
+    s.push_pull(key, source(o, floor), -0.5).unwrap();
+    assert_eq!(windows(&s), 1, "recess deeper");
+    assert_eq!(
+        s.project().tiles[&key].object(o).unwrap().faces().len(),
+        faces
+    );
+
+    // A labelled patch of the top, flush with it: pushed or pulled, it gets
+    // sides that were not there before.
+    for d in [-0.5, 0.5] {
+        let mut s = scene();
+        box_at_10(&mut s);
+        let mut r = Tool::rectangle(APERTURE);
+        click(&mut r, &mut s, [11.0, 11.0, 3.0]);
+        hover(&mut r, &mut s, [12.0, 12.0, 3.0]);
+        typed(&mut r, &mut s, "1;1").unwrap();
+        let key = *s.project().tiles.keys().next().unwrap();
+        let mut project = Project::open(&s.project().save()).unwrap();
+        let doc = project.tile_mut(key).unwrap();
+        let o = doc.visible_object_ids()[0];
+        let patch = doc
+            .object(o)
+            .unwrap()
+            .faces()
+            .iter()
+            .filter(|(_, f)| (f.plane.normal() - up).length() < 1e-9)
+            .find(|(_, f)| f.inner_loops.is_empty())
+            .unwrap()
+            .0;
+        let material = doc.add_material(Material::solid(WINDOW.to_string(), blue));
+        doc.paint_face(o, patch, Some(material)).unwrap();
+        let mut s = Scene::new(project);
+        let count = |s: &Scene| s.project().tiles[&key].object(o).unwrap().faces().len();
+        let before = count(&s);
+        s.push_pull(key, source(o, patch), d).unwrap();
+        assert_eq!(count(&s), before + 4, "four new sides, {d}");
+        assert_eq!(windows(&s), 1, "patch moved {d}");
+    }
+
+    // Union with a box that bites a corner off the labelled wall, and one that
+    // stands against the opposite wall.
+    for (at, size) in [([14.0, 13.0], [3.0, 3.0]), ([8.0, 11.0], [3.0, 2.0])] {
+        let mut s = scene();
+        box_at_10(&mut s);
+        let (w, h) = (size[0], size[1]);
+        let outer = vec![
+            at,
+            [at[0] + w, at[1]],
+            [at[0] + w, at[1] + h],
+            [at[0], at[1] + h],
+        ];
+        s.add_footprints(&[Prism {
+            outer,
+            holes: vec![],
+            height: 2.0,
+            attrs: vec![],
+        }])
+        .unwrap();
+        let key = *s.project().tiles.keys().next().unwrap();
+        let ids = s.project().tiles[&key].visible_object_ids();
+        assert_eq!(ids.len(), 2, "both in one tile");
+        let mut project = Project::open(&s.project().save()).unwrap();
+        let doc = project.tile_mut(key).unwrap();
+        let ids = doc.visible_object_ids();
+        // The 3 m box is the drawn one; the footprint is 2 m tall.
+        let height = |o: &ObjectId| {
+            let v = doc.object(*o).unwrap().vertices();
+            v.values().map(|v| v.position.z).fold(f64::MIN, f64::max)
+        };
+        let (a, b) = if height(&ids[0]) > height(&ids[1]) {
+            (ids[0], ids[1])
+        } else {
+            (ids[1], ids[0])
+        };
+        let face = face_along(doc, a, east);
+        let material = doc.add_material(Material::solid(WINDOW.to_string(), blue));
+        doc.paint_face(a, face, Some(material)).unwrap();
+        let mut s = Scene::new(project);
+        assert_eq!(windows(&s), 1);
+        s.boolean((key, a), (key, b), BooleanOp::Union).unwrap();
+        assert_eq!(windows(&s), 1, "union with a box at {at:?}");
+    }
 }

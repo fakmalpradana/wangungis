@@ -30,6 +30,7 @@ use kernel::{
     SketchRegionId, Transform, Vec3,
 };
 use wangungis_i18n::{t, tf};
+use wangungis_lod::Surface;
 use wangungis_pointcloud::CloudSet;
 use wangungis_scene::project::{
     Project, ProjectError, TileKey, horizontal_reach, node_points, node_visible,
@@ -771,6 +772,16 @@ pub struct OutlineRow {
 pub struct Paint {
     pub name: String,
     pub color: Rgba8,
+}
+
+/// The color a labelled face has when no paint is on it.
+fn label_color(kind: Surface) -> Rgba8 {
+    match kind {
+        Surface::Window => Rgba8::rgb(0x9f, 0xc5, 0xe8),
+        Surface::Door => Rgba8::rgb(0x8b, 0x5e, 0x3c),
+        // A recess side looks like any unpainted wall.
+        _ => tessellate::DEFAULT_MATERIAL_RGBA,
+    }
 }
 
 /// A face under a ray: `source` is valid in `tile`, `depth` is the distance
@@ -3465,6 +3476,10 @@ impl Scene {
     /// and none when the face already looks that way. A material belongs to one
     /// document, so each tile holds its own of the same color. It stays in the
     /// tile's palette after an undo, as Hew does not undo palette additions.
+    ///
+    /// A face whose material name is a label (`Surface::from_label`) keeps the
+    /// name whatever is painted on it, as the name is what says it is a window,
+    /// a door or the side of a recess.
     pub fn paint(
         &mut self,
         key: TileKey,
@@ -3477,13 +3492,27 @@ impl Scene {
         };
         self.check_tile(key)?;
         let doc = self.project.tile_mut(key)?;
-        let material = paint.map(|p| {
+        let label = doc
+            .face_material(source.object, face)
+            .and_then(|m| doc.material(m))
+            .and_then(|m| Surface::from_label(&m.name));
+        let wanted = match label {
+            Some(kind) => kind.label().map(|name| {
+                let color = paint.map_or_else(|| label_color(kind), |p| p.color);
+                (name.to_owned(), color)
+            }),
+            None => paint.map(|p| (p.name.clone(), p.color)),
+        };
+        let material = wanted.map(|(name, color)| {
+            // Same label, or both none: a color alone never gives or takes one.
             let same = doc
                 .materials()
                 .iter()
-                .find(|(_, m)| m.color == p.color && !m.has_texture())
+                .find(|(_, m)| {
+                    m.color == color && !m.has_texture() && Surface::from_label(&m.name) == label
+                })
                 .map(|(id, _)| id);
-            same.unwrap_or_else(|| doc.add_material(Material::solid(p.name.clone(), p.color)))
+            same.unwrap_or_else(|| doc.add_material(Material::solid(name, color)))
         });
         if doc.face_material(source.object, face) == material {
             return Ok(());

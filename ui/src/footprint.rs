@@ -529,7 +529,8 @@ fn surface_counts(rings: impl Iterator<Item = Vec<[f64; 3]>>, overhang: bool) ->
             Some(Surface::Wall) => n[1] += 1,
             Some(Surface::Roof) => n[2] += 1,
             Some(Surface::OuterCeiling) => n[3] += 1,
-            None => {}
+            // Openings come from labels, never from a normal.
+            Some(Surface::Window | Surface::Door) | None => {}
         }
     }
     n
