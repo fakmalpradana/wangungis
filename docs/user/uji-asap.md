@@ -132,6 +132,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 60. **Geser titik, garis, dan face.** Gambar kotak. Tekan **L**, klik titik tengah tepi depan atap, lalu titik tengah tepi belakang, Esc: atap terbelah dua. Tekan **M** tanpa memilih apa pun, klik garis tengah itu (status bar: "Geser garis"), tekan **panah atas**, gerakkan pointer ke atas, ketik `1` lalu Enter: atap menjadi pelana. Cmd+Z mengembalikan. Coba juga satu sudut dan satu face; arahkan ke titik lain pada kotak yang sama: penanda muncul. Geser face atap turun sampai lantai: ditolak dengan pesan, face tetap terangkat, Esc membatalkan. Untuk memindah seluruh kotak: **Spasi**, klik, **M**. Nilai: apakah kebiasaan baru ini wajar.
 
+61. **Jendela dan pintu.** Gambar kotak 10 x 6 x 3 m. Tekan **Jendela** di bilah alat (kelompok Bangunan) dan arahkan ke dinding depan: garis persegi mengikuti kursor, melompat ke tengah dinding. Arahkan ke atap: tidak ada garis, bilah status menulis alasannya. Klik tiga kali berderet: tiga jendela. Ketik `1,5;1;1;0,15` lalu Enter: hanya jendela terakhir yang berubah. Ketik `20;1`: ditolak, tidak ada yang berubah. Satu Cmd+Z menghapus jendela terakhir itu. Tekan **Pintu** dan klik dinding: pintu berdiri di lantai, setinggi apa pun kursornya. Kembali ke **Jendela**: ukuran terakhir masih dipakai. Ekspor CityJSON: tiap bukaan menjadi `Window` atau `Door`.
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 

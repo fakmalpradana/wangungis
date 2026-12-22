@@ -191,7 +191,12 @@ pub fn tools_of(g: Group) -> Vec<usize> {
             "toolbar.rotate",
             "toolbar.scale",
         ],
-        Group::Building => &["toolbar.roof", "toolbar.boolean"],
+        Group::Building => &[
+            "toolbar.roof",
+            "toolbar.window",
+            "toolbar.door",
+            "toolbar.boolean",
+        ],
         Group::Cloud => &["toolbar.cloud_slice", "toolbar.cloud_move"],
         Group::History | Group::Group | Group::View => &[],
     };

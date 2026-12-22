@@ -43,7 +43,7 @@ use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
 use wangungis_tools::vcb::Unit;
-use wangungis_tools::{OutlineRow, Paint, Scene};
+use wangungis_tools::{OpeningKind, OpeningSpec, OutlineRow, Paint, Scene};
 
 /// egui-wgpu 0.37 `register_native_texture` requires Rgba8Unorm; the golden
 /// tests in `render` use the same format.
@@ -110,7 +110,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 19] = [
+const TOOLS: [(&str, Icon, ToolMaker); 21] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -130,6 +130,8 @@ const TOOLS: [(&str, Icon, ToolMaker); 19] = [
     ("toolbar.cloud_slice", Icon::CloudSlice, Tool::cloud_slice),
     ("toolbar.cloud_move", Icon::CloudMove, Tool::cloud_move),
     ("toolbar.erase", Icon::Eraser, Tool::eraser),
+    ("toolbar.window", Icon::Window, Tool::window),
+    ("toolbar.door", Icon::Door, Tool::door),
 ];
 
 /// Window, taskbar and Dock icon (ADR-011). The PNG is embedded and tested.
@@ -227,6 +229,9 @@ struct App {
     unit: Unit,
     /// What the Paint Bucket puts on; `None` takes paint off.
     paint: Option<Paint>,
+    /// The sizes last used by the Window and Door tools, by `OpeningKind`. Not
+    /// saved: a new run starts at the defaults.
+    openings: [OpeningSpec; 2],
     /// `None`: the unit is not remembered, as when the home folder is unknown.
     unit_file: Option<PathBuf>,
     /// Same for the language.
@@ -367,6 +372,7 @@ impl App {
             scene: empty_scene(),
             tool: Tool::select(0.01),
             unit: Unit::default(),
+            openings: [OpeningKind::Window, OpeningKind::Door].map(OpeningSpec::new),
             paint: Some(ready_paint(named_paint(PAINTS[0]))),
             unit_file: None,
             toolbar: Default::default(),
@@ -1195,6 +1201,9 @@ impl App {
             Ok(()) => {}
             Err(e) => self.error = Some(e.to_string()),
         }
+        if let Some(spec) = self.tool.opening_spec() {
+            self.openings[spec.kind as usize] = spec;
+        }
         // The box is saved with the project.
         if (self.scene.clouds.slice, self.scene.clouds.slice_on) != slice_before {
             self.unsaved = true;
@@ -1207,6 +1216,10 @@ impl App {
         let picked = self.tool.picked_nodes();
         self.cancel_gesture();
         self.tool = make(0.01);
+        if let Some(fresh) = self.tool.opening_spec() {
+            self.tool
+                .set_opening_spec(self.openings[fresh.kind as usize]);
+        }
         self.tool.carry_selection(&self.scene, picked);
         self.tool.set_unit(self.unit);
         self.tool.set_paint(self.paint.clone());

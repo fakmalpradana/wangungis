@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use inference::ElementRef;
+use inference::{ElementRef, PickRay};
 use kernel::{Document, FaceId, Object, ObjectId, Point3, Rgba8, Vec3};
 use wangungis_lod::Surface;
 use wangungis_scene::project::TileKey;
 
-use super::{Recess, RecessError, Wall, cut, fill, find, lowest, opening, wall};
+use super::{Recess, RecessError, Wall, corners, cut, fill, find, lowest, opening, wall};
 use crate::deform::{Mesh, mesh_from};
 use crate::part::{move_scene, repaint};
 use crate::tool::MIN_LEN;
@@ -126,7 +126,7 @@ fn cut_at(
     at: Point3,
     spec: &OpeningSpec,
     sill: Option<f64>,
-) -> Result<Mesh, EditError> {
+) -> Result<(Mesh, [Point3; 4]), EditError> {
     let low = lowest(mesh, face);
     let measured = sill.is_none();
     let mut sill = sill.unwrap_or(at.z - 0.5 * spec.height - low);
@@ -163,7 +163,9 @@ fn cut_at(
         })
         .collect();
     check_reach_3d(tile, &corners)?;
-    cut(mesh, face, &r).map_err(refusal)
+    let cut = cut(mesh, face, &r).map_err(refusal)?;
+    // Every other one is on the wall itself.
+    Ok((cut, std::array::from_fn(|k| corners[2 * k])))
 }
 
 /// The opening whose back face is `back`: a labelled, rectangular recess.
@@ -262,7 +264,7 @@ impl Scene {
             .position(|&f| f == now.wall)
             .ok_or(CHANGED)?;
         let frame = wall(&filled, face).map_err(refusal)?;
-        let moved = cut_at(&filled, face, &frame, o.tile, at, &now.spec, None)?;
+        let (moved, _) = cut_at(&filled, face, &frame, o.tile, at, &now.spec, None)?;
         let first = filled.faces.len();
         let fresh = Fresh {
             backs: vec![(first, moved.faces.len() - first - 1)],
@@ -337,6 +339,24 @@ impl Scene {
         spec: OpeningSpec,
         sill: Option<f64>,
     ) -> Result<Vec<OpeningRef>, EditError> {
+        let (mesh, fresh, _) = self.planned(tile, id, wall, at, spec, sill)?;
+        if fresh.backs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.reshape(tile, id, mesh, Some(fresh))
+    }
+
+    /// The solid with the openings cut, not yet put in the project, and the
+    /// corners of each on the wall: every check of [`Scene::insert`].
+    fn planned(
+        &self,
+        tile: TileKey,
+        id: ObjectId,
+        wall: FaceId,
+        at: &[Point3],
+        spec: OpeningSpec,
+        sill: Option<f64>,
+    ) -> Result<(Mesh, Fresh, Vec<[Point3; 4]>), EditError> {
         let object = self.openable(tile, id)?;
         let doc = self.project.tiles.get(&tile).ok_or(CHANGED)?;
         // The back or a side of another opening is no wall.
@@ -344,9 +364,6 @@ impl Scene {
             return Err(refusal(RecessError::NotAWall));
         }
         let (mut mesh, face, frame) = wall_of(object, wall)?;
-        if at.is_empty() {
-            return Ok(Vec::new());
-        }
         let kind = spec.kind.surface();
         let mut fresh = Fresh {
             backs: Vec::new(),
@@ -354,12 +371,99 @@ impl Scene {
             color: spec.color.unwrap_or_else(|| label_color(kind)),
             side_color: material_color(doc, id, wall),
         };
+        let mut outlines = Vec::new();
         for &p in at {
             let before = mesh.faces.len();
-            mesh = cut_at(&mesh, face, &frame, tile, p, &spec, sill)?;
+            let outline;
+            (mesh, outline) = cut_at(&mesh, face, &frame, tile, p, &spec, sill)?;
             fresh.backs.push((before, mesh.faces.len() - before - 1));
+            outlines.push(outline);
         }
-        self.reshape(tile, id, mesh, Some(fresh))
+        Ok((mesh, fresh, outlines))
+    }
+
+    /// The corners on the wall of the opening [`Scene::add_opening`] would make
+    /// with the same arguments, or why it would not. Tile-local.
+    pub(crate) fn opening_outline(
+        &self,
+        tile: TileKey,
+        object: ObjectId,
+        wall: FaceId,
+        at: Point3,
+        spec: OpeningSpec,
+    ) -> Result<[Point3; 4], EditError> {
+        let (_, _, outlines) = self.planned(tile, object, wall, &[at], spec, Some(spec.sill))?;
+        outlines.first().copied().ok_or(CHANGED)
+    }
+
+    /// Where on `wall` an opening aimed at `at` may be drawn to, sideways only:
+    /// level with `point`, then level with the middle of the wall or a side of
+    /// another opening in it, the nearest that `ray` passes within `aperture`.
+    /// Tile-local.
+    pub(crate) fn opening_snaps(
+        &self,
+        (tile, object, wall): (TileKey, ObjectId, FaceId),
+        at: Point3,
+        point: Option<Point3>,
+        ray: &PickRay,
+        aperture: f64,
+    ) -> [Option<Point3>; 2] {
+        let none = [None, None];
+        let Some(doc) = self.project.tiles.get(&tile) else {
+            return none;
+        };
+        let Some(Ok((mesh, face, frame))) = doc.object(object).map(|o| wall_of(o, wall)) else {
+            return none;
+        };
+        let level = |u: f64| frame.point(u, at.z);
+        let (low, high) = corners(&mesh, face)
+            .map(|p| frame.local(p)[0])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), u| {
+                (a.min(u), b.max(u))
+            });
+        let mut marks = vec![0.5 * (low + high)];
+        for (back, &id) in mesh.from.iter().enumerate() {
+            let labelled = matches!(
+                face_label(doc, object, id),
+                Some(Surface::Window | Surface::Door)
+            );
+            if labelled && let Some((_, r)) = find(&mesh, back).filter(|f| f.0 == face) {
+                marks.extend([r.u0, r.u1]);
+            }
+        }
+        let near = ray.direction.normalized().ok().and_then(|dir| {
+            marks
+                .into_iter()
+                .filter_map(|u| {
+                    let to = level(u) - ray.origin;
+                    let angle = to.cross(dir).length().atan2(to.dot(dir));
+                    (angle <= aperture).then_some((angle, level(u)))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        });
+        [point.map(|p| level(frame.local(p)[0])), near.map(|m| m.1)]
+    }
+
+    /// Whether `o` is still what the last of `depth` undo steps made, so that
+    /// [`Scene::resize_opening`] takes back nothing else.
+    pub(crate) fn just_made(&self, o: &OpeningRef, depth: usize) -> bool {
+        self.undo_depth() == depth && self.recognised(o).is_ok()
+    }
+
+    /// [`Scene::respace_copy`] for the opening just made: takes it back and adds
+    /// `spec` to the wall as it was, as the same one undo step.
+    pub(crate) fn resize_opening(
+        &mut self,
+        (tile, object, wall): (TileKey, ObjectId, FaceId),
+        at: Point3,
+        spec: OpeningSpec,
+    ) -> Result<OpeningRef, EditError> {
+        self.undo()?;
+        let made = self.add_opening(tile, object, wall, at, spec);
+        if made.is_err() {
+            self.redo()?;
+        }
+        made
     }
 
     /// Puts `mesh` in the place of the solid `old`, one undo step, and paints

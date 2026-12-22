@@ -1000,3 +1000,309 @@ proptest! {
         prop_assert_eq!(state(&s), start);
     }
 }
+
+/// The Window and Door tools.
+mod tool {
+    use inference::PickRay;
+    use wangungis_tools::tool::{Input, Tool};
+
+    use super::*;
+
+    const APERTURE: f64 = 0.01;
+
+    /// Level, square to the front wall (y = 10), 20 m away.
+    fn at(x: f64, z: f64) -> PickRay {
+        PickRay {
+            origin: Point3::new(x, -10.0, z),
+            direction: Vec3::new(0.0, 1.0, 0.0),
+        }
+    }
+
+    fn down(x: f64, y: f64) -> PickRay {
+        PickRay {
+            origin: Point3::new(x, y, 30.0),
+            direction: Vec3::new(0.0, 0.0, -1.0),
+        }
+    }
+
+    fn feed(t: &mut Tool, s: &mut Scene, input: Input) {
+        t.handle(s, input).unwrap();
+    }
+
+    fn typed(t: &mut Tool, s: &mut Scene, text: &str) -> Result<(), EditError> {
+        t.handle(s, Input::Typed(text.into()))
+    }
+
+    /// (middle x, z of the sill) and the size of the preview, project-local.
+    fn shown(t: &Tool) -> ([f64; 2], [f64; 2]) {
+        let lines = &t.preview().lines;
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in lines.iter().flat_map(|(a, b)| [a, b]) {
+            assert!((p.y - 10.0).abs() < 1e-9, "on the wall: {p:?}");
+            for (k, v) in [p.x, p.z].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        (
+            [0.5 * (lo[0] + hi[0]), lo[1]],
+            [hi[0] - lo[0], hi[1] - lo[1]],
+        )
+    }
+
+    fn near(got: [f64; 2], want: [f64; 2]) {
+        assert!(
+            (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6,
+            "{got:?} != {want:?}"
+        );
+    }
+
+    /// Middle x, project-local, and size of the only opening.
+    fn only(s: &Scene) -> (f64, [f64; 4]) {
+        let all = openings(s);
+        assert_eq!(all.len(), 1, "{all:?}");
+        let o = all[0];
+        (
+            o.at.x + o.tile.center()[0],
+            [o.spec.width, o.spec.height, o.spec.sill, o.spec.depth],
+        )
+    }
+
+    fn size(got: [f64; 4], want: [f64; 4]) {
+        assert!(
+            got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+            "{got:?} != {want:?}"
+        );
+    }
+
+    #[test]
+    fn hover_shows_the_opening() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        let asking = t.hint();
+        feed(&mut t, &mut s, Input::Hover(at(13.0, 2.0)));
+        let (place, extent) = shown(&t);
+        near(place, [13.0, 0.9]);
+        near(extent, [1.2, 1.2]);
+        assert_eq!(t.hint(), asking);
+
+        // The roof is no wall.
+        feed(&mut t, &mut s, Input::Hover(down(15.0, 14.0)));
+        assert!(t.preview().lines.is_empty());
+        assert!(t.hint().contains(wangungis_i18n::t("error.opening_wall")));
+        // Past the edge of the wall.
+        feed(&mut t, &mut s, Input::Hover(at(10.3, 2.0)));
+        assert!(t.preview().lines.is_empty());
+        assert!(
+            t.hint()
+                .contains(wangungis_i18n::t("error.opening_outside"))
+        );
+        // Nothing there: nothing to say.
+        feed(&mut t, &mut s, Input::Hover(at(50.0, 2.0)));
+        assert!(t.preview().lines.is_empty());
+        assert_eq!(t.hint(), asking);
+        assert!(openings(&s).is_empty());
+    }
+
+    #[test]
+    fn clicks_make_a_row_of_windows() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        for x in [12.0, 15.0, 18.0] {
+            feed(&mut t, &mut s, Input::Click(at(x, 2.0)));
+        }
+        assert_eq!(openings(&s).len(), 3);
+        for left in [2, 1, 0] {
+            s.undo().unwrap();
+            assert_eq!(openings(&s).len(), left);
+        }
+    }
+
+    #[test]
+    fn a_door_stands_on_the_floor() {
+        let (mut s, ..) = house();
+        let mut t = Tool::door(APERTURE);
+        // However high the cursor is.
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.5)));
+        let (x, got) = only(&s);
+        near([x, 0.0], [13.0, 0.0]);
+        size(got, [0.9, 2.1, 0.0, 0.1]);
+        assert_eq!(openings(&s)[0].spec.kind, OpeningKind::Door);
+    }
+
+    #[test]
+    fn typing_resizes_the_last_one() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.0)));
+        typed(&mut t, &mut s, "1,5;1,2;0,9;0,15").unwrap();
+        let (x, got) = only(&s);
+        near([x, 0.0], [13.0, 0.0]);
+        size(got, [1.5, 1.2, 0.9, 0.15]);
+        // Twice over, and what is not typed stays.
+        typed(&mut t, &mut s, "2x1").unwrap();
+        size(only(&s).1, [2.0, 1.0, 0.9, 0.15]);
+        near([only(&s).0, 0.0], [13.0, 0.0]);
+        s.undo().unwrap();
+        assert!(openings(&s).is_empty(), "one undo removes it");
+    }
+
+    #[test]
+    fn a_refused_size_changes_nothing() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.0)));
+        let spec = t.opening_spec();
+        for (text, key) in [
+            ("20;1", "error.opening_outside"),
+            ("1;1;0,9;20", "error.opening_close"),
+            ("0;1", "error.opening_small"),
+            ("3", "error.opening_size"),
+            ("x5", "error.opening_size"),
+            ("5x4s", "error.opening_size"),
+            ("1;2;3;4;5", "error.opening_size"),
+        ] {
+            assert_eq!(
+                refused(&mut s, |s| typed(&mut t, s, text)),
+                unsupported(key),
+                "{text}"
+            );
+            assert_eq!(t.opening_spec(), spec, "{text}");
+        }
+        // Still the last one, and still one step.
+        typed(&mut t, &mut s, "1;1").unwrap();
+        size(only(&s).1, [1.0, 1.0, 0.9, 0.1]);
+        s.undo().unwrap();
+        assert!(openings(&s).is_empty());
+    }
+
+    #[test]
+    fn typing_before_a_click_sizes_the_next_one() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        for (text, key) in [
+            ("0;1", "error.opening_small"),
+            ("1;1;-1", "error.opening_outside"),
+        ] {
+            assert_eq!(typed(&mut t, &mut s, text), Err(unsupported(key)));
+        }
+        typed(&mut t, &mut s, "2;1").unwrap();
+        assert!(openings(&s).is_empty());
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.0)));
+        size(only(&s).1, [2.0, 1.0, 0.9, 0.1]);
+        // Esc lets go of it and keeps the size.
+        feed(&mut t, &mut s, Input::Cancel);
+        let before = s.project().save();
+        typed(&mut t, &mut s, "1;1").unwrap();
+        assert_eq!(s.project().save(), before);
+        feed(&mut t, &mut s, Input::Click(at(17.0, 2.0)));
+        let widths: Vec<f64> = openings(&s).iter().map(|o| o.spec.width).collect();
+        assert_eq!(widths.len(), 2);
+        near([widths[0] + widths[1], 0.0], [3.0, 0.0]);
+    }
+
+    #[test]
+    fn undo_between_click_and_typing() {
+        let (mut s, key, _) = house();
+        let mut t = Tool::window(APERTURE);
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.0)));
+        s.undo().unwrap();
+        let before = s.project().save();
+        typed(&mut t, &mut s, "2;1").unwrap();
+        assert_eq!(s.project().save(), before);
+        assert!(s.can_redo());
+
+        // Another edit after the click is not the one to take back.
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.0)));
+        let o = solids(&s)[0].1;
+        s.rename_node(key, NodeId::Object(o), "Rumah").unwrap();
+        let before = s.project().save();
+        typed(&mut t, &mut s, "1;1").unwrap();
+        assert_eq!(s.project().save(), before);
+        // Nor does it come back once that edit is undone: the size has moved on.
+        s.undo().unwrap();
+        let before = s.project().save();
+        typed(&mut t, &mut s, "1,5;1,5").unwrap();
+        assert_eq!(s.project().save(), before);
+    }
+
+    #[test]
+    fn a_click_that_misses_ends_the_link() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        feed(&mut t, &mut s, Input::Click(at(13.0, 2.0)));
+        feed(&mut t, &mut s, Input::Click(at(50.0, 2.0)));
+        let before = s.project().save();
+        typed(&mut t, &mut s, "1;1").unwrap();
+        assert_eq!(s.project().save(), before);
+    }
+
+    #[test]
+    fn each_tool_has_its_own_size() {
+        let mut window = Tool::window(APERTURE);
+        let mut door = Tool::door(APERTURE);
+        assert!(!window.same_kind(&door));
+        assert!(window.same_kind(&Tool::window(APERTURE)));
+        assert_eq!(Tool::select(APERTURE).opening_spec(), None);
+        let wide = OpeningSpec {
+            width: 2.5,
+            ..OpeningSpec::new(OpeningKind::Window)
+        };
+        door.set_opening_spec(wide);
+        assert_eq!(
+            door.opening_spec(),
+            Some(OpeningSpec::new(OpeningKind::Door))
+        );
+        window.set_opening_spec(wide);
+        window.reset();
+        assert_eq!(window.opening_spec(), Some(wide));
+    }
+
+    #[test]
+    fn it_snaps() {
+        let (mut s, ..) = house();
+        let mut t = Tool::window(APERTURE);
+        // The middle of the wall, sideways only.
+        feed(&mut t, &mut s, Input::Hover(at(15.15, 2.0)));
+        near(shown(&t).0, [15.0, 0.9]);
+        feed(&mut t, &mut s, Input::Hover(at(15.3, 2.0)));
+        near(shown(&t).0, [15.3, 0.9]);
+        // An existing point, at any height.
+        s.add_guide_point(Point3::new(17.0, 10.0, 0.4)).unwrap();
+        feed(&mut t, &mut s, Input::Hover(at(17.1, 0.45)));
+        near(shown(&t).0, [17.0, 0.9]);
+    }
+
+    #[test]
+    fn a_snap_never_takes_a_place_away() {
+        let (mut s, ..) = house();
+        // Wide enough to reach the corner of the wall, 0.7 m to the left.
+        let mut t = Tool::window(0.04);
+        feed(&mut t, &mut s, Input::Hover(at(10.7, 0.1)));
+        near(shown(&t).0, [10.7, 0.9]);
+        feed(&mut t, &mut s, Input::Click(at(10.7, 0.1)));
+        near([only(&s).0, 0.0], [10.7, 0.0]);
+    }
+
+    #[test]
+    fn it_snaps_to_the_side_of_another_opening() {
+        let (mut s, ..) = house();
+        // Sides at x 11.5 and 12.5, from z 0.9 to 2.1.
+        front(
+            &mut s,
+            12.0,
+            OpeningSpec {
+                width: 1.0,
+                ..window()
+            },
+        );
+        let mut t = Tool::window(APERTURE);
+        typed(&mut t, &mut s, "0,5;0,3;2,5").unwrap();
+        // Above it, so that no corner or edge of it is under the cursor.
+        feed(&mut t, &mut s, Input::Hover(at(12.6, 2.6)));
+        near(shown(&t).0, [12.5, 2.5]);
+        feed(&mut t, &mut s, Input::Hover(at(11.4, 2.6)));
+        near(shown(&t).0, [11.5, 2.5]);
+    }
+}
