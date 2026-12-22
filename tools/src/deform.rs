@@ -680,6 +680,98 @@ fn mesh_of(positions: Vec<Point3>, faces: impl IntoIterator<Item = (FaceId, Vec<
     out
 }
 
+/// The solid `object` as plain polygons, nothing changed.
+pub(crate) fn mesh_from(object: &Object) -> Result<Mesh, DeformError> {
+    let index: BTreeMap<VertexId, usize> = object.vertices().keys().zip(0..).collect();
+    let ring = |l| -> Ring {
+        object
+            .loop_half_edges(l)
+            .map(|h| index[&object.half_edges()[h].origin])
+            .collect()
+    };
+    let faces = object.faces().iter().map(|(id, f)| {
+        let loops = std::iter::once(f.outer_loop).chain(f.inner_loops.iter().copied());
+        (id, loops.map(ring).collect())
+    });
+    let positions = object.vertices().values().map(|v| v.position).collect();
+    let mesh = mesh_of(positions, faces);
+    if mesh.faces.is_empty() {
+        return Err(Failed);
+    }
+    Ok(mesh)
+}
+
+/// The outer ring of each face of `mesh`, then its holes.
+fn rings_of(mesh: &Mesh) -> impl Iterator<Item = Vec<Ring>> + '_ {
+    mesh.faces.iter().zip(&mesh.holes).map(|(outer, holes)| {
+        std::iter::once(outer)
+            .chain(holes)
+            .cloned()
+            .collect::<Vec<_>>()
+    })
+}
+
+/// ponytail: one shell only. A void or a second lump would also need the
+/// nesting of the shells checked.
+fn one_shell(mesh: &Mesh) -> Result<(), DeformError> {
+    let shell =
+        joined(rings_of(mesh).map(|rings| rings.iter().flat_map(|r| edges_of(r)).collect()));
+    if mesh.faces.is_empty()
+        || mesh.positions.len() > MAX_CORNERS
+        || shell.iter().any(|&s| s != shell[0])
+    {
+        return Err(Failed);
+    }
+    Ok(())
+}
+
+/// Closed, not meeting itself where it should not, and facing outward.
+fn sound(g: &[Grid], pieces: &[Piece]) -> Result<(), DeformError> {
+    if !closed(pieces) {
+        return Err(Failed);
+    }
+    // ponytail: a solid already pinched at a point or an edge cannot have the
+    // pinched faces moved: telling an old contact from a new one would hide a
+    // real crossing.
+    if crosses(g, pieces) || volume6(g, pieces) <= 0 {
+        return Err(Crossing);
+    }
+    Ok(())
+}
+
+/// The triangles of each face of `mesh`, every one of them counted as changed.
+fn pieces_of(mesh: &Mesh) -> Result<(Vec<Grid>, Vec<Piece>), DeformError> {
+    one_shell(mesh)?;
+    let (grid, _) = on_grid(&mesh.positions, &[]).ok_or(Failed)?;
+    let pieces = rings_of(mesh)
+        .zip(&mesh.from)
+        .map(|(rings, &from)| {
+            if !simple_polygon(&grid, &rings) {
+                return Err(Crossing);
+            }
+            let tris = retriangulate(&mesh.positions, &grid, &rings)?;
+            Ok(Piece {
+                from,
+                rings,
+                tris,
+                changed: true,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((grid, pieces))
+}
+
+/// The corner triangles that cover each face of `mesh`, in face order.
+pub(crate) fn face_triangles(mesh: &Mesh) -> Result<Vec<Vec<[usize; 3]>>, DeformError> {
+    Ok(pieces_of(mesh)?.1.into_iter().map(|p| p.tris).collect())
+}
+
+/// `mesh` is one closed shell of positive volume that does not meet itself.
+pub(crate) fn check(mesh: &Mesh) -> Result<(), DeformError> {
+    let (grid, pieces) = pieces_of(mesh)?;
+    sound(&grid, &pieces)
+}
+
 /// Moves the corners `moved` of the closed solid `object` by `delta`. A face
 /// that stops being flat is folded; a result that crosses, touches or collapses
 /// onto itself is refused.
@@ -695,24 +787,9 @@ pub(crate) fn deform(
     {
         return Err(Failed);
     }
-    let index: BTreeMap<VertexId, usize> = object.vertices().keys().zip(0..).collect();
-    let old: Vec<Point3> = object.vertices().values().map(|v| v.position).collect();
-    let ring = |l| -> Ring {
-        object
-            .loop_half_edges(l)
-            .map(|h| index[&object.half_edges()[h].origin])
-            .collect()
-    };
-    let faces: Vec<(FaceId, Vec<Ring>)> = object
-        .faces()
-        .iter()
-        .map(|(id, f)| {
-            let loops = std::iter::once(f.outer_loop).chain(f.inner_loops.iter().copied());
-            (id, loops.map(ring).collect())
-        })
-        .collect();
+    let mesh = mesh_from(object)?;
     if step.iter().all(|c| c.abs() <= 0.0) {
-        return Ok(mesh_of(old, faces));
+        return Ok(mesh);
     }
 
     let moved: Vec<bool> = object
@@ -720,6 +797,7 @@ pub(crate) fn deform(
         .keys()
         .map(|v| moved.contains(&v))
         .collect();
+    let old = mesh.positions.clone();
     let new: Vec<Point3> = old
         .iter()
         .zip(&moved)
@@ -736,16 +814,8 @@ pub(crate) fn deform(
         return Err(Collapsed);
     }
 
-    // ponytail: one shell only. A void or a second lump would also need the
-    // nesting of the shells checked.
-    let shell = joined(
-        faces
-            .iter()
-            .map(|(_, rings)| rings.iter().flat_map(|r| edges_of(r)).collect()),
-    );
-    if faces.is_empty() || old.len() > MAX_CORNERS || shell.iter().any(|&s| s != shell[0]) {
-        return Err(Failed);
-    }
+    one_shell(&mesh)?;
+    let faces: Vec<(FaceId, Vec<Ring>)> = mesh.from.iter().copied().zip(rings_of(&mesh)).collect();
 
     let (old_grid, new_grid) = on_grid(&old, &new).ok_or(Failed)?;
     let shape = Shape {
@@ -801,16 +871,8 @@ pub(crate) fn deform(
             pieces.extend(shape.fold(id, rings, tris()?)?);
         }
     }
-    // Two faces may have folded along the same diagonal.
-    if !closed(&pieces) {
-        return Err(Failed);
-    }
-    // ponytail: a solid already pinched at a point or an edge cannot have the
-    // pinched faces moved: telling an old contact from a new one would hide a
-    // real crossing.
-    if crosses(&shape.new_grid, &pieces) || volume6(&shape.new_grid, &pieces) <= 0 {
-        return Err(Crossing);
-    }
+    // Two faces may have folded along the same diagonal, which `closed` sees.
+    sound(&shape.new_grid, &pieces)?;
     Ok(mesh_of(
         shape.new,
         pieces.into_iter().map(|p| (p.from, p.rings)),

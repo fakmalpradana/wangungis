@@ -8,6 +8,8 @@
 //! same priority Hew uses inside one scene.
 
 mod deform;
+mod opening;
+pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
 pub mod tool;
@@ -30,6 +32,7 @@ use kernel::{
     SketchRegionId, Transform, Vec3,
 };
 use wangungis_i18n::{t, tf};
+use wangungis_lod::Surface;
 use wangungis_pointcloud::CloudSet;
 use wangungis_scene::project::{
     Project, ProjectError, TileKey, horizontal_reach, node_points, node_visible,
@@ -771,6 +774,54 @@ pub struct OutlineRow {
 pub struct Paint {
     pub name: String,
     pub color: Rgba8,
+}
+
+/// The color a labelled face has when no paint is on it.
+fn label_color(kind: Surface) -> Rgba8 {
+    match kind {
+        Surface::Window => Rgba8::rgb(0x9f, 0xc5, 0xe8),
+        Surface::Door => Rgba8::rgb(0x8b, 0x5e, 0x3c),
+        // A recess side looks like any unpainted wall.
+        _ => tessellate::DEFAULT_MATERIAL_RGBA,
+    }
+}
+
+/// The label on a face, from the name of its material.
+fn face_label(doc: &Document, object: ObjectId, face: kernel::FaceId) -> Option<Surface> {
+    let material = doc.face_material(object, face)?;
+    Surface::from_label(&doc.material(material)?.name)
+}
+
+/// The color a face shows: its own paint, else its object's.
+fn material_color(doc: &Document, object: ObjectId, face: kernel::FaceId) -> Rgba8 {
+    let base = doc.object(object).and_then(|o| o.default_material());
+    doc.face_material(object, face)
+        .or(base)
+        .and_then(|m| doc.material(m))
+        .map_or(tessellate::DEFAULT_MATERIAL_RGBA, |m| m.color)
+}
+
+/// The palette material of `color` with the label of `label`, or with none: a
+/// color alone never gives or takes one. Added as `name` if there is none yet.
+fn palette(
+    doc: &mut Document,
+    name: &str,
+    color: Rgba8,
+    label: Option<Surface>,
+) -> kernel::MaterialId {
+    let same = doc
+        .materials()
+        .iter()
+        .find(|(_, m)| {
+            m.color == color && !m.has_texture() && Surface::from_label(&m.name) == label
+        })
+        .map(|(id, _)| id);
+    same.unwrap_or_else(|| doc.add_material(Material::solid(name.to_owned(), color)))
+}
+
+/// [`palette`] for the label of `kind`.
+fn material_for(doc: &mut Document, kind: Surface, color: Rgba8) -> kernel::MaterialId {
+    palette(doc, kind.label().unwrap_or_default(), color, Some(kind))
 }
 
 /// A face under a ray: `source` is valid in `tile`, `depth` is the distance
@@ -3088,8 +3139,22 @@ impl Scene {
         if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
             return Err(EditError::OutOfScope);
         }
-        let (rings, z_bottom, z_top) =
-            prism_of(doc, object).ok_or(EditError::Unsupported("error.roof_not_box"))?;
+        let (rings, z_bottom, z_top) = prism_of(doc, object).ok_or_else(|| {
+            let open = |f| {
+                matches!(
+                    face_label(doc, object, f),
+                    Some(Surface::Window | Surface::Door)
+                )
+            };
+            let has_openings = doc
+                .object(object)
+                .is_some_and(|o| o.faces().keys().any(open));
+            EditError::Unsupported(if has_openings {
+                "error.roof_has_openings"
+            } else {
+                "error.roof_not_box"
+            })
+        })?;
         let poly =
             wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h, overhang)
                 .map_err(|e| {
@@ -3465,6 +3530,10 @@ impl Scene {
     /// and none when the face already looks that way. A material belongs to one
     /// document, so each tile holds its own of the same color. It stays in the
     /// tile's palette after an undo, as Hew does not undo palette additions.
+    ///
+    /// A face whose material name is a label (`Surface::from_label`) keeps the
+    /// name whatever is painted on it, as the name is what says it is a window,
+    /// a door or the side of a recess.
     pub fn paint(
         &mut self,
         key: TileKey,
@@ -3477,14 +3546,15 @@ impl Scene {
         };
         self.check_tile(key)?;
         let doc = self.project.tile_mut(key)?;
-        let material = paint.map(|p| {
-            let same = doc
-                .materials()
-                .iter()
-                .find(|(_, m)| m.color == p.color && !m.has_texture())
-                .map(|(id, _)| id);
-            same.unwrap_or_else(|| doc.add_material(Material::solid(p.name.clone(), p.color)))
-        });
+        let label = face_label(doc, source.object, face);
+        let wanted = match label {
+            Some(kind) => kind.label().map(|name| {
+                let color = paint.map_or_else(|| label_color(kind), |p| p.color);
+                (name.to_owned(), color)
+            }),
+            None => paint.map(|p| (p.name.clone(), p.color)),
+        };
+        let material = wanted.map(|(name, color)| palette(doc, &name, color, label));
         if doc.face_material(source.object, face) == material {
             return Ok(());
         }

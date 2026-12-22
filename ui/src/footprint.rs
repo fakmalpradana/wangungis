@@ -469,40 +469,63 @@ pub fn report(added: usize, skipped: &[&'static str], defaulted: usize) -> Strin
 // ---------------------------------------------------------------- Entity Info
 
 /// The `wangungis` attributes of a top-level node as (key, value) lines, in key
-/// order, then for a `Building` one more line: how many of its faces are
-/// ground, wall and roof (the rule of the CityJSON semantics). Nothing for a node that has none.
+/// order, then for a `Building` (by class, or by having a window or a door) one
+/// more line: how many of its faces are ground, wall and roof, and how many are
+/// windows and doors if any (the rule of the CityJSON semantics). Nothing for a
+/// node that has neither.
 pub fn entity_rows(doc: &Document, node: NodeId) -> Vec<(String, String)> {
     let entity = match node {
         NodeId::Object(o) => EntityRef::Object(o),
         NodeId::Group(g) => EntityRef::Group(g),
         NodeId::Instance(i) => EntityRef::Instance(i),
     };
-    let Ok(Some(dict)) = doc.attr_get(&AttrTarget::Entity(entity)) else {
-        return Vec::new();
-    };
-    let Some(keys) = dict.get(NS) else {
-        return Vec::new();
-    };
-    let mut rows: Vec<(String, String)> = keys.iter().map(|(k, v)| (k.clone(), show(v))).collect();
-    let building = matches!(keys.get("class"), Some(AttrValue::Text(c)) if c == "Building");
+    let dict = doc.attr_get(&AttrTarget::Entity(entity)).ok().flatten();
+    let keys = dict.as_ref().and_then(|d| d.get(NS));
+    let mut rows: Vec<(String, String)> = keys
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), show(v)))
+        .collect();
+    let attr = |k: &str| keys.and_then(|keys| keys.get(k));
+    let building = matches!(attr("class"), Some(AttrValue::Text(c)) if c == "Building");
     if let NodeId::Object(id) = node
-        && building
         && let Some(obj) = doc.object(id)
     {
-        let rings = obj.faces().values().map(|f| {
-            obj.loop_positions(f.outer_loop)
-                .map(|p| [p.x, p.y, p.z])
-                .collect::<Vec<_>>()
-        });
+        let (mut walls, mut windows, mut doors) = (0, 0, 0);
+        let mut rings = Vec::new();
+        for (face, f) in obj.faces() {
+            let label = doc
+                .face_material(id, face)
+                .and_then(|m| doc.material(m))
+                .and_then(|m| Surface::from_label(&m.name));
+            match label {
+                Some(Surface::Window) => windows += 1,
+                Some(Surface::Door) => doors += 1,
+                Some(_) => walls += 1,
+                None => rings.push(
+                    obj.loop_positions(f.outer_loop)
+                        .map(|p| [p.x, p.y, p.z])
+                        .collect::<Vec<_>>(),
+                ),
+            }
+        }
+        let open = windows + doors > 0;
+        if !building && !open {
+            return rows;
+        }
         // Only a solid roofed with an overhang has an outer ceiling; any
         // other solid keeps the plain rule (a stepped bottom is ground).
-        let overhang = matches!(keys.get("roof_overhang"), Some(AttrValue::Float(o)) if *o > 0.0);
-        let [ground, wall, roof, ceiling] = surface_counts(rings, overhang);
-        let text = if overhang {
+        let overhang = matches!(attr("roof_overhang"), Some(AttrValue::Float(o)) if *o > 0.0);
+        let [ground, wall, roof, ceiling] = surface_counts(rings.into_iter(), overhang);
+        let wall = wall + walls;
+        let mut text = if overhang {
             tf("info.surfaces_value_oh", &[&ground, &wall, &roof, &ceiling])
         } else {
             tf("info.surfaces_value", &[&ground, &wall, &roof])
         };
+        if open {
+            text = tf("info.surfaces_openings", &[&text, &windows, &doors]);
+        }
         rows.push((t("info.surfaces").to_owned(), text));
     }
     rows
@@ -529,7 +552,8 @@ fn surface_counts(rings: impl Iterator<Item = Vec<[f64; 3]>>, overhang: bool) ->
             Some(Surface::Wall) => n[1] += 1,
             Some(Surface::Roof) => n[2] += 1,
             Some(Surface::OuterCeiling) => n[3] += 1,
-            None => {}
+            // Openings come from labels, which the caller counts, never from a normal.
+            Some(Surface::Window | Surface::Door) | None => {}
         }
     }
     n
@@ -629,6 +653,62 @@ mod tests {
             .map(|r| r.1);
         // 1 ground, 4 walls + 2 gable ends on the grown outline, 2 roof planes, 1 soffit.
         assert_eq!(row, Some(tf("info.surfaces_value_oh", &[&1, &6, &2, &1])));
+    }
+
+    #[test]
+    fn entity_rows_count_windows_and_doors() {
+        use wangungis_scene::project::Project;
+        use wangungis_tools::{OpeningKind, OpeningSpec, Scene};
+        let origin = ProjectOrigin {
+            epsg: 32749,
+            origin: [430_000.0, 9_150_000.0, 0.0],
+        };
+        // With and without a class: openings make a building either way.
+        for class in [true, false] {
+            let mut s = Scene::new(Project::new(Some(origin)).unwrap());
+            s.add_footprints(&[Prism {
+                outer: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]],
+                holes: vec![],
+                height: 3.0,
+                attrs: class
+                    .then(|| ("class".to_owned(), AttrValue::Text("Building".into())))
+                    .into_iter()
+                    .collect(),
+            }])
+            .unwrap();
+            let key = *s.project().tiles.keys().next().unwrap();
+            let mut id = s.project().tiles[&key].visible_object_ids()[0];
+            for (x, kind) in [(2.0, OpeningKind::Window), (6.0, OpeningKind::Door)] {
+                let object = s.project().tiles[&key].object(id).unwrap();
+                // The front wall (y = 0), not the back of an earlier recess.
+                let wall = object
+                    .faces()
+                    .iter()
+                    .find(|(_, f)| {
+                        let p = object.loop_positions(f.outer_loop).next().unwrap();
+                        f.plane.normal().y < -0.999 && (p.y + key.center()[1]).abs() < 1e-6
+                    })
+                    .unwrap()
+                    .0;
+                let c = key.center();
+                let at = kernel::Point3::new(x - c[0], -c[1], 1.5);
+                id = s
+                    .add_opening(key, id, wall, at, OpeningSpec::new(kind))
+                    .unwrap()
+                    .object;
+            }
+            let row = entity_rows(&s.project().tiles[&key], NodeId::Object(id))
+                .into_iter()
+                .find(|r| r.0 == t("info.surfaces"))
+                .map(|r| r.1);
+            // Ground, 4 walls + 4 window sides + 3 door sides, flat roof.
+            let base = tf("info.surfaces_value", &[&1, &11, &1]);
+            assert_eq!(
+                row,
+                Some(tf("info.surfaces_openings", &[&base, &1, &1])),
+                "class: {class}"
+            );
+        }
     }
 
     #[test]

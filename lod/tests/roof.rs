@@ -129,6 +129,7 @@ fn classes(p: &wangungis_lod::Polyhedron) -> [usize; 4] {
             Surface::Wall => n[1] += 1,
             Surface::Roof => n[2] += 1,
             Surface::OuterCeiling => n[3] += 1,
+            Surface::Window | Surface::Door => panic!("classify gave an opening"),
         }
     }
     n

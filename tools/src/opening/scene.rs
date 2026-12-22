@@ -1,0 +1,411 @@
+//! Windows and doors as edits of a [`Scene`].
+
+use std::collections::BTreeSet;
+
+use inference::ElementRef;
+use kernel::{Document, FaceId, Object, ObjectId, Point3, Rgba8, Vec3};
+use wangungis_lod::Surface;
+use wangungis_scene::project::TileKey;
+
+use super::{Recess, RecessError, Wall, cut, fill, find, lowest, opening, wall};
+use crate::deform::{Mesh, mesh_from};
+use crate::part::{move_scene, repaint};
+use crate::tool::MIN_LEN;
+use crate::{
+    EditError, FaceHit, IN_PLANE, Scene, check_reach_3d, face_label, label_color, material_color,
+    material_for,
+};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpeningKind {
+    Window,
+    Door,
+}
+
+impl OpeningKind {
+    fn surface(self) -> Surface {
+        match self {
+            OpeningKind::Window => Surface::Window,
+            OpeningKind::Door => Surface::Door,
+        }
+    }
+}
+
+/// The size and paint of an opening, in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpeningSpec {
+    pub kind: OpeningKind,
+    pub width: f64,
+    pub height: f64,
+    /// Over the lowest point of the wall; exactly 0 cuts down to the floor.
+    pub sill: f64,
+    pub depth: f64,
+    /// `None`: the default color of the kind.
+    pub color: Option<Rgba8>,
+}
+
+impl OpeningSpec {
+    /// The starting size, unpainted.
+    pub fn new(kind: OpeningKind) -> Self {
+        let (width, height, sill) = match kind {
+            OpeningKind::Window => (1.2, 1.2, 0.9),
+            OpeningKind::Door => (0.9, 2.1, 0.0),
+        };
+        Self {
+            kind,
+            width,
+            height,
+            sill,
+            depth: 0.10,
+            color: None,
+        }
+    }
+}
+
+/// An opening, valid until its solid changes. `at` is its middle on the plane of
+/// the wall, tile-local.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpeningRef {
+    pub tile: TileKey,
+    pub object: ObjectId,
+    pub back: FaceId,
+    pub wall: FaceId,
+    pub at: Point3,
+    pub spec: OpeningSpec,
+}
+
+const CHANGED: EditError = EditError::Unsupported("error.opening_changed");
+
+fn refusal(e: RecessError) -> EditError {
+    EditError::Unsupported(match e {
+        RecessError::NotAWall => "error.opening_wall",
+        RecessError::Outside => "error.opening_outside",
+        RecessError::TooSmall => "error.opening_small",
+        RecessError::Base => "error.opening_base",
+        RecessError::NotAnOpening => "error.opening_changed",
+        RecessError::TooClose | RecessError::Failed => "error.opening_close",
+    })
+}
+
+/// A face that belongs to a curved surface, which [`Mesh`] does not tell.
+fn curved(object: &Object, face: FaceId) -> bool {
+    let Some(f) = object.faces().get(face) else {
+        return false;
+    };
+    f.surface.is_some()
+        || std::iter::once(f.outer_loop)
+            .chain(f.inner_loops.iter().copied())
+            .flat_map(|l| object.loop_half_edges(l))
+            .any(|h| object.edges()[object.half_edges()[h].edge].soft)
+}
+
+/// The mesh of `object`, the index of its face `id` there, and that wall's frame.
+fn wall_of(object: &Object, id: FaceId) -> Result<(Mesh, usize, Wall), EditError> {
+    if object.faces().get(id).is_none() {
+        return Err(CHANGED);
+    }
+    if curved(object, id) {
+        return Err(refusal(RecessError::NotAWall));
+    }
+    let mesh = mesh_from(object).map_err(|_| refusal(RecessError::NotAWall))?;
+    let at = mesh.from.iter().position(|&f| f == id).ok_or(CHANGED)?;
+    let frame = wall(&mesh, at).map_err(refusal)?;
+    Ok((mesh, at, frame))
+}
+
+/// Cuts the opening of `spec` into `mesh`, level at `at`. The sill is `sill`,
+/// else what puts the middle at `at`.
+fn cut_at(
+    mesh: &Mesh,
+    face: usize,
+    frame: &Wall,
+    tile: TileKey,
+    at: Point3,
+    spec: &OpeningSpec,
+    sill: Option<f64>,
+) -> Result<Mesh, EditError> {
+    let low = lowest(mesh, face);
+    let measured = sill.is_none();
+    let mut sill = sill.unwrap_or(at.z - 0.5 * spec.height - low);
+    // A measured sill carries the rounding of the point it came from.
+    if measured && sill.abs() <= IN_PLANE {
+        sill = 0.0;
+    }
+    let um = frame.local(at)[0];
+    let notch = sill.abs() <= 0.0;
+    let z0 = if notch { low } else { low + sill };
+    let r = Recess {
+        u0: um - 0.5 * spec.width,
+        u1: um + 0.5 * spec.width,
+        z0,
+        z1: z0 + spec.height,
+        depth: spec.depth,
+        notch,
+    };
+    // Before the reach check, which would call NaN out of the project.
+    if ![r.u0, r.u1, r.z0, r.z1, r.depth]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(refusal(RecessError::TooSmall));
+    }
+    if sill < 0.0 {
+        return Err(refusal(RecessError::Outside));
+    }
+    let corners: Vec<Point3> = [(r.u0, r.z0), (r.u1, r.z0), (r.u1, r.z1), (r.u0, r.z1)]
+        .into_iter()
+        .flat_map(|(u, z)| {
+            let p = frame.point(u, z);
+            [p, p + frame.inward * r.depth]
+        })
+        .collect();
+    check_reach_3d(tile, &corners)?;
+    cut(mesh, face, &r).map_err(refusal)
+}
+
+/// The opening whose back face is `back`: a labelled, rectangular recess.
+fn opening_ref(doc: &Document, tile: TileKey, id: ObjectId, back: FaceId) -> Option<OpeningRef> {
+    let object = doc.object(id)?;
+    let kind = match face_label(doc, id, back)? {
+        Surface::Window => OpeningKind::Window,
+        Surface::Door => OpeningKind::Door,
+        _ => return None,
+    };
+    let mesh = mesh_from(object).ok()?;
+    let at = mesh.from.iter().position(|&f| f == back)?;
+    let (face, r) = find(&mesh, at)?;
+    let frame = wall(&mesh, face).ok()?;
+    let color = material_color(doc, id, back);
+    Some(OpeningRef {
+        tile,
+        object: id,
+        back,
+        wall: mesh.from[face],
+        at: frame.point(0.5 * (r.u0 + r.u1), 0.5 * (r.z0 + r.z1)),
+        spec: OpeningSpec {
+            kind,
+            width: r.u1 - r.u0,
+            height: r.z1 - r.z0,
+            sill: r.z0 - lowest(&mesh, face),
+            depth: r.depth,
+            color: (color != label_color(kind.surface())).then_some(color),
+        },
+    })
+}
+
+/// What to paint the recesses just cut: they are the last faces of the mesh.
+struct Fresh {
+    /// Index of each back face, and how many sides follow it: 3 for a notch.
+    backs: Vec<(usize, usize)>,
+    kind: Surface,
+    color: Rgba8,
+    side_color: Rgba8,
+}
+
+impl Scene {
+    /// Cuts an opening into `wall`: level at `at`, its height from `spec.sill`.
+    /// One undo step.
+    pub fn add_opening(
+        &mut self,
+        tile: TileKey,
+        object: ObjectId,
+        wall: FaceId,
+        at: Point3,
+        spec: OpeningSpec,
+    ) -> Result<OpeningRef, EditError> {
+        self.insert(tile, object, wall, &[at], spec, Some(spec.sill))?
+            .pop()
+            .ok_or(CHANGED)
+    }
+
+    /// Several of the same opening in one wall, as ONE undo step; one refused is
+    /// all refused. Each sill comes from the height of its point, as in
+    /// [`Scene::move_opening`].
+    // The array tool is its caller; so far only the test is.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn add_openings(
+        &mut self,
+        tile: TileKey,
+        object: ObjectId,
+        wall: FaceId,
+        at: &[Point3],
+        spec: OpeningSpec,
+    ) -> Result<Vec<OpeningRef>, EditError> {
+        self.insert(tile, object, wall, at, spec, None)
+    }
+
+    /// Moves `o` within its wall, its middle to `at`. One undo step.
+    pub fn move_opening(&mut self, o: &OpeningRef, at: Point3) -> Result<OpeningRef, EditError> {
+        let (object, doc, now) = self.recognised(o)?;
+        // Only the part along the wall moves anything. NaN is never close; it is
+        // refused below.
+        let off = object.faces()[now.wall].plane.normal();
+        let by = at - now.at;
+        if (by - off * by.dot(off)).length() < MIN_LEN {
+            return Ok(now);
+        }
+        let mesh = mesh_from(object).map_err(|_| CHANGED)?;
+        let back = mesh
+            .from
+            .iter()
+            .position(|&f| f == now.back)
+            .ok_or(CHANGED)?;
+        let top = opening(&mesh, back).ok_or(CHANGED)?.faces[2];
+        let side_color = material_color(doc, o.object, mesh.from[top]);
+        let filled = fill(&mesh, back).map_err(refusal)?;
+        let face = filled
+            .from
+            .iter()
+            .position(|&f| f == now.wall)
+            .ok_or(CHANGED)?;
+        let frame = wall(&filled, face).map_err(refusal)?;
+        let moved = cut_at(&filled, face, &frame, o.tile, at, &now.spec, None)?;
+        let first = filled.faces.len();
+        let fresh = Fresh {
+            backs: vec![(first, moved.faces.len() - first - 1)],
+            kind: now.spec.kind.surface(),
+            color: material_color(doc, o.object, now.back),
+            side_color,
+        };
+        self.reshape(o.tile, o.object, moved, Some(fresh))?
+            .pop()
+            .ok_or(CHANGED)
+    }
+
+    /// Fills the recess of `o` in. One undo step.
+    pub fn remove_opening(&mut self, o: &OpeningRef) -> Result<(), EditError> {
+        let (object, _, now) = self.recognised(o)?;
+        let mesh = mesh_from(object).map_err(|_| CHANGED)?;
+        let back = mesh
+            .from
+            .iter()
+            .position(|&f| f == now.back)
+            .ok_or(CHANGED)?;
+        let filled = fill(&mesh, back).map_err(refusal)?;
+        self.reshape(o.tile, o.object, filled, None)?;
+        Ok(())
+    }
+
+    /// The opening whose back face `hit` is on. `None` inside a component that
+    /// is not open, where the ref would not know its placement.
+    pub fn opening_at(&self, hit: &FaceHit) -> Option<OpeningRef> {
+        let ElementRef::Face(face) = hit.source.element else {
+            return None;
+        };
+        if hit.source.instance.is_some() {
+            return None;
+        }
+        let doc = self.project.tiles.get(&hit.tile)?;
+        opening_ref(doc, hit.tile, hit.source.object, face)
+    }
+
+    /// The solid `id`, if openings may be edited in it now.
+    fn openable(&self, tile: TileKey, id: ObjectId) -> Result<&Object, EditError> {
+        self.check_tile(tile)?;
+        let doc = self.project.tiles.get(&tile).ok_or(EditError::OutOfScope)?;
+        if doc.object(id).is_none() {
+            return Err(CHANGED);
+        }
+        self.reshapable(tile, id).map_err(|e| match e {
+            EditError::Unsupported("error.move_in_component") => {
+                EditError::Unsupported("error.opening_in_component")
+            }
+            EditError::Unsupported(_) => refusal(RecessError::NotAWall),
+            other => other,
+        })
+    }
+
+    /// `o` as it is now, with its solid.
+    fn recognised(&self, o: &OpeningRef) -> Result<(&Object, &Document, OpeningRef), EditError> {
+        let object = self.openable(o.tile, o.object)?;
+        let doc = self.project.tiles.get(&o.tile).ok_or(CHANGED)?;
+        let now = opening_ref(doc, o.tile, o.object, o.back)
+            .filter(|now| now.wall == o.wall)
+            .ok_or(CHANGED)?;
+        Ok((object, doc, now))
+    }
+
+    fn insert(
+        &mut self,
+        tile: TileKey,
+        id: ObjectId,
+        wall: FaceId,
+        at: &[Point3],
+        spec: OpeningSpec,
+        sill: Option<f64>,
+    ) -> Result<Vec<OpeningRef>, EditError> {
+        let object = self.openable(tile, id)?;
+        let doc = self.project.tiles.get(&tile).ok_or(CHANGED)?;
+        // The back or a side of another opening is no wall.
+        if face_label(doc, id, wall).is_some() {
+            return Err(refusal(RecessError::NotAWall));
+        }
+        let (mut mesh, face, frame) = wall_of(object, wall)?;
+        if at.is_empty() {
+            return Ok(Vec::new());
+        }
+        let kind = spec.kind.surface();
+        let mut fresh = Fresh {
+            backs: Vec::new(),
+            kind,
+            color: spec.color.unwrap_or_else(|| label_color(kind)),
+            side_color: material_color(doc, id, wall),
+        };
+        for &p in at {
+            let before = mesh.faces.len();
+            mesh = cut_at(&mesh, face, &frame, tile, p, &spec, sill)?;
+            fresh.backs.push((before, mesh.faces.len() - before - 1));
+        }
+        self.reshape(tile, id, mesh, Some(fresh))
+    }
+
+    /// Puts `mesh` in the place of the solid `old`, one undo step, and paints
+    /// and reads back what is `fresh` in it.
+    fn reshape(
+        &mut self,
+        tile: TileKey,
+        old: ObjectId,
+        mesh: Mesh,
+        fresh: Option<Fresh>,
+    ) -> Result<Vec<OpeningRef>, EditError> {
+        let doc = self.project.tiles.get(&tile).ok_or(CHANGED)?;
+        let object = doc.object(old).ok_or(CHANGED)?;
+        let from = mesh.from.clone();
+        let still = Vec3::new(0.0, 0.0, 0.0);
+        let scene = move_scene(doc, old, object, &BTreeSet::new(), still, mesh, false);
+        let mut out = Vec::new();
+        self.replace_solid(tile, old, scene, |doc, made, faces| {
+            repaint(doc, old, made, faces, &from)?;
+            let Some(fresh) = fresh else {
+                return Ok(());
+            };
+            // Looked up here, so that a refusal leaves the palette alone.
+            let back = material_for(doc, fresh.kind, fresh.color);
+            let side = material_for(doc, Surface::Wall, fresh.side_color);
+            let paint = |doc: &mut Document, f: usize, m| {
+                doc.paint_face(made, faces[f], Some(m))
+                    .map_err(|_| refusal(RecessError::Failed))
+            };
+            for &(b, sides) in &fresh.backs {
+                paint(doc, b, back)?;
+                for f in b + 1..=b + sides {
+                    paint(doc, f, side)?;
+                }
+            }
+            for &(b, _) in &fresh.backs {
+                out.push(opening_ref(doc, tile, made, faces[b]).ok_or(CHANGED)?);
+            }
+            Ok(())
+        })
+        .map_err(|e| match e {
+            EditError::Kernel(_) | EditError::Unsupported("error.move_failed") => {
+                refusal(RecessError::Failed)
+            }
+            other => other,
+        })?;
+        Ok(out)
+    }
+}

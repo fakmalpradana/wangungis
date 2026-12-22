@@ -1,11 +1,13 @@
 //! Scenes the export tests share (CityJSON and CityGML read the same ones).
 #![allow(dead_code)]
 
-use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Plane, Point3, Transform, Vec3};
+use kernel::{
+    AttrTarget, AttrValue, Document, EntityRef, NodeId, ObjectId, Plane, Point3, Transform, Vec3,
+};
 use wangungis_geo::Crs;
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{BooleanOp, Prism, RoofKind, Scene};
+use wangungis_tools::{BooleanOp, OpeningKind, OpeningSpec, Prism, RoofKind, Scene};
 
 pub const ORIGIN: ProjectOrigin = ProjectOrigin {
     epsg: 32749,
@@ -221,6 +223,95 @@ pub fn boolean_scenes() -> Vec<(&'static str, Scene)> {
     ]
 }
 
+/// One opening with its middle at `at` (tile-local, on a wall of `object` looking
+/// along `out`); the sill comes from the kind. The solid's id afterwards.
+pub fn add_opening(
+    s: &mut Scene,
+    object: ObjectId,
+    out: [f64; 3],
+    at: [f64; 2],
+    kind: OpeningKind,
+) -> ObjectId {
+    let key = TileKey::ORIGIN;
+    let out = Vec3::new(out[0], out[1], out[2]);
+    let solid = s.project().tiles[&key].object(object).unwrap();
+    // The wall through `at`, not the back of an earlier recess.
+    let wall = solid
+        .faces()
+        .iter()
+        .find(|(_, f)| {
+            let p = solid.loop_positions(f.outer_loop).next().unwrap();
+            f.plane.normal().dot(out) > 0.999
+                && (p - Point3::new(at[0], at[1], 0.0)).dot(out).abs() < 1e-6
+        })
+        .map(|(id, _)| id)
+        .expect("wall");
+    let at = Point3::new(at[0], at[1], 1.5);
+    s.add_opening(key, object, wall, at, OpeningSpec::new(kind))
+        .unwrap()
+        .object
+}
+
+pub const FRONT: [f64; 3] = [0.0, -1.0, 0.0];
+pub const BACK: [f64; 3] = [0.0, 1.0, 0.0];
+pub const LEFT: [f64; 3] = [-1.0, 0.0, 0.0];
+
+/// Two windows and a door in front, two windows behind, on a 10 x 8 solid
+/// standing at `(x, 0)`.
+pub fn openings(s: &mut Scene, mut object: ObjectId, x: f64) -> ObjectId {
+    use OpeningKind::{Door, Window};
+    for (out, dx, y, kind) in [
+        (FRONT, 2.0, 0.0, Window),
+        (FRONT, 5.0, 0.0, Door),
+        (FRONT, 8.0, 0.0, Window),
+        (BACK, 3.0, 8.0, Window),
+        (BACK, 7.0, 8.0, Window),
+    ] {
+        object = add_opening(s, object, out, [x + dx, y], kind);
+    }
+    object
+}
+
+/// The last object of the origin tile.
+pub fn last_object(s: &Scene) -> ObjectId {
+    *s.project().tiles[&TileKey::ORIGIN]
+        .visible_object_ids()
+        .last()
+        .unwrap()
+}
+
+/// A 10 x 8 x 6 m box without any attribute, with 4 windows and a door.
+pub fn lod3_house() -> Scene {
+    let mut p = project();
+    add_box(
+        p.tile_mut(TileKey::ORIGIN).unwrap(),
+        0.0,
+        0.0,
+        10.0,
+        8.0,
+        6.0,
+    );
+    let mut s = Scene::new(p);
+    let o = last_object(&s);
+    openings(&mut s, o, 0.0);
+    s
+}
+
+/// A gable building (eaves at 6 m) with windows, one in a gable end, and a door;
+/// `overhang` in m.
+pub fn lod3_gable(overhang: f64) -> Scene {
+    let mut s = Scene::new(project());
+    s.add_footprints(&[building(rect(0.0, 0.0, 10.0, 8.0), vec![], 6.0, &[])])
+        .unwrap();
+    let o = last_object(&s);
+    let o = s
+        .apply_roof(TileKey::ORIGIN, o, RoofKind::Gable, RIDGE, overhang)
+        .unwrap();
+    let o = openings(&mut s, o, 0.0);
+    add_opening(&mut s, o, LEFT, [0.0, 4.0], OpeningKind::Window);
+    s
+}
+
 /// The scenes both exports are written and read back from: name, project, target CRS.
 pub fn cube() -> Project {
     let mut cube = project();
@@ -333,6 +424,9 @@ pub fn samples() -> Vec<(&'static str, Scene, Option<Crs>)> {
         4
     );
     out.push(("attributes", s, None));
+
+    out.push(("lod3-house", lod3_house(), None));
+    out.push(("lod3-gable", lod3_gable(0.0), None));
 
     out.push((
         "cube-utm48s",

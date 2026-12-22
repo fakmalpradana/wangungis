@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.4.0] - unreleased
 
 ### Added
+- LOD3 export of windows and doors, in CityJSON and CityGML 2.0: a solid with at least one window or door is written as a `Building` with LOD 3, even without a class. Each window and door is its own `Window` or `Door` surface, a child of the wall surface (CityJSON) or a `bldg:opening` of the `bldg:WallSurface` (CityGML). Entity Info counts the windows and doors. Solids without openings are exported as before.
 - The toolbar can be rearranged: drag the dotted grip in front of a group (Select, Draw, Modify, Building, Point cloud, History, Group, View) to another place or to a second or third row. Right-clicking a grip moves the group to a row without dragging, and View > Reset toolbar brings the default back. The layout is remembered per user in `~/.wangungis/toolbar`.
 - Box selection with the Select tool: drag left to right to take what is wholly inside the box, right to left to also take what it touches; Shift adds. Esc or letting go outside the view cancels. One tile at a time, and the status bar says when others were left out.
 - Group, Component and Explode are in the Edit menu, with Cmd/Ctrl+G (Group) and Cmd/Ctrl+Shift+G (Explode). A new group or component comes back selected. Grouping a 2D drawing now says why it cannot be done yet.

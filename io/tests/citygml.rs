@@ -197,19 +197,33 @@ fn assert_near(got: [f64; 3], want: [f64; 3]) {
 }
 
 /// Faces of a GML object, in the order of its solid, with the boundary surface each sits in
-/// (LOD 2 buildings; `None` elsewhere).
+/// (LOD 2 and 3 buildings; `None` elsewhere).
 fn gml_faces(o: &El, lod: &str) -> Vec<(Face, Option<String>)> {
-    if o.name == "bldg:Building" && lod == "2" {
+    if o.name == "bldg:Building" && (lod == "2" || lod == "3") {
+        let multi = format!("bldg:lod{lod}MultiSurface");
         let mut by_id = BTreeMap::new();
         for b in o.kids("bldg:boundedBy") {
             assert_eq!(b.kids.len(), 1);
             let surface = &b.kids[0];
-            assert_eq!(surface.kids.len(), 1);
-            for p in surface.descendants("gml:Polygon") {
-                by_id.insert(p.attr("gml:id").unwrap(), (p, surface.name.clone()));
+            // The surface itself, and at LOD 3 each of its openings.
+            let openings = surface.kids("bldg:opening");
+            assert_eq!(
+                surface.kids.len(),
+                surface.kids(&multi).len() + openings.len()
+            );
+            for part in std::iter::once(surface).chain(openings.iter().map(|o| &o.kids[0])) {
+                for m in part.kids(&multi) {
+                    for p in m.descendants("gml:Polygon") {
+                        let id = p.attr("gml:id").unwrap();
+                        assert!(by_id.insert(id, (p, part.name.clone())).is_none());
+                    }
+                }
             }
         }
-        let refs = o.first("bldg:lod2Solid").descendants("gml:surfaceMember");
+        let solid = o.first(&format!("bldg:lod{lod}Solid"));
+        let refs = solid.descendants("gml:surfaceMember");
+        let distinct: BTreeSet<_> = refs.iter().map(|m| m.attr("xlink:href")).collect();
+        assert_eq!(distinct.len(), refs.len(), "no polygon twice");
         assert_eq!(refs.len(), by_id.len(), "every polygon is referenced once");
         refs.iter()
             .map(|m| {
@@ -753,4 +767,43 @@ fn an_object_id_equal_to_a_derived_id_still_gives_unique_ids() {
                 .collect()
         );
     }
+}
+
+#[test]
+fn lod3_order_and_openings() {
+    let (_, s, _) = samples().into_iter().find(|s| s.0 == "lod3-house").unwrap();
+    // Coordinates, kinds and references: the same as the CityJSON twin.
+    assert_parity("lod3-house", s.project(), None);
+    let root = export_of("lod3-house");
+    let b = members(&root)[0];
+    assert_eq!(b.name, "bldg:Building");
+    let names: Vec<&str> = b.kids.iter().map(|k| k.name.as_str()).collect();
+    // The opposite of LOD 2: the surfaces first, then the solid.
+    assert_eq!(
+        names,
+        [
+            "bldg:boundedBy",
+            "bldg:boundedBy",
+            "bldg:boundedBy",
+            "bldg:lod3Solid"
+        ]
+    );
+    let wall = &b.kids[2].kids[0];
+    assert_eq!(wall.name, "bldg:WallSurface");
+    let parts: Vec<&str> = wall.kids.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(parts[0], "bldg:lod3MultiSurface");
+    assert_eq!(parts[1..], ["bldg:opening"; 5]);
+    let mut openings = Vec::new();
+    for o in wall.kids("bldg:opening") {
+        assert_eq!(o.kids.len(), 1);
+        let part = &o.kids[0];
+        assert!(is_ncname(part.attr("gml:id").unwrap()));
+        assert_eq!(part.kids.len(), 1);
+        assert_eq!(part.kids[0].name, "bldg:lod3MultiSurface");
+        assert_eq!(part.kids[0].descendants("gml:Polygon").len(), 1);
+        openings.push(part.name.as_str());
+    }
+    openings.sort_unstable();
+    assert_eq!(openings[0], "bldg:Door");
+    assert_eq!(openings[1..], ["bldg:Window"; 4]);
 }

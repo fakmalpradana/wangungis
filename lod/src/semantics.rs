@@ -1,4 +1,4 @@
-//! Surface semantics of a LOD2 solid: which face is ground, wall or roof.
+//! Surface semantics of a solid: which face is ground, wall, roof or opening.
 //! One rule for the exporter, the Entity Info panel and the roof validator.
 
 use crate::RoofKind;
@@ -18,8 +18,8 @@ pub const ROOF_BUILD_MIN_Z: f64 = 0.173_648_177_666_930_35;
 /// Largest |unit normal z| of a wall the builders make: they are vertical.
 pub const WALL_MAX_Z: f64 = 1e-6;
 
-/// CityGML surface class of a face. The order (ground, roof, wall) is the
-/// order of the surface list the exporter writes.
+/// CityGML surface class of a face. The order (ground, roof, wall, window,
+/// door) is the order of the surface list the exporter writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Surface {
     Ground,
@@ -27,6 +27,9 @@ pub enum Surface {
     OuterCeiling,
     Roof,
     Wall,
+    /// Never from the normal: only from a label (see [`Surface::from_label`]).
+    Window,
+    Door,
 }
 
 impl Surface {
@@ -37,7 +40,28 @@ impl Surface {
             Surface::OuterCeiling => "OuterCeilingSurface",
             Surface::Roof => "RoofSurface",
             Surface::Wall => "WallSurface",
+            Surface::Window => "Window",
+            Surface::Door => "Door",
         }
+    }
+
+    /// The material name that marks a face as this kind, as Hew keeps no
+    /// attribute on a face. `Wall` is the side of a recess, which its normal
+    /// would otherwise read as roof or ground. `None` for the other kinds.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Surface::Wall => Some("wangungis:wall"),
+            Surface::Window => Some("wangungis:window"),
+            Surface::Door => Some("wangungis:door"),
+            Surface::Ground | Surface::OuterCeiling | Surface::Roof => None,
+        }
+    }
+
+    /// The kind `name` is the label of, matched exactly.
+    pub fn from_label(name: &str) -> Option<Surface> {
+        [Surface::Wall, Surface::Window, Surface::Door]
+            .into_iter()
+            .find(|k| k.label() == Some(name))
     }
 }
 
@@ -191,5 +215,20 @@ mod tests {
         assert_eq!(Surface::Ground.cityjson_type(), "GroundSurface");
         assert_eq!(Surface::Roof.cityjson_type(), "RoofSurface");
         assert_eq!(Surface::Wall.cityjson_type(), "WallSurface");
+    }
+
+    #[test]
+    fn labels_round_trip() {
+        for k in [Surface::Wall, Surface::Window, Surface::Door] {
+            assert_eq!(k.label().and_then(Surface::from_label), Some(k), "{k:?}");
+        }
+        for k in [Surface::Ground, Surface::OuterCeiling, Surface::Roof] {
+            assert_eq!(k.label(), None, "{k:?}");
+        }
+        for name in ["Wangungis:window", "", "window"] {
+            assert_eq!(Surface::from_label(name), None, "{name:?}");
+        }
+        assert_eq!(Surface::Window.cityjson_type(), "Window");
+        assert_eq!(Surface::Door.cityjson_type(), "Door");
     }
 }
