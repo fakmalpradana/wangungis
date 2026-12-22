@@ -27,7 +27,7 @@ Satu bangunan bisa memiliki bagian (kusen, balkon) dan beberapa LOD. Semuanya di
 - Pintu: di tengah dinding yang diklik saja, tidak bergantung pada `k`, jadi juga mungkin saat `k` = 0. Jendela lantai dasar yang bertumpuk atau terlalu dekat dengan pintu dilewati.
 - Jendela yang akan bertumpuk atau terlalu dekat dengan bukaan lama, atau keluar dari bentuk dinding, dilewati dan dihitung; sisanya tetap dibuat. Bila tidak ada satu pun yang bisa dibuat: ditolak.
 - Cakupan: dinding ini, atau semua dinding tegak datar solid itu. Satu langkah undo. Batas 5.000 bukaan per perintah.
-- UI: klik kanan pada dinding, **Template fasad…**; jendela isian dengan tiga preset (Rumah, Kantor, Ruko), jumlah lantai dan jendela dihitung langsung, tombol **Dinding ini** dan **Semua dinding**. Nilai terakhir diingat selama aplikasi terbuka.
+- UI: alat **Fasad** di toolbar (kelompok Bangunan) dan menu Gambar: klik dinding, lalu jendela isian dengan tiga preset (Rumah, Kantor, Ruko), jumlah lantai dan jendela dihitung langsung, tombol **Dinding ini** dan **Semua dinding**. Nilai terakhir diingat selama aplikasi terbuka.
 
 ## 3. Library komponen (#78, #79)
 
@@ -57,7 +57,7 @@ Bentuk dibuat oleh fungsi murni di `lod::parts` dari parameter, jadi tidak ada a
 ## 4. Multi-LOD (#80)
 
 - Grup bangunan memuat paling banyak satu solid per `lod_rep`. Satu terlihat; lainnya disembunyikan (node hidden). Bagian (`part`) ikut tampil dan tersembunyi bersama solid LOD tertinggi. Tanpa `lod_rep` di grup, bagian selalu tampil.
-- Info entitas dan klik kanan: **LOD 1 / 2 / 3** untuk pindah, dan **Buat LOD lebih rendah**, yang membuat LOD 2 (bila sumbernya LOD 3) dan LOD 1, menggantikan yang lama. LOD yang dibuat tidak ikut berubah saat sumbernya diedit; perintah yang sama memperbaruinya. **[K]**
+- Info entitas: **LOD 1 / 2 / 3** untuk pindah, dan **Buat LOD lebih rendah**, yang membuat LOD 2 (bila sumbernya LOD 3) dan LOD 1, menggantikan yang lama. LOD yang dibuat tidak ikut berubah saat sumbernya diedit; perintah yang sama memperbaruinya. **[K]**
 - Menu Tampilan: **Tampilkan LOD 1 / 2 / 3 / tertinggi** untuk semua bangunan sekaligus. Bangunan tanpa LOD itu tetap menampilkan yang ada.
 - Ekspor CityJSON dan CityGML menulis satu Building dengan satu geometri per LOD, urut naik, dari semua anggota ber-`lod_rep` pada grup yang terlihat, juga yang tersembunyi. Kunci dan atribut dari LOD tertinggi, ditambah `lod1_height` dari LOD 1. Semantik dihitung per geometri (CityJSON: `semantics` di tiap geometri; CityGML: `lod2MultiSurface` dan `lod3MultiSurface` di `boundedBy`). Urutan elemen CityGML mengikuti `AbstractBuildingType`: `lod1Solid`, `lod2Solid`, `outerBuildingInstallation`, `boundedBy`, `lod3Solid`, dan diperiksa terhadap XSD resmi. Ekspor mesh dan 3D Tiles tetap menulis yang terlihat. Dua geometri dengan LOD sama tidak pernah ditulis; bila terjadi, yang terlihat menang, lalu yang pertama; sisanya dilewati dan dihitung.
 - Grup yang disembunyikan seluruhnya tidak diekspor, seperti sekarang.
@@ -79,7 +79,7 @@ Bentuk dibuat oleh fungsi murni di `lod::parts` dari parameter, jadi tidak ada a
 ## 7. Atap dari point cloud dan DSM (#72)
 
 - Masukan: titik (x, y, z) di dalam footprint solid prisma terpilih, dari point cloud terlihat (kelas 6 bila titik kelas itu sendiri memenuhi syarat jumlah dan cakupan di bawah, selain itu semua yang tidak disembunyikan) atau dari DEM GeoTIFF yang dipilih sebagai DSM.
-- Cara: mencocokkan tiap jenis atap yang didukung `lod` ke titik, bukan mendeteksi bidang bebas. Untuk tiap jenis, tinggi tepi atap dan tinggi bubungan dicari dengan kuadrat terkecil yang tahan pencilan; jenis dengan galat median terkecil dipilih, dengan jenis lebih sederhana menang bila selisihnya di bawah 5 cm (urutan: flat, shed, gable, hip, mansard). **[K]** `lod` hanya membuat satu arah bubungan (sejajar sisi panjang) dan satu arah miring; Shed yang titiknya miring ke arah lain dan gable yang melintang akan kalah galat, dan RMSE yang ditampilkan memberi tahu pengguna.
+- Cara: mencocokkan tiap jenis atap yang didukung `lod` ke titik, bukan mendeteksi bidang bebas. Untuk tiap jenis, tinggi tepi atap dan tinggi bubungan dicari dengan kuadrat terkecil yang tahan pencilan; jenis dengan rata-rata galat terkecil dipilih (tiap galat dipotong di 1 m), lalu jenis lebih sederhana menang bila, pada titik tempat kedua atap berbeda, galat mediannya paling banyak 5 cm lebih buruk (urutan: flat, shed, gable, hip, mansard; hip dan gable hanya berbeda di ujung, jadi median atas semua titik tidak bisa membedakannya). **[K]** `lod` hanya membuat satu arah bubungan (sejajar sisi panjang) dan satu arah miring; Shed yang titiknya miring ke arah lain dan gable yang melintang akan kalah galat, dan RMSE yang ditampilkan memberi tahu pengguna.
 - Batas pencarian: tepi atap sedikitnya `MIN_SIDE_M` di atas dasar, bubungan sedikitnya `MIN_SIDE_M` di atas tepi atap, kemiringan paling curam 80°. Puncak prisma disetel ke tinggi tepi atap hasil pencocokan dalam langkah undo yang sama.
 - Hasilnya masuk lewat `apply_roof`, jadi solidnya sama dengan atap buatan tangan dan selalu lolos validator. Galat (RMSE) dan jumlah titik ditampilkan sebelum pengguna menekan **Terapkan**.
 - Kurang dari 20 titik, atau titik mengisi kurang dari 30% sel 1 m di dalam footprint: ditolak. Tanah: tinggi dasar solid tidak diubah.
