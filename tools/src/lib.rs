@@ -7,6 +7,7 @@
 //! when a ray first passes near them; results are merged across cells by the
 //! same priority Hew uses inside one scene.
 
+mod deform;
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
 pub mod tool;
@@ -277,6 +278,69 @@ fn check_reach(key: TileKey, points: impl IntoIterator<Item = Point3>) -> Result
         check_local([q.x, q.y, q.z]).map_err(|_| EditError::OutOfProject)?;
     }
     Ok(())
+}
+
+/// [`check_reach`] in 3D, as for a footprint prism: also refuses a height past
+/// the kernel's frame.
+fn check_reach_3d(key: TileKey, points: &[Point3]) -> Result<(), EditError> {
+    let c = key.center();
+    for p in points {
+        check_local([p.x + c[0], p.y + c[1], p.z + c[2]]).map_err(|_| EditError::OutOfProject)?;
+        let reach_m = p.x.hypot(p.y).hypot(p.z);
+        if reach_m > KERNEL_FRAME_BOUND_M {
+            return Err(EditError::OutOfTile { tile: key, reach_m });
+        }
+    }
+    Ok(())
+}
+
+/// A ring as the set of its positions, bit for bit.
+fn ring_key(ring: impl IntoIterator<Item = Point3>) -> Vec<[u64; 3]> {
+    let mut key: Vec<_> = ring
+        .into_iter()
+        // Adding zero turns -0.0 into 0.0.
+        .map(|p| [p.x, p.y, p.z].map(|c| (c + 0.0).to_bits()))
+        .collect();
+    key.sort_unstable();
+    key
+}
+
+/// A face as its outer ring, then its holes in a fixed order.
+fn face_key(mut rings: Vec<Vec<[u64; 3]>>) -> Vec<Vec<[u64; 3]>> {
+    if let Some(holes) = rings.get_mut(1..) {
+        holes.sort_unstable();
+    }
+    rings
+}
+
+/// The face of `object` for every face of `recipe`, in the recipe's order.
+/// `None`: the kernel did not build exactly those faces.
+fn built_faces(object: &kernel::Object, recipe: &MeshRecipe) -> Option<Vec<kernel::FaceId>> {
+    if object.faces().len() != recipe.faces.len() {
+        return None;
+    }
+    let mut built: BTreeMap<_, _> = object
+        .faces()
+        .iter()
+        .map(|(id, f)| {
+            let loops = std::iter::once(f.outer_loop).chain(f.inner_loops.iter().copied());
+            let rings = loops.map(|l| ring_key(object.loop_positions(l))).collect();
+            (face_key(rings), id)
+        })
+        .collect();
+    recipe
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(i, outer)| {
+            let holes = recipe.face_holes.get(i).into_iter().flatten();
+            let rings = std::iter::once(outer)
+                .chain(holes)
+                .map(|r| ring_key(r.iter().filter_map(|&v| recipe.positions.get(v).copied())))
+                .collect();
+            built.remove(&face_key(rings))
+        })
+        .collect()
 }
 
 /// The solids on `plane` that a drawing may split.
@@ -3037,16 +3101,12 @@ impl Scene {
                         _ => "error.roof_footprint",
                     })
                 })?;
-        let c = key.center();
-        for p in &poly.positions {
-            check_local([p[0] + c[0], p[1] + c[1], p[2] + c[2]])
-                .map_err(|_| EditError::OutOfProject)?;
-            // Reach in 3D, as for a footprint prism.
-            let reach_m = p[0].hypot(p[1]).hypot(p[2]);
-            if reach_m > KERNEL_FRAME_BOUND_M {
-                return Err(EditError::OutOfTile { tile: key, reach_m });
-            }
-        }
+        let points: Vec<Point3> = poly
+            .positions
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect();
+        check_reach_3d(key, &points)?;
         let attrs = doc
             .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(
                 object,
@@ -3055,55 +3115,88 @@ impl Scene {
             .flatten()
             .cloned()
             .unwrap_or_default();
-        let name = doc.object_name(object).map(str::to_owned);
         let scene = roof_scene(&poly, kind, overhang, attrs, doc.node_tags(node).to_vec());
+        self.replace_solid(key, object, scene, |_, _, _| Ok(()))
+    }
 
+    /// Puts the one mesh of `scene` in the place of the solid `old`, with its
+    /// name (or none), as ONE undo step. It must come out as one closed solid
+    /// with exactly the faces asked for. `finish` gets the new solid and its
+    /// faces in the recipe's order, while `old` is still there. On an error
+    /// the document is as before, redo included.
+    fn replace_solid(
+        &mut self,
+        key: TileKey,
+        old: ObjectId,
+        scene: ImportScene,
+        finish: impl FnOnce(&mut Document, ObjectId, &[kernel::FaceId]) -> Result<(), EditError>,
+    ) -> Result<ObjectId, EditError> {
+        let Some(ImportNode::Mesh(recipe)) = scene.roots.first() else {
+            return Err(EditError::Kernel("no mesh to build".into()));
+        };
+        // Kept: `ingest` takes the scene.
+        let asked = MeshRecipe {
+            name: String::new(),
+            positions: recipe.positions.clone(),
+            faces: recipe.faces.clone(),
+            face_materials: Vec::new(),
+            face_uv_frames: Vec::new(),
+            face_holes: recipe.face_holes.clone(),
+            base_material: NO_MATERIAL,
+            tags: Vec::new(),
+            extra: MeshExtra::default(),
+        };
         let doc = self.project.tile_mut(key)?;
-        let before = doc.undo_depth();
+        let name = doc.object_name(old).map(str::to_owned);
+        // A snapshot, so that a failure leaves the redo stack as well.
+        // ponytail: it clones the tile, as `delete_selection` does again; a
+        // lighter bracket needs the kernel.
+        let before = doc.begin_transaction();
         let built = (|| -> Result<ObjectId, EditError> {
             let (report, _) = doc.ingest(scene, Vec::new()).map_err(kernel_err)?;
+            let refused = || {
+                EditError::Kernel(report.skipped.first().map_or_else(
+                    || "not built as one closed solid".into(),
+                    |s| s.reason.clone(),
+                ))
+            };
             let made = match report.keys.get(&0).map(Vec::as_slice) {
                 Some([NodeId::Object(id)])
-                    if report.objects_created == 1 && report.watertight == 1 =>
+                    if report.objects_created == 1
+                        && report.watertight == 1
+                        && report.skipped.is_empty() =>
                 {
                     *id
                 }
-                _ => {
-                    return Err(EditError::Kernel(
-                        report
-                            .skipped
-                            .first()
-                            .map_or("roof was not built as one closed solid".into(), |s| {
-                                s.reason.clone()
-                            }),
-                    ));
-                }
+                _ => return Err(refused()),
             };
+            let faces = doc
+                .object(made)
+                .and_then(|o| built_faces(o, &asked))
+                .ok_or_else(refused)?;
             // Hew names an imported object after its recipe; put the old name
             // (or none) back.
             if doc.object_name(made) != name.as_deref() {
                 doc.set_node_name(NodeId::Object(made), name)
                     .map_err(kernel_err)?;
             }
-            doc.delete_selection(&[node]).map_err(kernel_err)?;
+            finish(doc, made, &faces)?;
+            doc.delete_selection(&[NodeId::Object(old)])
+                .map_err(kernel_err)?;
             Ok(made)
         })();
         match built {
             Ok(made) => {
-                let steps = (doc.undo_depth() - before) as u32;
-                self.record_steps(key, steps);
+                let meta = kernel::CompoundMeta {
+                    label: "Reshape".into(),
+                    origin: kernel::HistoryOrigin::User,
+                };
+                doc.commit_transaction(before, meta).map_err(kernel_err)?;
+                self.record(key);
                 Ok(made)
             }
             Err(e) => {
-                let n = doc.undo_depth() - before;
-                if n > 0 {
-                    // The rollback leaves entries on the tile's redo stack;
-                    // cleared first so a failing undo cannot skip it.
-                    self.redo.clear();
-                }
-                for _ in 0..n {
-                    doc.undo().map_err(kernel_err)?;
-                }
+                doc.abort_transaction(before);
                 Err(e)
             }
         }
@@ -3602,5 +3695,47 @@ mod prism_tests {
         );
         assert!(!same_outline(&[top5], &[bottom5]));
         assert!(!same_outline(&[], &[]));
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    /// A failure after `ingest` cannot be provoked from outside: inject one.
+    #[test]
+    fn a_failure_after_ingest_changes_nothing() {
+        let origin = wangungis_scene::ProjectOrigin {
+            epsg: 32749,
+            origin: [430_000.0, 9_150_000.0, 0.0],
+        };
+        let mut s = Scene::new(Project::new(Some(origin)).unwrap());
+        let prism = Prism {
+            outer: vec![[10.0, 10.0], [14.0, 10.0], [14.0, 13.0], [10.0, 13.0]],
+            holes: vec![],
+            height: 3.0,
+            attrs: vec![],
+        };
+        s.add_footprints(std::slice::from_ref(&prism)).unwrap();
+        s.add_footprints(&[Prism {
+            outer: prism.outer.iter().map(|p| [p[0] + 10.0, p[1]]).collect(),
+            ..prism
+        }])
+        .unwrap();
+        let (&key, doc) = s.project.tiles.iter().next().unwrap();
+        let old = doc.visible_object_ids()[0];
+        s.undo().unwrap();
+        let before = s.project.save();
+        let rings = prism_of(&s.project.tiles[&key], old).unwrap();
+        let poly =
+            wangungis_lod::roof_solid_polygon(&rings.0, rings.1, rings.2, RoofKind::Flat, 0.0, 0.0)
+                .unwrap();
+        let scene = roof_scene(&poly, RoofKind::Flat, 0.0, Default::default(), Vec::new());
+        let failed = s.replace_solid(key, old, scene, |_, _, _| Err(EditError::OutOfProject));
+        assert_eq!(failed, Err(EditError::OutOfProject));
+        assert_eq!(s.project.save(), before);
+        assert!(s.can_redo());
+        s.redo().unwrap();
+        assert_eq!(s.project.tiles[&key].visible_object_ids().len(), 2);
     }
 }

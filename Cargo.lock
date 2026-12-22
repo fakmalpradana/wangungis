@@ -3639,6 +3639,7 @@ dependencies = [
  "kernel",
  "las",
  "proptest",
+ "tessellate",
  "wangungis-geo",
  "wangungis-i18n",
  "wangungis-io",

@@ -862,11 +862,21 @@ fn max_x(s: &Scene) -> f64 {
     x
 }
 
+/// Move holding what Select picked at `at`, which takes a solid whole: a click
+/// with Move alone takes the corner, edge or face there.
+fn move_picked(s: &mut Scene, at: [f64; 3]) -> Tool {
+    let mut pick = Tool::select(APERTURE);
+    click(&mut pick, s, at);
+    let mut m = Tool::move_tool(APERTURE);
+    m.carry_selection(s, pick.picked_nodes());
+    m
+}
+
 #[test]
 fn move_by_clicks_and_by_typing() {
     let mut s = scene();
     box_at_10(&mut s);
-    let mut m = Tool::move_tool(APERTURE);
+    let mut m = move_picked(&mut s, [12.5, 12.0, 3.0]);
     // Pick up the box by its top, put the base point down 4 m on.
     click(&mut m, &mut s, [12.5, 12.0, 3.0]);
     assert!(m.busy());
@@ -940,7 +950,7 @@ fn move_ignores_nothing_and_esc_leaves_no_step() {
 fn a_box_does_not_climb_its_own_faces() {
     let mut s = scene();
     box_at_10(&mut s);
-    let mut m = Tool::move_tool(APERTURE);
+    let mut m = move_picked(&mut s, [12.5, 12.0, 3.0]);
     click(&mut m, &mut s, [12.5, 10.0, 0.0]);
     assert!(m.busy());
     // Over the top of the box, seen from above: a point on its own face.
@@ -1248,7 +1258,7 @@ fn identity_values_are_refused() {
 fn typed_move_keeps_to_a_late_lock() {
     let mut s = scene();
     box_at_10(&mut s);
-    let mut m = Tool::move_tool(APERTURE);
+    let mut m = move_picked(&mut s, [12.5, 12.0, 3.0]);
     click(&mut m, &mut s, [12.5, 12.0, 3.0]);
     hover(&mut m, &mut s, [16.0, 15.0, 3.0]);
     m.handle(&mut s, Input::LockAxis(Axis::X)).unwrap();
@@ -1471,7 +1481,7 @@ fn a_bare_number_follows_the_unit_only_where_it_is_a_length() {
     typed(&mut p, &mut s, "3000").unwrap();
     assert_box(&s, [10.0, 10.0, 0.0], [15.0, 14.0, 3.0]);
 
-    let mut m = mm(Tool::move_tool(APERTURE));
+    let mut m = mm(move_picked(&mut s, [12.5, 12.0, 3.0]));
     click(&mut m, &mut s, [12.5, 12.0, 3.0]);
     hover(&mut m, &mut s, [16.0, 12.0, 3.0]);
     m.handle(&mut s, Input::LockAxis(Axis::X)).unwrap();

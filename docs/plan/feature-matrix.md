@@ -23,7 +23,7 @@ Legenda:
 | 7 | Push/Pull dengan Ctrl (buat face baru) | ✓ | ✓ | S | S | 0.1 | — | U P | T | parsial |
 | 8 | Follow Me | ✓ | ✓ | C | L | 0.1 | — | U P | T | parsial |
 | 9 | Offset | ✓ | ✓ | S | M | 0.1 | i_overlay/Clipper2 | U P | T+R | parsial |
-| 10 | Move (+ copy, array) | ✓ | ✓ | M | M | 0.1 | — | U E | T | parsial |
+| 10 | Move (+ copy, array; titik, garis, face) | ✓ | ✓ | M | M | 0.1 | — | U P E | T | parsial |
 | 11 | Rotate (+ copy, radial array) | ✓ | P | M | M | 0.1 | — | U E | T | parsial |
 | 12 | Scale (+ uniform, dari tengah) | ✓ | ✓ | M | M | 0.1 | — | U | T | parsial |
 | 13 | Eraser (+ hide/soften) | ✓ | ? | M | S | 0.1 | — | U P | T | parsial |

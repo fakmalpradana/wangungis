@@ -1309,6 +1309,9 @@ fn a_snapped_click_is_not_a_direction() {
 
     draw_a_box(&mut d);
     let size = d.extents();
+    // Picked first: Move alone would take only the corner clicked.
+    d.key(K::Space);
+    d.click([4.5, 4.0, 3.0]);
     d.letter(K::M, "m");
     let beside_corner = d.pixel([2.0, 2.0, 3.0]) + egui::vec2(-3.0, 0.0);
     d.click_at(beside_corner);
@@ -5397,4 +5400,154 @@ fn box_selected_solids_move_together() {
     close(to_hi, [hi[0] + 2.0, hi[1], hi[2]]);
     d.key_with(K::Z, COMMAND);
     assert_eq!(d.app.scene.project().save(), before, "one step for both");
+}
+
+/// The corners of every solid, project-local, to the millimetre and in order.
+fn corners_mm(d: &Driver) -> Vec<[i64; 3]> {
+    let mut all = Vec::new();
+    for (key, doc) in &d.app.scene.project().tiles {
+        let c = key.center();
+        for o in doc.visible_object_ids() {
+            for v in doc.object(o).unwrap().vertices().values() {
+                let p = v.position;
+                all.push([p.x + c[0], p.y + c[1], p.z].map(|v| (v * 1000.0).round() as i64));
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+fn assert_closed_solids(d: &Driver, want: usize) {
+    let checked = wangungis_io::validate_project(d.app.scene.project());
+    assert_eq!(checked.checked, want);
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+}
+
+/// Move lifts an edge of a solid: typed up 1 m, back with undo, and again with
+/// the ids the first move made.
+#[test]
+fn move_an_edge_through_the_app() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let start = corners_mm(&d);
+
+    d.letter(K::M, "m");
+    d.click([4.5, 2.0, 3.0]);
+    assert_eq!(d.app.tool.hint(), t("tool.hint.move_edge"));
+    d.key(K::ArrowUp);
+    // A click is no direction until the pointer moves.
+    d.hover([4.5, 2.0, 5.0]);
+    d.value("1");
+    close(d.extents(), [5.0, 4.0, 4.0]);
+    assert_closed_solids(&d, 1);
+
+    // Straight after a move, with no undo or tool change to clear old ids: the
+    // same edge where it is now, and back down.
+    d.click([4.5, 2.0, 4.0]);
+    assert_eq!(d.app.tool.hint(), t("tool.hint.move_edge"));
+    d.key(K::ArrowUp);
+    d.hover([4.5, 2.0, 0.0]);
+    d.value("1");
+    assert_eq!(corners_mm(&d), start);
+    // And the outliner lists the solid that is there now.
+    assert_eq!(d.app.outline_rows.len(), 1);
+    let row = d.app.outline_rows[0].clone();
+    d.app.outline_pick(row.tile, row.top);
+    d.app.rename_picked("Rumah");
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.outline_rows[0].name, "Rumah");
+    // Off the name and the second move, up again.
+    d.key_with(K::Z, COMMAND);
+    d.key_with(K::Z, COMMAND);
+    close(d.extents(), [5.0, 4.0, 4.0]);
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(corners_mm(&d), start, "one undo");
+    d.key_with(K::Z, COMMAND | egui::Modifiers::SHIFT);
+    close(d.extents(), [5.0, 4.0, 4.0]);
+
+    // Undo with the edge in hand drops it.
+    d.letter(K::M, "m");
+    d.click([4.5, 2.0, 4.0]);
+    assert!(d.app.tool.busy());
+    d.key_with(K::Z, COMMAND);
+    assert!(!d.app.tool.busy());
+    assert_eq!(corners_mm(&d), start);
+    assert_eq!(d.app.error, None);
+}
+
+/// A line across the top of a box, raised 1 m: a gable house.
+#[test]
+fn a_top_line_raised_through_the_app_is_a_gable_house() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    d.letter(K::L, "l");
+    d.click([4.5, 2.0, 3.0]);
+    d.click([4.5, 6.0, 3.0]);
+    d.key(K::Escape);
+    assert_eq!(d.app.error, None);
+
+    d.letter(K::M, "m");
+    d.click([4.5, 3.0, 3.0]);
+    assert_eq!(d.app.tool.hint(), t("tool.hint.move_edge"));
+    d.key(K::ArrowUp);
+    d.hover([4.5, 3.0, 4.0]);
+    d.shot("gable-held", SCREEN);
+    d.value("1");
+    pointer_away(&mut d);
+    d.shot("gable-after", SCREEN);
+
+    close(d.extents(), [5.0, 4.0, 4.0]);
+    let corners = corners_mm(&d);
+    let ridge: Vec<_> = corners.iter().filter(|c| c[2] == 4000).collect();
+    assert_eq!(ridge, [&[4500, 2000, 4000], &[4500, 6000, 4000]]);
+    assert_eq!(corners.len(), 10);
+    assert_closed_solids(&d, 1);
+    let dir = temp_dir("gable");
+    d.app.export_to(&dir.join("g.city.json"));
+    assert_eq!(d.app.error, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Box select, Cmd+G, M, click, click: both solids go as one group.
+#[test]
+fn a_boxed_group_moves_by_two_clicks() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    two_boxes(&mut d);
+    d.letter(K::Space, " ");
+    let both = around_a(&d).union(around_b(&d));
+    window_box(&mut d, both);
+    d.key_with(K::G, COMMAND);
+    let was = corners_mm(&d);
+    d.letter(K::M, "m");
+    assert_eq!(d.app.tool.hint(), t("tool.hint.move_picked"));
+    d.click([2.0, 2.0, 0.0]);
+    d.click([4.0, 0.0, 0.0]);
+    assert_eq!(d.app.error, None);
+    let moved: Vec<_> = was
+        .iter()
+        .map(|c| [c[0] + 2000, c[1] - 2000, c[2]])
+        .collect();
+    assert_eq!(corners_mm(&d), moved);
+    let tops: Vec<_> = d
+        .app
+        .scene
+        .project()
+        .tiles
+        .values()
+        .flat_map(|doc| doc.top_level_nodes())
+        .collect();
+    assert!(matches!(tops[..], [kernel::NodeId::Group(_)]), "{tops:?}");
 }
