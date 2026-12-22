@@ -2,7 +2,7 @@
 
 > **Untuk agen pelaksana:** pakai superpowers:subagent-driven-development, satu tugas per subagen Sonnet (effort medium). Langkah memakai checkbox `- [ ]`.
 
-Status: **menunggu persetujuan pemilik**.
+Status: **disetujui pemilik** (2026-12-22).
 
 **Goal:** jendela dan pintu dibuat dengan satu klik pada dinding, bisa digeser, disalin, dan dihapus, lalu diekspor sebagai LOD3 bersemantik.
 
