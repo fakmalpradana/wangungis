@@ -1,6 +1,6 @@
 # Spec v0.4 bagian 2 — jendela dan pintu
 
-Status: **draf, menunggu keputusan pemilik** (lihat "Yang perlu diputuskan"). Belum ada kode. Matrix #76; template fasad (#77), balkon (#78), library komponen (#79), dan multi-LOD (#80) mendapat spec sendiri.
+Status: **disetujui pemilik** (2026-12-22), keenam keputusan sesuai usulan. Belum ada kode. Rencana kerja: [`v04-openings-plan.md`](v04-openings-plan.md). Matrix #76; template fasad (#77), balkon (#78), library komponen (#79), dan multi-LOD (#80) mendapat spec sendiri.
 
 ## Tujuan
 Pengguna menaruh jendela atau pintu pada dinding dengan satu klik, ukurannya presisi, dan ekspor LOD3 menandainya sebagai `Window` atau `Door`.
@@ -24,6 +24,8 @@ Pengguna menaruh jendela atau pintu pada dinding dengan satu klik, ukurannya pre
 | `replace_solid` (dibuat untuk Move bagian solid) bekerja di dalam grup terbuka, satu langkah undo, dan membawa cat, nama, tag, dan atribut | dipakai lagi untuk bukaan |
 | Jenis permukaan ditentukan dari normal (`lod::classify`): tanpa label, ambang jendela terbaca `Roof` dan sisi atas ceruk terbaca `Ground` | sisi ceruk juga perlu label |
 | Face Hew bisa punya lubang, jadi dinding dengan beberapa jendela tetap satu face | jarak dan tengah dinding dihitung pada satu face |
+| Hanya solid dengan `wangungis.class` = `Building` yang diekspor sebagai bangunan bersemantik; atribut itu datang dari impor footprint, dan belum bisa diisi di aplikasi | kotak yang digambar tangan akan kehilangan label jendelanya, jadi aturan ekspor ikut diubah |
+| Alat Atap hanya menerima prisma dengan satu face atas dan satu face bawah (`prism_of`) | bangunan yang sudah punya bukaan ditolak alat Atap; atap dibuat dulu, baru bukaan |
 | Ekspor CityJSON dan CityGML baru mengenal Ground, OuterCeiling, Roof, dan Wall, sampai LOD2 | perlu dua jenis permukaan baru dan LOD3 |
 
 ## Bentuk
@@ -46,7 +48,7 @@ Ukuran ini usulan, bukan standar yang dikutip.
 
 ## Perilaku
 - **Dua tool**, Jendela dan Pintu, di kelompok Bangunan pada toolbar.
-- Kursor di atas dinding tegak menampilkan garis bukaan pada ukuran sekarang. Tengah bukaan mengikuti kursor secara mendatar; tingginya mengikuti ambang, yang diukur dari titik terendah face dinding. Tengah dinding adalah tengah rentang mendatar face itu. Snap ke tengah dinding, ke ambang dan sisi bukaan lain pada dinding yang sama, dan ke titik yang ada.
+- Kursor di atas dinding tegak menampilkan garis bukaan pada ukuran sekarang. Tengah bukaan mengikuti kursor secara mendatar; tingginya mengikuti ambang, yang diukur dari titik terendah face dinding. Tengah dinding adalah tengah rentang mendatar face itu. Snap mendatar ke tengah dinding, ke sisi bukaan lain pada dinding yang sama, dan ke titik yang ada. Snap ke ambang bukaan lain berlaku saat bukaan digeser atau disalin.
 - **Klik** membuat bukaan. Tool tetap aktif, jadi beberapa jendela dibuat beruntun.
 - **Mengetik** `1,5;1,2` mengubah lebar dan tinggi; `1,5;1,2;0,9` juga ambang; `1,5;1,2;0,9;0,15` juga kedalaman. Berlaku untuk bukaan yang baru dibuat bila belum ada klik lain, selain itu untuk bukaan berikutnya. Yang diam adalah tengah dan ambangnya. Ukuran yang tidak muat ditolak dan bukaan tetap seperti semula.
 - **Pilih** pada face belakang memilih bukaan itu: Delete menutup dinding kembali, Pindah menggesernya di dinding yang sama, C menyalinnya di dinding yang sama. Klik di tempat lain, termasuk sisi ceruk, memilih bangunan seperti sekarang.
@@ -58,6 +60,7 @@ Ukuran ini usulan, bukan standar yang dikutip.
 - Lebar, tinggi, atau kedalaman kurang dari 1 cm (`lod::MIN_SIDE_M`).
 - Bukaan keluar dari tepi dinding, atau berjarak kurang dari 1 cm dari tepi dinding atau bukaan lain. Pengecualian: ambang tepat 0.
 - Ceruk berjarak kurang dari 1 cm dari face lain mana pun pada solid: dinding seberang, dinding samping di dekat sudut, atap miring di atasnya, atau ceruk lain.
+- Alat Atap pada bangunan yang sudah punya bukaan.
 - Ambang 0 bila tepi bawah dinding di bawah bukaan tidak mendatar, terdiri dari beberapa tepi, atau tidak bertemu satu face bawah yang mendatar (misalnya dinding lantai atas yang berdiri di teras).
 - Dinding miring atau lengkung, dan solid yang tidak tertutup.
 - Di dalam komponen yang terbuka (batas Hew yang sama dengan Move bagian solid).
@@ -80,30 +83,38 @@ Pilihan A menambah satu fungsi murni di samping `deform`: masukan solid, face di
 | B. Atribut objek berisi posisi bukaan | tidak tergantung cat | posisi basi setiap kali objek dipindah, diputar, atau diskala lewat jalur mana pun |
 | C. Atribut per face di Hew | paling bersih | butuh perubahan hulu dan pin baru |
 
-Dengan A ada tiga nama: `wangungis:window`, `wangungis:door`, dan `wangungis:wall` (sisi ceruk). Tool Cat pada face berlabel membuat material dengan nama yang sama dan warna baru, sehingga jendela bisa diberi warna lain tanpa kehilangan arti. Hapus cat mengembalikan warna bawaan label. Palet Hew tidak mewajibkan nama unik; simpan dan buka dengan nama yang sama perlu diuji lebih dulu.
+Dengan A ada tiga nama: `wangungis:window`, `wangungis:door`, dan `wangungis:wall` (sisi ceruk). Tool Cat pada face berlabel membuat material dengan nama yang sama dan warna baru, sehingga jendela bisa diberi warna lain tanpa kehilangan arti. Hapus cat mengembalikan warna bawaan label. Palet Hew tidak mewajibkan nama unik; sudah diuji bahwa dua material bernama sama dengan warna berbeda tetap terpisah setelah simpan dan buka.
 
 ### Komponen
 Matrix #76 menyebut "sebagai komponen". Usulan: bagian ini hanya mengerjakan **bukaan** pada dinding. Komponen kusen (instance yang ditempatkan di ceruk) dikerjakan bersama library komponen (#79), karena di Hew sebuah instance tidak bisa memotong dinding, sehingga keduanya tetap dua hal terpisah.
 
 ## Ekspor
 - `lod::Surface` bertambah `Window` dan `Door`; keduanya hanya datang dari label. Face berlabel `wangungis:wall` selalu `Wall`; face lain tetap ditentukan dari normal.
-- Bangunan dengan sedikitnya satu bukaan diekspor sebagai LOD3. Bangunan lain tetap LOD1 atau LOD2 seperti sekarang.
+- Solid dengan sedikitnya satu face `Window` atau `Door` diekspor sebagai LOD3, dan selalu sebagai `Building` walaupun tidak punya `wangungis.class`. Solid lain tetap seperti sekarang.
+- Satu bukaan = satu permukaan `Window` atau `Door` sendiri, supaya jumlah jendela bisa dihitung dari berkas.
 - CityJSON 2.0: permukaan `Window` dan `Door` menjadi anak `WallSurface` lewat `parent`/`children`.
-- CityGML 2.0: `bldg:opening` di dalam `WallSurface`. **Asumsi, perlu dicek pada standar:** face bukaan tidak diulang di geometri dinding, tetapi kulit `lod3Solid` tetap harus menunjuknya; bila tidak, solidnya terbuka.
+- CityGML 2.0: `bldg:opening` di dalam `bldg:WallSurface`, dengan geometri di `lod3MultiSurface`. Face belakang ceruk hanya ditulis di bukaannya; `lod3Solid` menunjuk semua poligon, termasuk face itu. Urutan elemen menurut skema: `boundedBy` **sebelum** `lod3Solid`, kebalikan dari `lod2Solid`.
+- Kedua bentuk sudah dicoba dengan berkas buatan tangan (kotak 4×3×3 m, satu jendela, satu pintu): CityJSON lolos `cjval` 0.10.0 dan `val3dity`, CityGML lolos `scripts/validate_citygml.py`. Teks standar OGC 12-019 tentang pengulangan geometri bukaan belum dibaca; skema tidak mengaturnya.
 - 3D Tiles dan ekspor mesh tidak berubah; bukaan ikut sebagai geometri biasa.
 
-## Yang perlu diputuskan pemilik
-1. Bentuk ceruk pada massa padat (tanpa ruang dalam) cukup untuk LOD3 v0.4? Disarankan: ya.
-2. Label lewat material bernama tetap (pilihan A)? Ini konvensi baru di dalam berkas proyek, walaupun formatnya tidak berubah, dan pencocokan warna pada `Scene::paint` ikut berubah. Disarankan: ya.
-3. Bangunan dengan bukaan otomatis diekspor sebagai LOD3, sedangkan tetangganya tetap LOD1 atau LOD2 di berkas yang sama? Disarankan: ya.
-4. Kusen sebagai komponen ditunda ke #79? Disarankan: ya.
-5. Ukuran awal jendela dan pintu di tabel di atas cocok untuk pemakaian tim?
-6. Persetujuan API publik baru: `Scene::add_opening`, `move_opening`, `remove_opening`, `opening_at`; varian baru `lod::Surface::{Window, Door}`.
+## Keputusan pemilik (2026-12-22)
+1. Bentuk ceruk pada massa padat, tanpa ruang dalam: **ya**.
+2. Label lewat material bernama tetap, dan pencocokan di `Scene::paint` ikut nama: **ya**.
+3. Bangunan dengan bukaan otomatis diekspor sebagai LOD3: **ya**.
+4. Kusen ditunda ke #79: **ya**.
+5. Ukuran awal di tabel di atas: **ya**.
+6. API publik `Scene::add_opening`, `move_opening`, `remove_opening`, `opening_at`, dan `lod::Surface::{Window, Door}`: **ya**.
+
+### Ditambahkan setelah persetujuan
+Ditemukan saat menyusun rencana; disetujui bersama rencana kerja.
+- Solid dengan bukaan selalu diekspor sebagai `Building`.
+- API publik pendukung: tipe `OpeningKind`, `OpeningSpec`, `OpeningRef` di `tools`, serta `lod::Surface::{label, from_label}`.
+- Atap dibuat sebelum bukaan. Alat Atap menolak bangunan yang sudah punya bukaan dengan pesan yang menyebut alasannya.
 
 Tidak ada dependensi baru, toleransi baru, atau pin Hew baru yang diusulkan. Pemeriksaan di atas memakai `lod::MIN_SIDE_M` (1 cm), `lod::WALL_MAX_Z`, dan `IN_PLANE` di `tools` (1 µm).
 
 ## Kriteria selesai
-- Kotak 10×8×6 m dengan 4 jendela dan 1 pintu: satu solid tertutup, volumenya berkurang tepat sebesar volume ceruk, ekspor CityJSON lolos `cjval` (skema) dan `val3dity` (geometri). CityGML belum punya validator skema di CI; caranya ditentukan di rencana.
+- Kotak 10×8×6 m dengan 4 jendela dan 1 pintu: satu solid tertutup, volumenya berkurang tepat sebesar volume ceruk, ekspor CityJSON lolos `cjval` (skema) dan `val3dity` (geometri). CityGML lolos `scripts/validate_citygml.py` (skema, job Linux di CI).
 - Hapus semua bukaan: jumlah face dan volume kembali seperti kotak awal.
 - Property test: bukaan acak pada dinding acak menghasilkan solid tertutup yang lolos `io::val3d::check`, atau ditolak dengan byte proyek yang sama.
 - Label bertahan setelah pindah, putar, salin, grup, simpan dan buka, serta undo.
