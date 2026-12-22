@@ -7,17 +7,19 @@ use inference::{
     SnapQuery, SnapSource, SnapWeights,
 };
 use kernel::{
-    NodeId, ObjectId, Plane, Point3, SketchCurveKind, SketchId, SketchRegionId, Transform, Vec3,
+    FaceId, NodeId, ObjectId, Plane, Point3, SketchCurveKind, SketchId, SketchRegionId, Transform,
+    Vec3,
 };
 use std::num::NonZeroU32;
 use wangungis_i18n::{t, tf};
+use wangungis_lod::MIN_SIDE_M;
 use wangungis_pointcloud::Slice;
 use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
 use crate::{
-    BooleanOp, EditError, GUIDE_REACH_M, HalfSpace, Hit, Movable, Paint, PartKind, PartRef,
-    RoofKind, Scene, mirroring_about,
+    BooleanOp, EditError, GUIDE_REACH_M, HalfSpace, Hit, Movable, OpeningKind, OpeningRef,
+    OpeningSpec, Paint, PartKind, PartRef, RoofKind, Scene, mirroring_about,
 };
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
@@ -294,6 +296,16 @@ enum State {
         /// Outline of the top face a click would pick.
         hover: Vec<(Point3, Point3)>,
     },
+    /// The Window and Door tools.
+    Opening {
+        spec: OpeningSpec,
+        /// Outline of what a click would cut.
+        hover: Vec<(Point3, Point3)>,
+        /// Why a click there would be refused.
+        reason: Option<EditError>,
+        /// The opening just made, which a typed size replaces.
+        last: Option<Made>,
+    },
     Boolean {
         op: BooleanOp,
         /// The first solid clicked: the target, and the one a subtract cuts from.
@@ -303,6 +315,100 @@ enum State {
         /// Outline of what a click would pick.
         hover: Vec<(Point3, Point3)>,
     },
+}
+
+/// A face of a solid an opening can be cut into.
+type WallId = (TileKey, ObjectId, FaceId);
+
+/// An opening as a click made it: enough to take it back and make it again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Made {
+    /// The wall as it was before the cut.
+    wall: WallId,
+    /// Where it was aimed, tile-local.
+    at: Point3,
+    made: OpeningRef,
+    /// The undo steps there were once it was made.
+    depth: usize,
+}
+
+/// Where a click with the Window or Door tool would cut.
+struct Aim {
+    wall: WallId,
+    /// On the wall, tile-local.
+    at: Point3,
+    /// The snap that drew it there.
+    hit: Option<Hit>,
+    /// Its corners on the wall, or why it would be refused.
+    outline: Result<[Point3; 4], EditError>,
+}
+
+/// The wall under the ray and where on it an opening would go. A snap to where
+/// `spec` cannot be cut is not taken.
+fn aim_opening(scene: &mut Scene, ray: PickRay, aperture: f64, spec: OpeningSpec) -> Option<Aim> {
+    let face = scene.editable_face(&ray)?;
+    let ElementRef::Face(id) = face.source.element else {
+        return None;
+    };
+    let wall = (face.tile, face.source.object, id);
+    let c = face.tile.center();
+    let local = |p: Point3| Point3::new(p.x - c[0], p.y - c[1], p.z - c[2]);
+    let aimed = PickRay {
+        origin: local(ray.origin),
+        direction: ray.direction.normalized().ok()?,
+    };
+    let at = aimed.origin + aimed.direction * face.depth;
+    let hit = scene.snap(&query(ray, aperture)).filter(|h| {
+        matches!(
+            h.snap.kind,
+            SnapKind::Endpoint
+                | SnapKind::Midpoint
+                | SnapKind::Center
+                | SnapKind::Quadrant
+                | SnapKind::Intersection
+        )
+    });
+    let point = hit.as_ref().map(|h| local(h.snap.position));
+    let [by_point, by_wall] = scene.opening_snaps(wall, at, point, &aimed, aperture);
+    for (snapped, hit) in [(by_point, hit), (by_wall, None)] {
+        if let Some(at) = snapped {
+            let outline = scene.opening_outline(wall.0, wall.1, wall.2, at, spec);
+            if outline.is_ok() {
+                return Some(Aim {
+                    wall,
+                    at,
+                    hit,
+                    outline,
+                });
+            }
+        }
+    }
+    Some(Aim {
+        wall,
+        at,
+        hit: None,
+        outline: scene.opening_outline(wall.0, wall.1, wall.2, at, spec),
+    })
+}
+
+/// `spec` with the typed width, height, and maybe sill and depth.
+fn typed_opening(text: &str, unit: Unit, spec: OpeningSpec) -> Result<OpeningSpec, EditError> {
+    let v = vcb::parse_opening(text, unit).ok_or(needs("error.opening_size"))?;
+    let new = OpeningSpec {
+        width: v[0],
+        height: v[1],
+        sill: v.get(2).copied().unwrap_or(spec.sill),
+        depth: v.get(3).copied().unwrap_or(spec.depth),
+        ..spec
+    };
+    // Refused now, not at every place the next click could go.
+    if new.width.min(new.height).min(new.depth) < MIN_SIDE_M {
+        return Err(needs("error.opening_small"));
+    }
+    if new.sill < 0.0 {
+        return Err(needs("error.opening_outside"));
+    }
+    Ok(new)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1423,6 +1529,46 @@ impl Tool {
         )
     }
 
+    /// The Window tool, at [`OpeningSpec::new`] until a size is typed.
+    pub fn window(aperture: f64) -> Self {
+        Self::opening_of(OpeningSpec::new(OpeningKind::Window), aperture)
+    }
+
+    /// The Door tool, as [`Tool::window`].
+    pub fn door(aperture: f64) -> Self {
+        Self::opening_of(OpeningSpec::new(OpeningKind::Door), aperture)
+    }
+
+    fn opening_of(spec: OpeningSpec, aperture: f64) -> Self {
+        Self::with(
+            State::Opening {
+                spec,
+                hover: Vec::new(),
+                reason: None,
+                last: None,
+            },
+            aperture,
+        )
+    }
+
+    /// The size the Window or Door tool will cut; `None` for any other tool.
+    pub fn opening_spec(&self) -> Option<OpeningSpec> {
+        match self.state {
+            State::Opening { spec, .. } => Some(spec),
+            _ => None,
+        }
+    }
+
+    /// Gives the Window or Door tool the size of an earlier one of its kind. Any
+    /// other tool, and the other kind, take no notice.
+    pub fn set_opening_spec(&mut self, new: OpeningSpec) {
+        if let State::Opening { spec, .. } = &mut self.state
+            && spec.kind == new.kind
+        {
+            *spec = new;
+        }
+    }
+
     /// The Boolean tool, union until a typed `u`, `s` or `i` says otherwise.
     pub fn boolean(aperture: f64) -> Self {
         Self::boolean_of(BooleanOp::Union, aperture)
@@ -1484,6 +1630,16 @@ impl Tool {
                 "tool.hint.boolean_second"
             };
             return tf(key, &[&boolean_name(*op)]);
+        }
+        if let State::Opening { spec, reason, .. } = &self.state {
+            if let Some(why) = reason {
+                return why.to_string();
+            }
+            let name = t(match spec.kind {
+                OpeningKind::Window => "toolbar.window",
+                OpeningKind::Door => "toolbar.door",
+            });
+            return tf("tool.hint.opening", &[&name]);
         }
         let s = match &self.state {
             State::Select { .. } => t("tool.hint.select"),
@@ -1563,7 +1719,7 @@ impl Tool {
             State::Tape { .. } => t("tool.hint.tape_move"),
             State::Follow { profile: None, .. } => t("tool.hint.follow_profile"),
             State::Follow { .. } => t("tool.hint.follow_path"),
-            State::Roof { .. } | State::Boolean { .. } => "",
+            State::Roof { .. } | State::Opening { .. } | State::Boolean { .. } => "",
         };
         s.into()
     }
@@ -1602,6 +1758,7 @@ impl Tool {
     pub fn same_kind(&self, other: &Tool) -> bool {
         match (&self.state, &other.state) {
             (State::Round { kind: a, .. }, State::Round { kind: b, .. }) => a == b,
+            (State::Opening { spec: a, .. }, State::Opening { spec: b, .. }) => a.kind == b.kind,
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         }
     }
@@ -1637,7 +1794,7 @@ impl Tool {
             State::Rotate { turning, .. } => turning.is_some(),
             State::Scale { scaling, .. } => scaling.is_some(),
             State::Mirror { picked, .. } => picked.is_some(),
-            State::Erase { .. } | State::Paint { .. } => false,
+            State::Erase { .. } | State::Paint { .. } | State::Opening { .. } => false,
             State::Round { center, .. } => center.is_some(),
             State::Arc { start, .. } => start.is_some(),
             State::Offset { armed, .. } => armed.is_some(),
@@ -1684,6 +1841,7 @@ impl Tool {
             State::Paint { .. } => Self::paint(aperture),
             State::Follow { .. } => Self::follow_me(aperture),
             State::Roof { kind, .. } => Self::roof_of(kind, aperture),
+            State::Opening { spec, .. } => Self::opening_of(spec, aperture),
             State::Boolean { op, .. } => Self::boolean_of(op, aperture),
         };
         self.unit = unit;
@@ -1836,6 +1994,7 @@ impl Tool {
             State::Tape { .. } => self.handle_tape(scene, input),
             State::Follow { .. } => self.handle_follow(scene, input),
             State::Roof { .. } => self.handle_roof(scene, input),
+            State::Opening { .. } => self.handle_opening(scene, input),
             State::Boolean { .. } => self.handle_boolean(scene, input),
         };
         if done.is_ok() && !hovering {
@@ -2794,6 +2953,69 @@ impl Tool {
         Ok(())
     }
 
+    fn handle_opening(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let unit = self.unit;
+        let State::Opening {
+            spec,
+            hover,
+            reason,
+            last,
+        } = &mut self.state
+        else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => {
+                hover.clear();
+                *reason = None;
+                self.preview.snap = None;
+                if let Some(aim) = aim_opening(scene, ray, aperture, *spec) {
+                    match aim.outline {
+                        Ok(corners) => {
+                            let c = aim.wall.0.center();
+                            *hover = ring(
+                                &corners.map(|p| Point3::new(p.x + c[0], p.y + c[1], p.z + c[2])),
+                            );
+                            self.preview.snap = aim.hit;
+                        }
+                        Err(e) => *reason = Some(e),
+                    }
+                }
+            }
+            Input::Click(ray) => {
+                *last = None;
+                if let Some(Aim { wall, at, .. }) = aim_opening(scene, ray, aperture, *spec) {
+                    let made = scene.add_opening(wall.0, wall.1, wall.2, at, *spec)?;
+                    *last = Some(Made {
+                        wall,
+                        at,
+                        made,
+                        depth: scene.undo_depth(),
+                    });
+                    hover.clear();
+                    *reason = None;
+                }
+            }
+            Input::Typed(text) => {
+                let new = typed_opening(&text, unit, *spec)?;
+                *last = last.filter(|l| scene.just_made(&l.made, l.depth));
+                if let Some(l) = last {
+                    l.made = scene.resize_opening(l.wall, l.at, new)?;
+                }
+                *spec = new;
+                hover.clear();
+                *reason = None;
+            }
+            Input::ClickAdd(_)
+            | Input::LockAxis(_)
+            | Input::LockNormal
+            | Input::Cancel
+            | Input::ToggleCopy => {}
+        }
+        Ok(())
+    }
+
     fn handle_boolean(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
         let aperture = self.aperture;
         let State::Boolean {
@@ -3554,6 +3776,7 @@ impl Tool {
             State::Follow { outline, .. } => outline.clone(),
             State::Roof { armed: Some(a), .. } => ring(&a.outline),
             State::Roof { hover, .. } => hover.clone(),
+            State::Opening { hover, .. } => hover.clone(),
             State::Boolean {
                 first_lines, hover, ..
             } => first_lines.iter().chain(hover).copied().collect(),

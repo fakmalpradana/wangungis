@@ -149,6 +149,16 @@ pub fn parse_in(text: &str, bare: Unit) -> Option<Vcb> {
     }
 }
 
+/// The size of a window or door: width, height, then sill and depth.
+pub fn parse_opening(text: &str, bare: Unit) -> Option<Vec<f64>> {
+    let lower = text.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split([';', 'x']).collect();
+    if !(2..=4).contains(&parts.len()) {
+        return None;
+    }
+    parts.iter().map(|p| length(p, bare)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +265,22 @@ mod tests {
         assert_eq!(Unit::Cm.format(2.5), "250.0 cm");
         assert_eq!(Unit::Mm.format(2.5), "2500 mm");
         assert_eq!(Unit::Ft.format(3.048), "10.00 ft");
+    }
+
+    #[test]
+    fn opening_sizes() {
+        for (text, want) in [
+            ("1,5;1,2", vec![1.5, 1.2]),
+            ("1.5x1.2x0.9", vec![1.5, 1.2, 0.9]),
+            ("150CM X 1.2M", vec![1.5, 1.2]),
+            ("150cm ; 1,2 ; 0 ; 15 cm", vec![1.5, 1.2, 0.0, 0.15]),
+        ] {
+            assert_eq!(parse_opening(text, Unit::M), Some(want), "{text:?}");
+        }
+        assert_eq!(parse_opening("500;250", Unit::Cm), Some(vec![5.0, 2.5]));
+        for text in ["", "3", "x5", "5x", "5x4s", "30d", "1;", "1;2;3;4;5", "a;b"] {
+            assert_eq!(parse_opening(text, Unit::M), None, "{text:?}");
+        }
     }
 
     #[test]

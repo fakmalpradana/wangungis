@@ -154,6 +154,14 @@ Batas:
 
 Setiap operasi adalah satu `replace_solid`: nama, tag, atribut (termasuk `wangungis.roof`), cat, dan keanggotaan grup tetap, dan bekerja di dalam grup terbuka. Face belakang berlabel jendela atau pintu; sisinya berlabel dinding dengan warna face dinding. Penolakan tidak mengubah apa pun, termasuk palet dan redo. Ditolak juga: dinding lengkung (face bertanda permukaan atau bertepi halus), face yang sudah berlabel (belakang atau sisi bukaan lain), di dalam komponen yang terbuka, dan ref yang sudah basi. Alat Atap menolak bangunan yang sudah punya bukaan dengan pesan tersendiri. Seperti pada Move bagian solid, tanda poligon dan cat sisi belakang face hilang.
 
+### Tool Jendela dan Pintu
+`Tool::window` dan `Tool::door` adalah dua tool berbeda (`same_kind`). `opening_spec` dan `set_opening_spec` membaca dan memberi ukurannya; `set_opening_spec` diabaikan tool lain dan jenis lain. `reset` dan Esc menyimpan ukuran dan melepas bukaan terakhir.
+
+- Hover pada dinding menampilkan persegi bukaan (`preview().lines`) dengan pemeriksaan yang sama dengan `add_opening`. Tempat yang ditolak tidak bergaris dan `hint()` memberi alasannya.
+- Snap hanya mendatar: ke titik yang ada (`Scene::snap`, didahulukan), lalu ke tengah dinding atau sisi bukaan lain pada dinding itu yang dilewati sinar dalam `aperture`. Tinggi selalu dari `spec.sill`. Snap ke tempat yang tidak bisa dipotong tidak dipakai; posisi kursor yang berlaku.
+- Klik membuat bukaan; tool tetap aktif.
+- Ketikan (`vcb::parse_opening`): 2 sampai 4 panjang, lebar, tinggi, ambang, kedalaman; yang tidak diketik tetap. Ukuran di bawah `MIN_SIDE_M` atau ambang negatif langsung ditolak. Selama bukaan hasil klik terakhir masih langkah undo terakhir, ia dibuat ulang (tengah mendatar tetap) sebagai satu langkah yang sama; bila gagal, proyek, redo, dan ukuran tool tetap. Selain itu ukuran berlaku untuk bukaan berikutnya.
+
 ## Ceruk bukaan (`opening`, internal)
 `cut(mesh, face, recess)` memotong ceruk persegi pada dinding datar tegak dan menambahkan face belakang lalu sisi-sisinya di akhir; `find` mengenali ceruk dari face belakangnya, dan `fill` mengembalikan mesh semula. `notch` berarti ambang tepat di titik terendah dinding: tepi bawah dinding dan face bawah ikut dicoak. Hasil `cut` dan `fill` selalu lolos `check` milik `deform`. Ditolak bila sisi atau kedalaman di bawah `MIN_SIDE_M`, keluar dari dinding, berjarak di bawah `MIN_SIDE_M` dari tepi dinding atau face lain, atau (untuk `notch`) tepi bawahnya tidak bertemu satu face mendatar yang menghadap ke bawah. Tanda permukaan lengkung tidak ada di `Mesh`, jadi pemanggil yang harus menolaknya.
 

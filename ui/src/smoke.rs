@@ -2575,6 +2575,62 @@ fn roof_tool_makes_a_gable_and_undo_restores() {
     assert_eq!(d.counts(), before);
 }
 
+/// The Window tool through the app: taken from the toolbar, a click on a wall
+/// and a typed size make one window, which CityJSON says; a door beside it; each
+/// size is remembered when the tool is taken again.
+#[test]
+fn a_window_through_the_app() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let before = d.counts();
+    let button = d.button(t("toolbar.window")).center();
+    d.click_at(button);
+    assert!(d.app.tool.same_kind(&Tool::window(0.0)));
+    d.click([3.5, 2.0, 1.5]);
+    assert_eq!(d.app.error, None);
+    d.value("0,8;1,2;0,9;0,15");
+    let typed = d.app.tool.opening_spec().unwrap();
+    assert_eq!((typed.width, typed.depth), (0.8, 0.15));
+
+    let dir = temp_dir("jendela");
+    let target = dir.join("m.city.json");
+    d.app.export_to(&target);
+    assert_eq!(d.app.error, None);
+    let city: serde_json::Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+    let windows = city["CityObjects"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|o| o["geometry"].as_array().into_iter().flatten())
+        .flat_map(|g| g["semantics"]["surfaces"].as_array().into_iter().flatten())
+        .filter(|s| s["type"] == "Window")
+        .count();
+    assert_eq!(windows, 1, "{city}");
+
+    d.app.switch_tool(Tool::door);
+    let door = d.app.tool.opening_spec().unwrap();
+    assert_eq!((door.width, door.depth), (0.9, 0.1), "the door has its own");
+    d.click([6.0, 2.0, 1.0]);
+    d.value("0,8;2,0");
+    assert_eq!(d.app.error, None);
+    let leaf = d.app.tool.opening_spec();
+    assert_eq!(leaf.map(|o| (o.width, o.height)), Some((0.8, 2.0)));
+    d.app.switch_tool(Tool::window);
+    assert_eq!(d.app.tool.opening_spec(), Some(typed));
+    d.app.switch_tool(Tool::door);
+    assert_eq!(d.app.tool.opening_spec(), leaf);
+    d.app.switch_tool(Tool::window);
+    assert_eq!(d.app.tool.opening_spec(), Some(typed));
+    d.hover([4.75, 2.0, 1.5]);
+    assert_eq!(d.app.tool.preview().lines.len(), 4, "{}", d.app.tool.hint());
+    d.dump("openings");
+    d.shot("openings", SCREEN);
+    d.app.undo();
+    d.app.undo();
+    assert_eq!(d.counts(), before);
+}
+
 /// The Boolean tool through the app: the letters pick the operation, two clicks
 /// join two boxes into one solid, one undo gives both boxes back.
 #[test]

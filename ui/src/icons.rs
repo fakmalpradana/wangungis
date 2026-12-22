@@ -118,6 +118,8 @@ pub enum Icon {
     Offset,
     FollowMe,
     Roof,
+    Window,
+    Door,
     Boolean,
     Tape,
     Move,
@@ -148,7 +150,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 34] = [
+    pub const ALL: [Icon; 36] = [
         Icon::Select,
         Icon::Line,
         Icon::Rectangle,
@@ -159,6 +161,8 @@ impl Icon {
         Icon::Offset,
         Icon::FollowMe,
         Icon::Roof,
+        Icon::Window,
+        Icon::Door,
         Icon::Boolean,
         Icon::Tape,
         Icon::Move,
@@ -278,6 +282,25 @@ impl Icon {
                         path("M5 11v9h14v-9"),
                         path("M3 12 12 4l9 8").accent(),
                         rect(10.0, 14.0, 4.0, 6.0).tint(),
+                    ]
+                }
+            }
+            // A frame with a cross of glazing bars.
+            Icon::Window => {
+                const {
+                    &[
+                        rect(4.0, 4.0, 16.0, 16.0),
+                        path("M12 4v16M4 12h16").accent(),
+                    ]
+                }
+            }
+            // A leaf standing on the floor line, with its knob.
+            Icon::Door => {
+                const {
+                    &[
+                        path("M6 21V3h12v18"),
+                        path("M3 21h18"),
+                        circle(14.5, 12.5, 1.3).fill(),
                     ]
                 }
             }
