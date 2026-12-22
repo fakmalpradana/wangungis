@@ -145,3 +145,85 @@ fn a_batch_of_holes_and_notches_labels_every_side() {
         assert_eq!(count(Surface::Wall), 7, "{order:?}");
     }
 }
+
+/// A frame made in the same step as its opening is built again to the new size.
+#[test]
+fn a_resize_rebuilds_the_frame() {
+    let (mut s, key, o) = house();
+    let (wall, at) = front(&s, key, o, &[13.0]);
+    let window = OpeningSpec::new(OpeningKind::Window);
+    let first = s.add_opening(key, o, wall, at[0], window).unwrap();
+    let frame = wangungis_lod::Part::WindowFrame {
+        width: 1.0,
+        height: 1.0,
+        bar: 0.06,
+        depth: 0.06,
+        panes: wangungis_lod::Panes::Two,
+    };
+    s.fit_opening_parts(&first, &frame, false).unwrap();
+    let o = s.project.tiles[&key].visible_object_ids()[0];
+    let (_, at) = front(&s, key, o, &[13.0, 16.0]);
+    let back = s.project.tiles[&key].object(o).unwrap();
+    let back = back
+        .faces()
+        .keys()
+        .find(|&f| face_label(&s.project.tiles[&key], o, f) == Some(Surface::Window))
+        .unwrap();
+    let from = s
+        .opening_at(&crate::FaceHit {
+            tile: key,
+            source: inference::SnapSource {
+                object: o,
+                element: inference::ElementRef::Face(back),
+                instance: None,
+            },
+            depth: 0.0,
+        })
+        .unwrap();
+    let copy = s.copy_openings(&from, &at[1..], None).unwrap()[0];
+    let depth = s.undo_depth();
+
+    let wide = OpeningSpec {
+        width: 2.0,
+        depth: 0.04,
+        ..window
+    };
+    // The wall as it was before the copy.
+    let wall = (key, from.object, from.wall);
+    let at = kernel::Point3::new(at[1].x, at[1].y, at[1].z);
+    let made = s.resize_opening(&copy, wall, at, wide).unwrap();
+    assert_eq!(s.undo_depth(), depth);
+    let doc = &s.project.tiles[&key];
+    let mut sizes: Vec<[f64; 2]> = doc
+        .instance_ids()
+        .into_iter()
+        .map(|i| {
+            let def = doc.instance_def(i).unwrap();
+            let part = doc.object(doc.def_members(def).unwrap()[0]).unwrap();
+            let span = |axis: fn(kernel::Point3) -> f64| {
+                let v = part.vertices().values().map(|v| axis(v.position));
+                v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
+            };
+            [span(|p| p.x), span(|p| p.y)]
+        })
+        .collect();
+    sizes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let want = [[1.2, 0.06], [2.0, 0.04]];
+    assert_eq!(sizes.len(), 2, "{sizes:?}");
+    for (got, want) in sizes.iter().zip(want) {
+        assert!(
+            (got[0] - want[0]).abs() < 1e-9 && (got[1] - want[1]).abs() < 1e-9,
+            "{sizes:?}"
+        );
+    }
+    assert!((made.spec.width - 2.0).abs() < 1e-9);
+
+    // A refused size keeps both as they were.
+    let tiny = OpeningSpec {
+        width: 0.1,
+        ..window
+    };
+    assert!(s.resize_opening(&made, wall, made.at, tiny).is_err());
+    assert_eq!(s.undo_depth(), depth);
+    assert_eq!(s.project.tiles[&key].instance_ids().len(), 2);
+}

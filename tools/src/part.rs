@@ -11,6 +11,7 @@ use kernel::{
 };
 use wangungis_scene::project::{TileKey, node_visible};
 
+use crate::building::see_through;
 use crate::deform::{DeformError, Mesh, deform};
 use crate::tool::MIN_LEN;
 use crate::{
@@ -233,14 +234,26 @@ impl Scene {
         tile: TileKey,
         id: ObjectId,
     ) -> Result<&kernel::Object, EditError> {
+        self.reshapable_in(tile, id, false)
+    }
+
+    /// [`Scene::reshapable`]; with `through`, also a solid in closed building
+    /// groups, for the opening and part tools.
+    pub(crate) fn reshapable_in(
+        &self,
+        tile: TileKey,
+        id: ObjectId,
+        through: bool,
+    ) -> Result<&kernel::Object, EditError> {
         self.check_tile(tile)?;
         let session = self.session();
         let doc = self.project.tiles.get(&tile).ok_or(EditError::OutOfScope)?;
         let node = NodeId::Object(id);
-        let listed = session.is_some() || doc.top_level_nodes().contains(&node);
+        let inside = through && see_through(doc, node);
+        let listed = inside || session.is_some() || doc.top_level_nodes().contains(&node);
         let object = doc
             .object(id)
-            .filter(|_| listed && in_scope(doc, node) && node_visible(doc, node))
+            .filter(|_| listed && (inside || in_scope(doc, node)) && node_visible(doc, node))
             .ok_or(EditError::OutOfScope)?;
         if object.watertight() != kernel::WatertightState::Watertight {
             return Err(EditError::Unsupported("error.move_failed"));

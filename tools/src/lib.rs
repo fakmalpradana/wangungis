@@ -7,6 +7,8 @@
 //! when a ray first passes near them; results are merged across cells by the
 //! same priority Hew uses inside one scene.
 
+mod building;
+pub use building::PartPlace;
 mod deform;
 mod opening;
 pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
@@ -3216,13 +3218,8 @@ impl Scene {
             tags: Vec::new(),
             extra: MeshExtra::default(),
         };
-        let doc = self.project.tile_mut(key)?;
-        let name = doc.object_name(old).map(str::to_owned);
-        // A snapshot, so that a failure leaves the redo stack as well.
-        // ponytail: it clones the tile, as `delete_selection` does again; a
-        // lighter bracket needs the kernel.
-        let before = doc.begin_transaction();
-        let built = (|| -> Result<ObjectId, EditError> {
+        self.edit_parts(key, "Reshape", |doc| {
+            let name = doc.object_name(old).map(str::to_owned);
             let (report, _) = doc.ingest(scene, Vec::new()).map_err(kernel_err)?;
             let refused = || {
                 EditError::Kernel(report.skipped.first().map_or_else(
@@ -3250,26 +3247,16 @@ impl Scene {
                 doc.set_node_name(NodeId::Object(made), name)
                     .map_err(kernel_err)?;
             }
+            // Back into the building group, before `finish` puts parts by it.
+            if let Some(group) = doc.node_parent(NodeId::Object(old)) {
+                doc.reparent_nodes(&[NodeId::Object(made)], Some(group))
+                    .map_err(kernel_err)?;
+            }
             finish(doc, made, &faces)?;
             doc.delete_selection(&[NodeId::Object(old)])
                 .map_err(kernel_err)?;
             Ok(made)
-        })();
-        match built {
-            Ok(made) => {
-                let meta = kernel::CompoundMeta {
-                    label: "Reshape".into(),
-                    origin: kernel::HistoryOrigin::User,
-                };
-                doc.commit_transaction(before, meta).map_err(kernel_err)?;
-                self.record(key);
-                Ok(made)
-            }
-            Err(e) => {
-                doc.abort_transaction(before);
-                Err(e)
-            }
-        }
+        })
     }
 
     /// Whether `object` may be an operand of [`Scene::boolean`] now: a visible
