@@ -138,7 +138,7 @@ Kriteria keluar:
 Fitur: #50, #64, #76–#81, roof fitting dari DSM/point cloud (#72 penuh).
 
 Kriteria keluar:
-- Opening jendela/pintu sebagai komponen; template fasad per lantai.
+- Opening jendela/pintu sebagai komponen; template fasad per lantai. (Bukaan dan ekspor LOD3 sudah ada; komponen kusen dan template belum.)
 - Satu bangunan menyimpan LOD1/LOD2/LOD3; generalisasi otomatis LOD3→LOD2→LOD1 lolos val3dity.
 - LOD3 lolos val3dity ≥ 98% pada set uji 50 bangunan.
 - Rilis `v0.4.0`.

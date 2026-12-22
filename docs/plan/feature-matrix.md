@@ -124,7 +124,7 @@ Legenda:
 | 73 | Semantik permukaan (Ground/Wall/Roof/Closure) | – | – | M | M | 0.3 | — | U V | T | belum |
 | 74 | Klasifikasi semantik otomatis dari normal | – | – | M | S | 0.3 | — | U P | T | belum |
 | 75 | Validasi live: watertight, planaritas, orientasi | P | P | M | L | 0.3 | robust | U P V | T | belum |
-| 76 | Jendela/pintu sebagai komponen berlubang (opening) | P | – | M | L | 0.4 | Manifold | U P V | T+R | belum |
+| 76 | Jendela/pintu sebagai komponen berlubang (opening) | P | – | M | L | 0.4 | — | U P V | T+R | sebagian (v0.4): bukaan dan ekspor LOD3; komponen kusen menunggu #79 |
 | 77 | Template fasad (grid jendela per lantai) | – | – | M | L | 0.4 | — | U V | T | belum |
 | 78 | Balkon, kolom, ornamen | P | – | S | L | 0.4 | — | U V | T | belum |
 | 79 | Library komponen LOD3 | P | P | S | M | 0.4 | — | U | T | belum |
