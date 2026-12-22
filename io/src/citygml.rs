@@ -1,4 +1,4 @@
-//! CityGML 2.0 export, LOD1 and LOD2. The same solids as the CityJSON export (one shared
+//! CityGML 2.0 export, LOD1 to LOD3. The same solids as the CityJSON export (one shared
 //! `prepare`), written as hand-made XML; see `io/SPEC.md`.
 
 use std::collections::BTreeSet;
@@ -182,11 +182,10 @@ fn attribute(out: &mut String, name: &str, v: &Value) {
 
 fn member(out: &mut String, used: &mut BTreeSet<String>, o: &PObject, t: [f64; 3]) {
     let id = unique(used, ncname(&o.id));
-    // LOD 2 only when the object says 2; any other value is written as LOD 1.
-    let lod2 = match o.lod {
-        2 => true,
-        1 => false,
-        _ => false,
+    // Any value other than 2 or 3 is written as LOD 1.
+    let lod = match o.lod {
+        2 | 3 => o.lod,
+        _ => 1,
     };
     let tag = if o.building {
         "bldg:Building"
@@ -212,7 +211,6 @@ fn member(out: &mut String, used: &mut BTreeSet<String>, o: &PObject, t: [f64; 3
         }
     }
     if !o.building {
-        let lod = if lod2 { 2 } else { 1 };
         let _ = write!(out, "<gen:lod{lod}Geometry>");
         solid_inline(out, o, t);
         let _ = writeln!(out, "</gen:lod{lod}Geometry>");
@@ -226,18 +224,14 @@ fn member(out: &mut String, used: &mut BTreeSet<String>, o: &PObject, t: [f64; 3
                 "<bldg:measuredHeight uom=\"m\">{h}</bldg:measuredHeight>"
             );
         }
-        if lod2 && o.kinds.len() == o.faces.len() {
-            building_lod2(out, used, &id, o, t);
-        } else if lod2 {
-            // No surface kind per face (cannot happen from `prepare`): the solid inline,
-            // with no boundary surfaces and no references.
-            out.push_str("<bldg:lod2Solid>");
-            solid_inline(out, o, t);
-            out.push_str("</bldg:lod2Solid>\n");
+        if lod > 1 && o.kinds.len() == o.faces.len() {
+            building_surfaces(out, used, &id, lod, o, t);
         } else {
-            out.push_str("<bldg:lod1Solid>");
+            // LOD 1, or no surface kind per face (cannot happen from `prepare`): the
+            // solid inline, with no boundary surfaces and no references.
+            let _ = write!(out, "<bldg:lod{lod}Solid>");
             solid_inline(out, o, t);
-            out.push_str("</bldg:lod1Solid>\n");
+            let _ = writeln!(out, "</bldg:lod{lod}Solid>");
         }
     }
     let _ = writeln!(out, "</{tag}></core:cityObjectMember>");
@@ -255,42 +249,72 @@ fn surface_element(kind: Surface) -> &'static str {
     }
 }
 
-/// `lod2Solid` pointing at the polygons, which sit in one boundary surface per kind.
-fn building_lod2(
+/// The solid pointing at the polygons, which sit in one boundary surface per kind;
+/// windows and doors are openings of the wall surface. The schema wants the solid
+/// first at LOD 2 and last at LOD 3.
+fn building_surfaces(
     out: &mut String,
     used: &mut BTreeSet<String>,
     id: &str,
+    lod: u8,
     o: &PObject,
     t: [f64; 3],
 ) {
     let polys: Vec<String> = (1..=o.faces.len())
         .map(|n| unique(used, format!("{id}_p{n}")))
         .collect();
-    out.push_str("<bldg:lod2Solid><gml:Solid><gml:exterior><gml:CompositeSurface>\n");
+    let mut solid =
+        format!("<bldg:lod{lod}Solid><gml:Solid><gml:exterior><gml:CompositeSurface>\n");
     for p in &polys {
-        let _ = writeln!(out, "<gml:surfaceMember xlink:href=\"#{p}\"/>");
+        let _ = writeln!(solid, "<gml:surfaceMember xlink:href=\"#{p}\"/>");
     }
-    out.push_str("</gml:CompositeSurface></gml:exterior></gml:Solid></bldg:lod2Solid>\n");
+    let _ = writeln!(
+        solid,
+        "</gml:CompositeSurface></gml:exterior></gml:Solid></bldg:lod{lod}Solid>"
+    );
+    if lod == 2 {
+        out.push_str(&solid);
+    }
     debug_assert_eq!(o.kinds.len(), o.faces.len());
-    let kinds: BTreeSet<Surface> = o.kinds.iter().copied().collect();
+    let multi = |out: &mut String, faces: &[usize]| {
+        let _ = writeln!(out, "<bldg:lod{lod}MultiSurface><gml:MultiSurface>");
+        for &n in faces {
+            out.push_str("<gml:surfaceMember>");
+            polygon(out, Some(&polys[n]), &o.faces[n], t);
+            out.push_str("</gml:surfaceMember>\n");
+        }
+        let _ = write!(out, "</gml:MultiSurface></bldg:lod{lod}MultiSurface>");
+    };
+    let openings: Vec<usize> = (0..o.kinds.len())
+        .filter(|&n| matches!(o.kinds[n], Surface::Window | Surface::Door))
+        .collect();
+    let mut kinds: BTreeSet<Surface> = o.kinds.iter().copied().collect();
+    kinds.retain(|k| !matches!(k, Surface::Window | Surface::Door));
+    // The openings need their wall surface, even with no wall face.
+    if !openings.is_empty() {
+        kinds.insert(Surface::Wall);
+    }
     for kind in kinds {
         let name = surface_element(kind);
         let sid = unique(used, format!("{id}_{name}"));
-        let _ = writeln!(
-            out,
-            "<bldg:boundedBy><bldg:{name} gml:id=\"{sid}\"><bldg:lod2MultiSurface><gml:MultiSurface>"
-        );
-        for (n, face) in o.faces.iter().enumerate() {
-            if o.kinds[n] == kind {
-                out.push_str("<gml:surfaceMember>");
-                polygon(out, Some(&polys[n]), face, t);
-                out.push_str("</gml:surfaceMember>\n");
+        let _ = write!(out, "<bldg:boundedBy><bldg:{name} gml:id=\"{sid}\">");
+        let own: Vec<usize> = (0..o.kinds.len()).filter(|&n| o.kinds[n] == kind).collect();
+        if !own.is_empty() {
+            multi(out, &own);
+        }
+        if kind == Surface::Wall {
+            for &n in &openings {
+                let name = surface_element(o.kinds[n]);
+                let oid = unique(used, format!("{id}_{name}"));
+                let _ = write!(out, "<bldg:opening><bldg:{name} gml:id=\"{oid}\">");
+                multi(out, &[n]);
+                let _ = write!(out, "</bldg:{name}></bldg:opening>");
             }
         }
-        let _ = writeln!(
-            out,
-            "</gml:MultiSurface></bldg:lod2MultiSurface></bldg:{name}></bldg:boundedBy>"
-        );
+        let _ = writeln!(out, "</bldg:{name}></bldg:boundedBy>");
+    }
+    if lod == 3 {
+        out.push_str(&solid);
     }
 }
 
@@ -342,13 +366,28 @@ mod tests {
 
     #[test]
     fn an_unknown_lod_is_written_as_lod_1() {
-        for lod in [0, 3, 9] {
+        for lod in [0, 9] {
             let s = write(&building(lod, vec![Surface::Roof]));
             assert!(
                 s.contains("<bldg:lod1Solid>") && !s.contains("lod2"),
                 "{lod}"
             );
         }
+    }
+
+    #[test]
+    fn without_a_wall_face() {
+        let mut o = building(3, vec![Surface::Window, Surface::Door]);
+        o.faces = vec![o.faces[0].clone(); 2];
+        let s = write(&o);
+        assert!(
+            s.contains("<bldg:WallSurface gml:id=\"b_WallSurface\"><bldg:opening><bldg:Window "),
+            "openings straight in the wall surface: {s}"
+        );
+        assert!(s.contains("<bldg:opening><bldg:Door "), "{s}");
+        assert_eq!(s.matches("<bldg:lod3MultiSurface>").count(), 2, "{s}");
+        assert_eq!(s.matches("<bldg:WallSurface ").count(), 1, "{s}");
+        assert!(s.find("bldg:boundedBy").unwrap() < s.find("bldg:lod3Solid").unwrap());
     }
 
     #[test]

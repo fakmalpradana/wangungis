@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 
 use common::*;
 use kernel::{AttrTarget, AttrValue, EntityRef, NodeId, Plane, Point3, Transform, Vec3};
@@ -15,7 +16,7 @@ use wangungis_io::{
 };
 use wangungis_lod::{Surface, classify_at, newell_normal};
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{Prism, RoofKind, Scene, TerrainPatch};
+use wangungis_tools::{Movable, Prism, RoofKind, Scene, TerrainPatch};
 
 fn json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap()
@@ -1039,4 +1040,253 @@ fn stepped_bottoms_after_a_boolean_stay_ground() {
     let k = kinds(o);
     assert_eq!(count(&k, "GroundSurface"), 2, "{k:?}");
     assert_eq!(count(&k, "OuterCeilingSurface"), 0);
+}
+
+/// FNV-1a: stable across toolchains, unlike `DefaultHasher`.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// A LOD1 building, a roofed LOD2 building and a generic object, no openings.
+fn neighbours() -> Scene {
+    let id = |s: &str| [("id", AttrValue::Text(s.into()))];
+    let mut s = Scene::new(project());
+    let generic = Prism {
+        attrs: vec![("id".to_owned(), AttrValue::Text("generic".into()))],
+        ..building(rect(40.0, 0.0, 6.0, 6.0), vec![], 3.0, &[])
+    };
+    s.add_footprints(&[
+        building(rect(0.0, 0.0, 10.0, 8.0), vec![], 6.0, &id("lod1")),
+        generic,
+        building(rect(20.0, 0.0, 10.0, 8.0), vec![], 6.0, &id("lod2")),
+    ])
+    .unwrap();
+    let o = last_object(&s);
+    s.apply_roof(TileKey::ORIGIN, o, RoofKind::Gable, RIDGE, 0.0)
+        .unwrap();
+    s
+}
+
+#[test]
+fn neighbours_keep_their_lod() {
+    let mut s = neighbours();
+    let before = export_cityjson(s.project(), None).unwrap();
+    let before_gml = wangungis_io::export_citygml(s.project(), None).unwrap();
+    // Taken from the exporter as it was before LOD 3.
+    assert_eq!(
+        (fnv(&before), fnv(&before_gml)),
+        (0x0f51_29a3_2a2e_5242, 0x4cd7_9ca5_1aaf_f6e5),
+        "{:#x} {:#x}",
+        fnv(&before),
+        fnv(&before_gml)
+    );
+
+    s.add_footprints(&[building(
+        rect(60.0, 0.0, 10.0, 8.0),
+        vec![],
+        6.0,
+        &[("id", AttrValue::Text("z-house".into()))],
+    )])
+    .unwrap();
+    let o = last_object(&s);
+    openings(&mut s, o, 60.0);
+    let after = json(&export_cityjson(s.project(), None).unwrap());
+    let before = json(&before);
+    for (id, object) in before["CityObjects"].as_object().unwrap() {
+        assert_eq!(&after["CityObjects"][id], object, "{id}");
+    }
+    assert_eq!(after["CityObjects"]["z-house"]["geometry"][0]["lod"], "3");
+    let after =
+        String::from_utf8(wangungis_io::export_citygml(s.project(), None).unwrap()).unwrap();
+    let before_gml = String::from_utf8(before_gml).unwrap();
+    // Everything from the first member on, envelope aside.
+    let members = |g: &str| g[g.find("<core:cityObjectMember>").unwrap()..].to_owned();
+    let kept = members(&before_gml).replace("</core:CityModel>\n", "");
+    assert!(members(&after).starts_with(&kept));
+}
+
+/// Areas (m2) of the surfaces of one semantic type.
+fn areas_of(v: &Value, o: &Value, kind: &str) -> Vec<f64> {
+    let verts = real_vertices(v);
+    kinds(o)
+        .iter()
+        .zip(surfaces(o))
+        .filter(|(k, _)| *k == kind)
+        .map(|(_, face)| {
+            let rings: Vec<Vec<[f64; 3]>> = face
+                .iter()
+                .map(|r| r.iter().map(|&i| verts[i]).collect())
+                .collect();
+            area_of(&rings)
+        })
+        .collect()
+}
+
+/// Four 1.2 x 1.2 windows and one 0.9 x 2.1 door, each a child of the wall surface.
+fn assert_openings(v: &Value, o: &Value, windows: usize) {
+    assert_eq!(o["type"], "Building");
+    assert_eq!(o["geometry"][0]["lod"], "3");
+    let surfaces = o["geometry"][0]["semantics"]["surfaces"]
+        .as_array()
+        .unwrap();
+    let wall = surfaces
+        .iter()
+        .position(|s| s["type"] == "WallSurface")
+        .unwrap();
+    let children: Vec<usize> = (0..surfaces.len())
+        .filter(|&i| surfaces[i]["type"] == "Window" || surfaces[i]["type"] == "Door")
+        .collect();
+    assert_eq!(children.len(), windows + 1, "one entry per opening");
+    assert_eq!(surfaces[wall]["children"], serde_json::json!(children));
+    for i in children {
+        assert_eq!(surfaces[i]["parent"], wall);
+    }
+    // Every entry is used by exactly its own faces.
+    let values: Vec<u64> =
+        serde_json::from_value(o["geometry"][0]["semantics"]["values"][0].clone()).unwrap();
+    for i in surfaces[wall]["children"].as_array().unwrap() {
+        assert_eq!(values.iter().filter(|v| *v == i).count(), 1);
+    }
+    let w = areas_of(v, o, "Window");
+    let d = areas_of(v, o, "Door");
+    assert_eq!((w.len(), d.len()), (windows, 1));
+    assert!(w.iter().all(|a| (a - 1.44).abs() < 0.01), "{w:?}");
+    assert!((d[0] - 1.89).abs() < 0.01, "{d:?}");
+}
+
+/// Volume (m3) inside the written surfaces.
+fn volume(v: &Value, o: &Value) -> f64 {
+    let verts = real_vertices(v);
+    let base = verts[surfaces(o)[0][0][0]];
+    let mut six = 0.0;
+    for face in surfaces(o) {
+        for ring in face {
+            let p = |i: usize| [0, 1, 2].map(|k| verts[ring[i]][k] - base[k]);
+            for k in 1..ring.len() - 1 {
+                let (a, b, c) = (p(0), p(k), p(k + 1));
+                six += a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            }
+        }
+    }
+    six / 6.0
+}
+
+/// 10 x 8 x 6 less four windows and a door, 0.1 deep.
+const HOUSE_M3: f64 = 480.0 - 4.0 * 0.144 - 0.189;
+
+#[test]
+fn openings_make_a_lod3_building() {
+    let s = lod3_house();
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    assert_hygiene(&v);
+    let o = objects(&v)[0];
+    assert_openings(&v, o, 4);
+    let k = kinds(o);
+    // The recess sides, sills, heads and reveals are all wall.
+    assert_eq!(
+        (
+            count(&k, "GroundSurface"),
+            count(&k, "RoofSurface"),
+            count(&k, "WallSurface"),
+            k.len()
+        ),
+        (1, 1, 23, 30),
+        "{k:?}"
+    );
+    assert!((volume(&v, o) - HOUSE_M3).abs() < 0.01);
+    assert_checker_clean(s.project());
+    assert_eq!(validate_project(s.project()).problems, vec![]);
+}
+
+#[test]
+fn a_gable_house_with_a_window_keeps_its_roof_type() {
+    let s = lod3_gable(0.0);
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    let o = objects(&v)[0];
+    assert_openings(&v, o, 5);
+    assert_eq!(o["attributes"]["roofType"], "1030");
+    // The eave height, as before the openings.
+    assert_eq!(o["attributes"]["measuredHeight"], 6.0);
+    let k = kinds(o);
+    assert_eq!(count(&k, "RoofSurface"), 2);
+    assert_eq!(count(&k, "GroundSurface"), 1);
+    assert_eq!(validate_project(s.project()).problems, vec![]);
+}
+
+#[test]
+fn overhang_and_openings() {
+    let s = lod3_gable(0.5);
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    let o = objects(&v)[0];
+    assert_openings(&v, o, 5);
+    let k = kinds(o);
+    // The soffit only: the heads of the recesses look down too, and are wall.
+    assert_eq!(count(&k, "OuterCeilingSurface"), 1, "{k:?}");
+    assert_eq!(count(&k, "GroundSurface"), 1, "{k:?}");
+    assert_eq!(validate_project(s.project()).problems, vec![]);
+}
+
+#[test]
+fn posed_openings() {
+    let mut s = lod3_house();
+    let key = TileKey::ORIGIN;
+    let o = last_object(&s);
+    let inst = s.make_component(key, &[NodeId::Object(o)]).unwrap();
+    let node = Movable::Node {
+        tile: key,
+        node: inst,
+    };
+    let east = |x: f64| Transform::translation(Vec3::new(x, 0.0, 0.0));
+    for x in [30.0, 60.0, 90.0] {
+        s.copy(&node, &east(x), NonZeroU32::MIN).unwrap();
+    }
+    let copies = s.project().tiles[&key].top_level_nodes();
+    assert_eq!(copies.len(), 4);
+    let turn = |axis: [f64; 3], angle| {
+        Transform::rotation(Vec3::new(axis[0], axis[1], axis[2]), angle).unwrap()
+    };
+    // Turned, mirrored, and tilted out of plumb.
+    s.transform_nodes(key, &copies[1..2], &turn([0.0, 0.0, 1.0], 0.5))
+        .unwrap();
+    // Mirrored in x, about x = 65: the copy stays where it was.
+    let mirrored = Transform::scale(Vec3::new(-1.0, 1.0, 1.0)).then(&east(130.0));
+    s.transform_nodes(key, &copies[2..3], &mirrored).unwrap();
+    s.transform_nodes(key, &copies[3..], &turn([1.0, 0.0, 0.0], 0.3))
+        .unwrap();
+    let v = json(&export_cityjson(s.project(), None).unwrap());
+    assert_hygiene(&v);
+    assert_eq!(objects(&v).len(), 4);
+    for o in objects(&v) {
+        assert_openings(&v, o, 4);
+        // The recesses still cut into the solid.
+        assert!((volume(&v, o) - HOUSE_M3).abs() < 0.05, "{}", volume(&v, o));
+    }
+}
+
+/// Every face of a box labelled as a window: nothing to be the parent.
+#[test]
+fn openings_without_a_wall_face_have_no_parent() {
+    let mut p = cube();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    let id = doc.visible_object_ids()[0];
+    let window = doc.add_material(kernel::Material {
+        name: "wangungis:window".into(),
+        color: kernel::Rgba8::rgb(0, 0, 0),
+        texture: None,
+    });
+    let faces: Vec<_> = doc.object(id).unwrap().faces().keys().collect();
+    for f in faces {
+        doc.paint_face(id, f, Some(window)).unwrap();
+    }
+    let v = json(&export_cityjson(&p, None).unwrap());
+    let semantics = &objects(&v)[0]["geometry"][0]["semantics"];
+    assert_eq!(
+        semantics["surfaces"],
+        serde_json::json!(vec![serde_json::json!({"type": "Window"}); 6])
+    );
+    assert_eq!(semantics["values"], serde_json::json!([[0, 1, 2, 3, 4, 5]]));
 }

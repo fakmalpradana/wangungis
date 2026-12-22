@@ -448,6 +448,7 @@
   "info.surfaces": "พื้นผิว",
   "info.surfaces_value": "พื้น {0}, ผนัง {1}, หลังคา {2}",
   "info.surfaces_value_oh": "พื้น {0}, ผนัง {1}, หลังคา {2}, ฝ้าภายนอก {3}",
+  "info.surfaces_openings": "{0}, หน้าต่าง {1}, ประตู {2}",
   "menu.edit": "แก้ไข",
   "menu.view": "มุมมอง",
   "menu.tools": "เครื่องมือ",

@@ -448,6 +448,7 @@
   "info.surfaces": "Flächen",
   "info.surfaces_value": "{0} Boden, {1} Wand, {2} Dach",
   "info.surfaces_value_oh": "{0} Boden, {1} Wand, {2} Dach, {3} Außendecke",
+  "info.surfaces_openings": "{0}, {1} Fenster, {2} Tür",
   "menu.edit": "Bearbeiten",
   "menu.view": "Ansicht",
   "menu.tools": "Werkzeuge",

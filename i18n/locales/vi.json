@@ -448,6 +448,7 @@
   "info.surfaces": "Bề mặt",
   "info.surfaces_value": "{0} nền, {1} tường, {2} mái",
   "info.surfaces_value_oh": "{0} nền, {1} tường, {2} mái, {3} trần ngoài",
+  "info.surfaces_openings": "{0}, {1} cửa sổ, {2} cửa đi",
   "menu.edit": "Chỉnh sửa",
   "menu.view": "Xem",
   "menu.tools": "Công cụ",

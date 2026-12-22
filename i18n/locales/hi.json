@@ -448,6 +448,7 @@
   "info.surfaces": "सतहें",
   "info.surfaces_value": "{0} आधार, {1} दीवार, {2} छत",
   "info.surfaces_value_oh": "{0} आधार, {1} दीवार, {2} छत, {3} बाहरी छत-तल",
+  "info.surfaces_openings": "{0}, {1} खिड़की, {2} दरवाज़ा",
   "menu.edit": "संपादन",
   "menu.view": "दृश्य",
   "menu.tools": "उपकरण",

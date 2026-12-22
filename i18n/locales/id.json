@@ -448,6 +448,7 @@
   "info.surfaces": "Permukaan",
   "info.surfaces_value": "{0} alas, {1} dinding, {2} atap",
   "info.surfaces_value_oh": "{0} alas, {1} dinding, {2} atap, {3} langit-langit luar",
+  "info.surfaces_openings": "{0}, {1} jendela, {2} pintu",
   "menu.edit": "Edit",
   "menu.view": "Tampilan",
   "menu.tools": "Alat",

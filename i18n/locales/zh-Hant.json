@@ -448,6 +448,7 @@
   "info.surfaces": "表面",
   "info.surfaces_value": "{0} 地面，{1} 牆，{2} 屋頂",
   "info.surfaces_value_oh": "{0} 地面，{1} 牆，{2} 屋頂，{3} 外頂棚",
+  "info.surfaces_openings": "{0}，{1} 窗，{2} 門",
   "menu.edit": "編輯",
   "menu.view": "檢視",
   "menu.tools": "工具",

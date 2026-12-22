@@ -448,6 +448,7 @@
   "info.surfaces": "Поверхности",
   "info.surfaces_value": "{0} основание, {1} стена, {2} крыша",
   "info.surfaces_value_oh": "{0} основание, {1} стена, {2} крыша, {3} наружный потолок",
+  "info.surfaces_openings": "{0}, {1} окно, {2} дверь",
   "menu.edit": "Правка",
   "menu.view": "Вид",
   "menu.tools": "Инструменты",

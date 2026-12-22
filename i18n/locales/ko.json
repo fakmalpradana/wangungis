@@ -448,6 +448,7 @@
   "info.surfaces": "표면",
   "info.surfaces_value": "바닥 {0}, 벽 {1}, 지붕 {2}",
   "info.surfaces_value_oh": "바닥 {0}, 벽 {1}, 지붕 {2}, 외부 천장 {3}",
+  "info.surfaces_openings": "{0}, 창문 {1}, 문 {2}",
   "menu.edit": "편집",
   "menu.view": "보기",
   "menu.tools": "도구",

@@ -448,6 +448,7 @@
   "info.surfaces": "Surfaces",
   "info.surfaces_value": "{0} sol, {1} mur, {2} toit",
   "info.surfaces_value_oh": "{0} sol, {1} mur, {2} toit, {3} plafond extérieur",
+  "info.surfaces_openings": "{0}, {1} fenêtre, {2} porte",
   "menu.edit": "Édition",
   "menu.view": "Affichage",
   "menu.tools": "Outils",

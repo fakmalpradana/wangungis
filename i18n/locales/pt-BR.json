@@ -448,6 +448,7 @@
   "info.surfaces": "Superfícies",
   "info.surfaces_value": "{0} base, {1} parede, {2} telhado",
   "info.surfaces_value_oh": "{0} base, {1} parede, {2} telhado, {3} forro externo",
+  "info.surfaces_openings": "{0}, {1} janela, {2} porta",
   "menu.edit": "Editar",
   "menu.view": "Exibir",
   "menu.tools": "Ferramentas",

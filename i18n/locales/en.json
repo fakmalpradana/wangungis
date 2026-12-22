@@ -448,6 +448,7 @@
   "info.surfaces": "Surfaces",
   "info.surfaces_value": "{0} ground, {1} wall, {2} roof",
   "info.surfaces_value_oh": "{0} ground, {1} wall, {2} roof, {3} outer ceiling",
+  "info.surfaces_openings": "{0}, {1} window, {2} door",
   "menu.edit": "Edit",
   "menu.view": "View",
   "menu.tools": "Tools",

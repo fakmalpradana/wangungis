@@ -1,8 +1,8 @@
-//! CityJSON 2.0 export, LOD1 and LOD2. One `Solid` per visible Hew solid; see `io/SPEC.md`.
+//! CityJSON 2.0 export, LOD1 to LOD3. One `Solid` per visible Hew solid; see `io/SPEC.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Object, Transform};
+use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Object, ObjectId, Transform};
 use serde_json::{Map, Value, json};
 use wangungis_geo::{Crs, Transformer};
 use wangungis_lod::{RoofKind, Surface, classify, classify_at, lod_of};
@@ -43,6 +43,8 @@ struct Raw {
     index: usize,
     /// Every face, even of an open or multi-shell object (the checker looks at those too).
     faces: Vec<Vec<Ring>>,
+    /// The kind each face is labelled as, in the order of `faces`.
+    labels: Vec<Option<Surface>>,
     /// Closed, one shell: the only kind the export writes.
     solid: bool,
     attrs: BTreeMap<String, AttrValue>,
@@ -56,6 +58,7 @@ struct Visit<'a> {
     base: [f64; 3],
     /// Order in its tile.
     index: usize,
+    id: ObjectId,
     obj: &'a Object,
     pose: Option<&'a Transform>,
     chain: &'a [EntityRef],
@@ -72,12 +75,13 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
         let c = key.center();
         let base = [o[0] + c[0], o[1] + c[1], o[2] + c[2]];
         let mut index = 0;
-        let mut add = |obj: &Object, pose: Option<&Transform>, chain: &[EntityRef], top| {
+        let mut add = |id, obj: &Object, pose: Option<&Transform>, chain: &[EntityRef], top| {
             visit(Visit {
                 tile: *key,
                 doc,
                 base,
                 index,
+                id,
                 obj,
                 pose,
                 chain,
@@ -98,7 +102,13 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                 if node_visible(doc, NodeId::Object(id))
                     && let Some(obj) = doc.object(id)
                 {
-                    add(obj, None, &[EntityRef::Object(id), entity.clone()], node);
+                    add(
+                        id,
+                        obj,
+                        None,
+                        &[EntityRef::Object(id), entity.clone()],
+                        node,
+                    );
                 }
             }
             for inst in doc.leaf_instances_under(node) {
@@ -115,6 +125,7 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                 {
                     if shown && let Some(obj) = doc.object(member) {
                         add(
+                            member,
                             obj,
                             Some(&local.then(&pose)),
                             &[
@@ -139,6 +150,7 @@ fn collect(project: &Project) -> Vec<Raw> {
             node: v.top,
             index: v.index,
             faces: faces_of(v.obj, v.pose, v.base),
+            labels: labels_of(v.doc, v.id, v.obj),
             solid: v.obj.watertight() == kernel::WatertightState::Watertight
                 && v.obj.shells().len() == 1,
             attrs: wg_attrs(v.doc, v.chain),
@@ -191,6 +203,17 @@ fn faces_of(obj: &Object, pose: Option<&Transform>, base: [f64; 3]) -> Vec<Vec<R
                 .chain(f.inner_loops.iter().copied())
                 .map(ring)
                 .collect()
+        })
+        .collect()
+}
+
+/// The kind each face is labelled as by its material's name, in [`faces_of`]'s order.
+fn labels_of(doc: &Document, id: ObjectId, obj: &Object) -> Vec<Option<Surface>> {
+    obj.faces()
+        .keys()
+        .map(|f| {
+            let material = doc.material(doc.face_material(id, f)?)?;
+            Surface::from_label(&material.name)
         })
         .collect()
 }
@@ -343,11 +366,15 @@ fn exported_form(r: &Raw, translate: [f64; 3]) -> Option<(Quant, Vec<Surface>)> 
     let overhang = matches!(r.attrs.get("roof_overhang"), Some(AttrValue::Float(o)) if *o > 0.0);
     let z_min = |face: &[Vec<[i64; 3]>]| face[0].iter().map(|p| p[2]).min().unwrap_or(0);
     let low = q.faces.iter().map(|f| z_min(f)).min().unwrap_or(0);
+    debug_assert_eq!(q.faces.len(), r.labels.len());
     let kinds = q
         .faces
         .iter()
-        .map(|face| {
-            if overhang {
+        .zip(&r.labels)
+        .map(|(face, label)| {
+            if label.is_some() {
+                *label
+            } else if overhang {
                 let n = normal(&face[0]).map(|c| c as f64);
                 // Integer difference first: no rounding at the 1 mm boundary.
                 classify_at(n, (z_min(face) - low) as f64 * SCALE, 0.0)
@@ -371,6 +398,10 @@ fn attr_json(v: &AttrValue) -> Value {
             Value::Object(m.iter().map(|(k, v)| (k.clone(), attr_json(v))).collect())
         }
     }
+}
+
+fn is_opening(kind: Surface) -> bool {
+    matches!(kind, Surface::Window | Surface::Door)
 }
 
 fn is_building(attrs: &BTreeMap<String, AttrValue>) -> bool {
@@ -411,7 +442,7 @@ pub(crate) struct PObject {
     /// Unique among the objects of the file.
     pub id: String,
     pub building: bool,
-    /// 1 or 2.
+    /// 1, 2 or 3.
     pub lod: u8,
     /// Faces: outer ring then holes, integer 1 mm grid vertices.
     pub faces: Vec<Vec<Vec<[i64; 3]>>>,
@@ -520,7 +551,9 @@ pub(crate) fn prepare(project: &Project, target: Option<&Crs>) -> Result<Prepare
             skipped_ids.push(base_id(r));
             continue;
         };
-        let building = is_building(&r.attrs);
+        // A window or a door makes a LOD 3 building, whatever the attributes say.
+        let open = kinds.iter().any(|&k| is_opening(k));
+        let building = open || is_building(&r.attrs);
         let roof = roof_attr(&r.attrs);
         let roof_type = if building {
             roof.and_then(RoofKind::parse)
@@ -535,7 +568,7 @@ pub(crate) fn prepare(project: &Project, target: Option<&Crs>) -> Result<Prepare
         objects.push(PObject {
             id: unique(&mut used, base_id(r)),
             building,
-            lod: lod_level(&r.attrs),
+            lod: if open { 3 } else { lod_level(&r.attrs) },
             faces: q.faces,
             kinds,
             attrs,
@@ -572,6 +605,38 @@ pub(crate) fn prepare(project: &Project, target: Option<&Crs>) -> Result<Prepare
     })
 }
 
+/// One surface per kind in use, in fixed order, then one per window and door face,
+/// each a child of the wall surface when there is one.
+fn semantics(of_face: &[Surface]) -> Value {
+    let used: BTreeSet<Surface> = of_face.iter().copied().collect();
+    let kinds: Vec<Surface> = used.into_iter().filter(|&k| !is_opening(k)).collect();
+    let wall = kinds.iter().position(|&k| k == Surface::Wall);
+    let mut surfaces: Vec<Value> = kinds
+        .iter()
+        .map(|k| json!({"type": k.cityjson_type()}))
+        .collect();
+    let mut children = Vec::new();
+    let values: Vec<usize> = of_face
+        .iter()
+        .map(|&v| {
+            if !is_opening(v) {
+                return kinds.iter().position(|&k| k == v).unwrap_or(0);
+            }
+            let mut surface = json!({"type": v.cityjson_type()});
+            if let Some(wall) = wall {
+                surface["parent"] = json!(wall);
+                children.push(surfaces.len());
+            }
+            surfaces.push(surface);
+            surfaces.len() - 1
+        })
+        .collect();
+    if let Some(wall) = wall.filter(|_| !children.is_empty()) {
+        surfaces[wall]["children"] = json!(children);
+    }
+    json!({"surfaces": surfaces, "values": [values]})
+}
+
 /// [`export_cityjson`] and what it left out.
 pub fn export_cityjson_report(
     project: &Project,
@@ -603,19 +668,7 @@ pub fn export_cityjson_report(
         let mut geometry =
             json!({"type": "Solid", "lod": o.lod.to_string(), "boundaries": [boundaries]});
         if o.building {
-            // Only the kinds in use, in fixed order, so every listed surface is used.
-            let kinds: BTreeSet<Surface> = o.kinds.iter().copied().collect();
-            let kinds: Vec<Surface> = kinds.into_iter().collect();
-            let surfaces: Vec<Value> = kinds
-                .iter()
-                .map(|k| json!({"type": k.cityjson_type()}))
-                .collect();
-            let values: Vec<usize> = o
-                .kinds
-                .iter()
-                .map(|v| kinds.iter().position(|k| k == v).unwrap_or(0))
-                .collect();
-            geometry["semantics"] = json!({"surfaces": surfaces, "values": [values]});
+            geometry["semantics"] = semantics(&o.kinds);
         }
         let mut object = json!({
             "type": if o.building { "Building" } else { "GenericCityObject" },
@@ -771,6 +824,7 @@ mod tests {
             node: NodeId::Object(Default::default()),
             index: 0,
             faces: vec![vec![vec![[x, 0.0, 0.0]]]],
+            labels: vec![None],
             solid: true,
             attrs: BTreeMap::new(),
         };

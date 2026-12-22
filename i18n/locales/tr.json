@@ -448,6 +448,7 @@
   "info.surfaces": "Yüzeyler",
   "info.surfaces_value": "{0} zemin, {1} duvar, {2} çatı",
   "info.surfaces_value_oh": "{0} zemin, {1} duvar, {2} çatı, {3} dış tavan",
+  "info.surfaces_openings": "{0}, {1} pencere, {2} kapı",
   "menu.edit": "Düzenle",
   "menu.view": "Görünüm",
   "menu.tools": "Araçlar",
