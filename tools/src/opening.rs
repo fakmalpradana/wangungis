@@ -8,6 +8,8 @@ use wangungis_lod::semantics::WALL_MAX_Z;
 use super::IN_PLANE;
 use super::deform::{Mesh, check, face_triangles};
 
+mod scene;
+pub use scene::{OpeningKind, OpeningRef, OpeningSpec};
 #[cfg(test)]
 mod tests;
 

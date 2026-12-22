@@ -83,19 +83,20 @@ fn element_points(object: &kernel::Object, element: ElementRef) -> Option<Vec<Po
 }
 
 /// Hew's import recipe for the reshaped solid `mesh`, which was `old` of `doc`:
-/// its tags and attributes (`wangungis.roof` aside, as the shape is no longer
-/// that roof), and the soft edges, curves and curved surfaces, which the kernel
+/// its tags and attributes (with `drop_roof`, `wangungis.roof` aside, as the
+/// shape is no longer that roof), and the soft edges, curves and curved surfaces, which the kernel
 /// keeps where they still hold. Paint comes after, see [`repaint`].
 // ponytail: Hew's import takes no polygon marks (`Edge::polygon`), and back
 // paint only as new palette entries that undo would not take away. Both are
 // lost; a kernel call that reshapes in place would keep them.
-fn move_scene(
+pub(crate) fn move_scene(
     doc: &Document,
     old: ObjectId,
     object: &kernel::Object,
     moved: &BTreeSet<VertexId>,
     delta: Vec3,
     mesh: Mesh,
+    drop_roof: bool,
 ) -> ImportScene {
     let at = |v: VertexId| {
         let p = object.vertices()[v].position;
@@ -159,7 +160,7 @@ fn move_scene(
         .flatten()
         .cloned()
         .unwrap_or_default();
-    if let Some(ns) = attrs.get_mut(wangungis_scene::NS) {
+    if drop_roof && let Some(ns) = attrs.get_mut(wangungis_scene::NS) {
         ns.remove("roof");
         if ns.is_empty() {
             attrs.remove(wangungis_scene::NS);
@@ -185,7 +186,7 @@ fn move_scene(
 /// `from`, and the object itself. The drawings `old` owns go to `made`.
 // ponytail: a texture stays put in space rather than moving with its face; the
 // app has none yet.
-fn repaint(
+pub(crate) fn repaint(
     doc: &mut Document,
     old: ObjectId,
     made: ObjectId,
@@ -227,7 +228,11 @@ fn repaint(
 
 impl Scene {
     /// The solid `id`, if its shape can be changed now.
-    fn reshapable(&self, tile: TileKey, id: ObjectId) -> Result<&kernel::Object, EditError> {
+    pub(crate) fn reshapable(
+        &self,
+        tile: TileKey,
+        id: ObjectId,
+    ) -> Result<&kernel::Object, EditError> {
         self.check_tile(tile)?;
         let session = self.session();
         let doc = self.project.tiles.get(&tile).ok_or(EditError::OutOfScope)?;
@@ -416,7 +421,7 @@ impl Scene {
             })
         })?;
         let from = mesh.from.clone();
-        let scene = move_scene(doc, id, object, &moved, delta, mesh);
+        let scene = move_scene(doc, id, object, &moved, delta, mesh, true);
         self.replace_solid(p.tile, id, scene, |doc, made, faces| {
             repaint(doc, id, made, faces, &from)
         })
