@@ -16,6 +16,7 @@ mod icons;
 mod menu;
 #[cfg(test)]
 mod smoke;
+mod toolbar;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2562,101 +2563,7 @@ impl App {
                 self.apply(ui.ctx(), action);
             }
         }
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let ctx = ui.ctx().clone();
-                for (i, (key, icon, make)) in TOOLS.into_iter().enumerate() {
-                    if icon_button(ui, icon, t(key), self.tool.same_kind(&make(0.0)), true)
-                        .clicked()
-                    {
-                        self.apply(&ctx, Action::Tool(i));
-                    }
-                }
-                ui.separator();
-                if icon_button(
-                    ui,
-                    Icon::Undo,
-                    t("toolbar.undo"),
-                    false,
-                    self.scene.can_undo(),
-                )
-                .clicked()
-                {
-                    // Not `apply`: a click took the keyboard from any text box, so this is the
-                    // project's undo, never a text box's.
-                    self.undo();
-                }
-                if icon_button(
-                    ui,
-                    Icon::Redo,
-                    t("toolbar.redo"),
-                    false,
-                    self.scene.can_redo(),
-                )
-                .clicked()
-                {
-                    self.redo();
-                }
-                if icon_button(
-                    ui,
-                    Icon::ClearGuides,
-                    t("toolbar.clear_guides"),
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    match self.scene.delete_guides() {
-                        Ok(()) => self.error = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                    self.sync_edits();
-                }
-                if icon_button(ui, Icon::Group, t("toolbar.group"), false, true).clicked() {
-                    self.on_picked(|s, t, n| s.group(t, n));
-                }
-                if icon_button(ui, Icon::Component, t("toolbar.component"), false, true).clicked() {
-                    self.on_picked(|s, t, n| s.make_component(t, n));
-                }
-                if icon_button(ui, Icon::Dissolve, t("toolbar.dissolve"), false, true).clicked() {
-                    self.on_picked(|s, t, n| s.dissolve(t, n));
-                }
-                if icon_button(
-                    ui,
-                    Icon::EditContents,
-                    t("toolbar.edit_contents"),
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    self.enter_picked();
-                }
-                if self.scene.session().is_some()
-                    && icon_button(ui, Icon::Leave, t("toolbar.leave"), false, true).clicked()
-                {
-                    self.leave_session();
-                }
-                if icon_button(
-                    ui,
-                    Icon::ZoomExtents,
-                    t("toolbar.zoom_extents"),
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    self.apply(&ctx, Action::ZoomExtents);
-                }
-                ui.separator();
-                for (i, (key, ..)) in camera::VIEWS.into_iter().enumerate() {
-                    let icon = Icon::view(key).expect("every view has an icon");
-                    if icon_button(ui, icon, t(key), false, true).clicked() {
-                        self.apply(&ctx, Action::View(i));
-                    }
-                }
-            });
-        });
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         if self.tool.same_kind(&Tool::paint(0.0)) {
             egui::Panel::top("paints").show(ui, |ui| self.paint_row(ui));
         }

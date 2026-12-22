@@ -70,8 +70,9 @@ struct Driver {
     /// Texture uploads the frames made, kept for `shot` (only with WANGUNGIS_UI_SHOT).
     pending: egui::TexturesDelta,
     shots: bool,
-    /// Buttons by accessibility node: name and whether they are enabled.
-    buttons: std::collections::HashMap<egui::accesskit::NodeId, (String, bool)>,
+    /// Buttons by accessibility node: name, whether they are enabled, and where they
+    /// are, also when scrolled out of sight.
+    buttons: std::collections::HashMap<egui::accesskit::NodeId, (String, bool, egui::Rect)>,
 }
 
 impl Driver {
@@ -130,7 +131,12 @@ impl Driver {
         {
             if node.role() == egui::accesskit::Role::Button {
                 let name = node.label().unwrap_or_default().to_owned();
-                self.buttons.insert(*id, (name, !node.is_disabled()));
+                let b = node.bounds().unwrap_or_default();
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(b.x0 as f32, b.y0 as f32),
+                    egui::pos2(b.x1 as f32, b.y1 as f32),
+                );
+                self.buttons.insert(*id, (name, !node.is_disabled(), rect));
             }
         }
         self.commands = output
@@ -156,6 +162,18 @@ impl Driver {
             })
             .collect::<Vec<_>>()
             .join("\n");
+    }
+
+    /// Where the one button named `label` is.
+    fn button(&self, label: &str) -> egui::Rect {
+        let hit: Vec<_> = self.buttons.values().filter(|b| b.0 == label).collect();
+        assert_eq!(
+            hit.len(),
+            1,
+            "one button named {label:?}: {:?}",
+            self.buttons
+        );
+        hit[0].2
     }
 
     /// A frame, and the text it drew with where it sits.
@@ -4302,18 +4320,7 @@ fn delete_about_and_the_toolbar_undo_with_a_text_box() {
     ctx.memory_mut(|m| m.request_focus(tag_name_id()));
     d.frame(vec![]);
     assert!(ctx.text_edit_focused());
-    let mut buttons: Vec<egui::Rect> = ctx.viewport(|v| {
-        v.prev_pass
-            .widgets
-            .layers()
-            .flat_map(|(_, w)| w.iter())
-            .filter(|w| w.sense.senses_click() && w.rect.size() == egui::vec2(30.0, 30.0))
-            .map(|w| w.rect)
-            .collect()
-    });
-    buttons.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
-    // After the 17 tools comes Undo.
-    d.click_at(buttons[TOOLS.len()].center());
+    d.click_at(d.button(t("toolbar.undo")).center());
     assert_eq!(d.counts(), (0, 4), "the push/pull is undone");
 }
 
@@ -4473,7 +4480,7 @@ fn sign_in_waits_for_the_consent_box() {
     };
     let enabled = |d: &Driver| {
         let find = |label: &str| {
-            let hit: Vec<_> = d.buttons.values().filter(|(n, _)| n == label).collect();
+            let hit: Vec<_> = d.buttons.values().filter(|b| b.0 == label).collect();
             assert_eq!(hit.len(), 1, "one button named {label:?}: {:?}", d.buttons);
             hit[0].1
         };
@@ -4629,4 +4636,70 @@ fn account_data_goes_to_the_file_the_user_picked() {
     d.app.dialog = Some(Dialog::AccountData);
     d.answer_dialog(None);
     assert_eq!(d.app.account_data, None);
+}
+
+/// The toolbar is one row: what does not fit is reached with a mouse wheel.
+#[test]
+fn a_narrow_window_scrolls_the_toolbar() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Height of the row plus what is above the view, at a width where all fits.
+    let view_top = |width: f32| {
+        let mut d = Driver::start()?;
+        d.screen = egui::vec2(width, 800.0);
+        for _ in 0..10 {
+            d.frame(vec![]);
+        }
+        Some(d.app.view_rect.min.y)
+    };
+    let Some(fitting) = view_top(2000.0) else {
+        return;
+    };
+    for screen in [egui::vec2(500.0, 600.0), SCREEN] {
+        let Some(mut d) = Driver::start() else { return };
+        d.screen = screen;
+        for _ in 0..10 {
+            d.frame(vec![]);
+        }
+        let first = d.button(t("toolbar.select"));
+        let last = d.button(t("view.iso"));
+        assert!(
+            last.min.x >= screen.x,
+            "{screen}: {last} starts out of sight"
+        );
+        assert_eq!(first.min.y, last.min.y, "{screen}: one row");
+        // The scrollbar takes room of its own, under the buttons.
+        assert!(
+            d.app.view_rect.min.y >= fitting + 6.0,
+            "{screen}: no room for a scrollbar, view at {}",
+            d.app.view_rect.min.y
+        );
+        assert!(d.app.view_rect.min.y < fitting + 20.0, "{screen}: one row");
+
+        d.frame(vec![egui::Event::PointerMoved(egui::pos2(
+            250.0,
+            first.center().y,
+        ))]);
+        for _ in 0..5 {
+            d.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        for _ in 0..40 {
+            d.frame(vec![]);
+        }
+        let last = d.button(t("view.iso"));
+        assert!(
+            last.min.x >= 0.0 && last.max.x <= screen.x,
+            "{screen}: {last} scrolled into sight"
+        );
+        d.app.orbit.yaw = 0.0;
+        d.click_at(last.center());
+        let iso = camera::VIEWS.iter().find(|v| v.0 == "view.iso").unwrap();
+        assert_eq!(d.app.orbit.yaw, iso.1, "{screen}: the click lands");
+        d.shot(&format!("toolbar-{}", screen.x), screen);
+    }
 }
