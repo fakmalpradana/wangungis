@@ -288,6 +288,8 @@ impl Account {
 
     #[cfg(test)]
     pub fn set_status(&mut self, status: Status) {
+        // A refresh already under way must not replace it.
+        self.epoch += 1;
         self.status = status;
     }
 
