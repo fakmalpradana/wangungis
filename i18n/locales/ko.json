@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "면을 클릭하면 새 솔리드가 되고 원본은 그대로 남습니다. Ctrl 또는 C로 취소.",
   "tool.hint.pushpull_pick": "영역 또는 면을 클릭하세요. Shift+클릭: 여러 개 선택. Ctrl 또는 C: 면에서 새 솔리드 생성.",
   "tool.hint.pushpull_height": "클릭하여 높이를 정하거나 거리를 입력하세요. Shift+클릭: 다른 면 추가.",
-  "tool.hint.move_pick": "개체를 클릭하세요. C: 복사.",
+  "tool.hint.move_pick": "점, 모서리 또는 면을 클릭하세요. 전체를 이동하려면 먼저 선택 (Space)하세요. C: 복사.",
   "tool.hint.move_point": "점 이동: 목적지를 클릭하거나 거리를 입력하세요. C: 전체 복사.",
   "tool.hint.move_edge": "모서리 이동: 목적지를 클릭하거나 거리를 입력하세요. C: 전체 복사.",
   "tool.hint.move_face": "면 이동: 목적지를 클릭하거나 거리를 입력하세요. C: 전체 복사.",

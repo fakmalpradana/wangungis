@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Haz clic en una cara: se convierte en un sólido nuevo y el original se conserva. Ctrl o C cancela.",
   "tool.hint.pushpull_pick": "Haz clic en una región o cara. Shift+clic: elegir varias. Ctrl o C: crear un sólido nuevo a partir de una cara.",
   "tool.hint.pushpull_height": "Haz clic en una altura o escribe una distancia. Shift+clic: añadir otra cara.",
-  "tool.hint.move_pick": "Haz clic en un objeto. C: copiar.",
+  "tool.hint.move_pick": "Haz clic en un punto, una arista o una cara. Para mover todo el objeto, usa antes Seleccionar (Space). C: copiar.",
   "tool.hint.move_point": "Mover punto: haga clic en el destino o escriba una distancia. C: copiar todo.",
   "tool.hint.move_edge": "Mover arista: haga clic en el destino o escriba una distancia. C: copiar todo.",
   "tool.hint.move_face": "Mover cara: haga clic en el destino o escriba una distancia. C: copiar todo.",

@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Nhấp vào một mặt: mặt đó thành khối đặc mới và bản gốc được giữ lại. Ctrl hoặc C để hủy.",
   "tool.hint.pushpull_pick": "Nhấp vào một vùng hoặc mặt. Shift+nhấp: chọn nhiều. Ctrl hoặc C: tạo khối đặc mới từ một mặt.",
   "tool.hint.pushpull_height": "Nhấp để chọn chiều cao hoặc nhập khoảng cách. Shift+nhấp: thêm một mặt khác.",
-  "tool.hint.move_pick": "Nhấp vào một đối tượng. C: sao chép.",
+  "tool.hint.move_pick": "Nhấp vào một điểm, cạnh hoặc mặt. Để di chuyển cả đối tượng, hãy Chọn (Space) trước. C: sao chép.",
   "tool.hint.move_point": "Di chuyển điểm: bấm vào đích hoặc nhập khoảng cách. C: sao chép toàn bộ.",
   "tool.hint.move_edge": "Di chuyển cạnh: bấm vào đích hoặc nhập khoảng cách. C: sao chép toàn bộ.",
   "tool.hint.move_face": "Di chuyển mặt: bấm vào đích hoặc nhập khoảng cách. C: sao chép toàn bộ.",

@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Cliquez sur une face : elle devient un nouveau solide et l'original est conservé. Ctrl ou C annule.",
   "tool.hint.pushpull_pick": "Cliquez sur une région ou une face. Shift+clic : en choisir plusieurs. Ctrl ou C : créer un nouveau solide à partir d'une face.",
   "tool.hint.pushpull_height": "Cliquez sur une hauteur ou saisissez une distance. Shift+clic : ajouter une autre face.",
-  "tool.hint.move_pick": "Cliquez sur un objet. C : copier.",
+  "tool.hint.move_pick": "Cliquez sur un point, une arête ou une face. Pour déplacer l’objet entier, utilisez d’abord Sélectionner (Space). C : copier.",
   "tool.hint.move_point": "Déplacer le point : cliquez sur la destination ou saisissez une distance. C : copier le tout.",
   "tool.hint.move_edge": "Déplacer l’arête : cliquez sur la destination ou saisissez une distance. C : copier le tout.",
   "tool.hint.move_face": "Déplacer la face : cliquez sur la destination ou saisissez une distance. C : copier le tout.",

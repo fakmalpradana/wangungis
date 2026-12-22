@@ -9,9 +9,11 @@ All notable changes to this project are documented here. The format follows [Kee
 - Box selection with the Select tool: drag left to right to take what is wholly inside the box, right to left to also take what it touches; Shift adds. Esc or letting go outside the view cancels. One tile at a time, and the status bar says when others were left out.
 - Group, Component and Explode are in the Edit menu, with Cmd/Ctrl+G (Group) and Cmd/Ctrl+Shift+G (Explode). A new group or component comes back selected. Grouping a 2D drawing now says why it cannot be done yet.
 - Move works on the parts of a 2D drawing: click a corner, a line or a region and only that moves, staying on the drawing's plane, while the lines attached to it follow. With things selected first, Move takes all of them, from a base point anywhere, as one undo step.
+- Move reshapes solids: click a corner, an edge or a face and only that moves, the faces around it following. A face that stops being flat is folded, so a line drawn across the top of a box and raised makes a gable roof. A move that would make the solid cross itself or join two corners is refused, and the part stays in hand.
 
 ### Changed
-- Clicking a 2D drawing with Move now lifts the corner, line or region clicked, not the whole drawing. A single shape such as a rectangle or circle still moves whole when its inside is clicked; there is no gesture yet that moves several joined regions at once (copying with C still takes them all). Solids, groups and components move as a whole, as before.
+- Clicking a 2D drawing with Move now lifts the corner, line or region clicked, not the whole drawing. A single shape such as a rectangle or circle still moves whole when its inside is clicked; there is no gesture yet that moves several joined regions at once (copying with C still takes them all). Groups, components and open surfaces such as terrain move as a whole, as before.
+- To move a whole solid, select it first (Space, click), then M. Clicking a solid with Move alone now takes the corner, edge or face under the cursor, where it used to take the solid.
 
 ## [0.3.0] - unreleased
 

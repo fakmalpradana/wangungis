@@ -1,10 +1,9 @@
 //! Parts of a 2D drawing or a solid: corners, lines or faces that Move takes
-//! along, with what is attached following. `part_at` only offers parts of
-//! drawings so far.
+//! along, with what is attached following.
 
 use std::collections::BTreeSet;
 
-use inference::{CrossedEdge, SnapKind};
+use inference::{CrossedEdge, ElementRef, SnapKind};
 use kernel::{
     AttrTarget, Document, EntityRef, FaceId, ImportAttrTarget, ImportNode, ImportScene, MeshExtra,
     MeshRecipe, NO_MATERIAL, NodeId, ObjectId, Point3, SketchId, SketchVertexId, SurfaceRef,
@@ -67,6 +66,20 @@ fn corners(object: &kernel::Object, points: &[Point3]) -> Option<BTreeSet<Vertex
         })
         .collect::<Option<BTreeSet<_>>>()?;
     (!found.is_empty()).then_some(found)
+}
+
+/// Where the corners of `element` are: one for a vertex, two for an edge, and
+/// every loop's for a face.
+fn element_points(object: &kernel::Object, element: ElementRef) -> Option<Vec<Point3>> {
+    match element {
+        ElementRef::Vertex(v) => Some(vec![object.vertices().get(v)?.position]),
+        ElementRef::Edge(e) => object.edge_endpoints(e).map(|(a, b)| vec![a, b]),
+        ElementRef::Face(f) => {
+            let face = object.faces().get(f)?;
+            let loops = std::iter::once(face.outer_loop).chain(face.inner_loops.iter().copied());
+            Some(loops.flat_map(|l| object.loop_positions(l)).collect())
+        }
+    }
 }
 
 /// Hew's import recipe for the reshaped solid `mesh`, which was `old` of `doc`:
@@ -213,11 +226,60 @@ fn repaint(
 }
 
 impl Scene {
-    /// The corner, line or region of a drawing under `hit`, as the snap itself
-    /// names it. `None` over a solid, a drawing out of reach, or nothing.
+    /// The solid `id`, if its shape can be changed now.
+    fn reshapable(&self, tile: TileKey, id: ObjectId) -> Result<&kernel::Object, EditError> {
+        self.check_tile(tile)?;
+        let session = self.session();
+        let doc = self.project.tiles.get(&tile).ok_or(EditError::OutOfScope)?;
+        let node = NodeId::Object(id);
+        let listed = session.is_some() || doc.top_level_nodes().contains(&node);
+        let object = doc
+            .object(id)
+            .filter(|_| listed && in_scope(doc, node) && node_visible(doc, node))
+            .ok_or(EditError::OutOfScope)?;
+        if session.is_some_and(|(_, open)| open.iter().any(|n| matches!(n, NodeId::Instance(_)))) {
+            return Err(EditError::Unsupported("error.move_in_component"));
+        }
+        if object.watertight() != kernel::WatertightState::Watertight {
+            return Err(EditError::Unsupported("error.move_failed"));
+        }
+        Ok(object)
+    }
+
+    /// The corner, edge or face of a solid that `hit` names. `None` where the
+    /// whole thing is to move: an instance, a member of a closed group, an open
+    /// surface, or a snap that names no element of its own (a center, a
+    /// crossing of two edges).
+    fn solid_part_at(&self, hit: &Hit) -> Option<PartRef> {
+        let source = hit.snap.source.filter(|s| s.instance.is_none())?;
+        let kind = match (hit.snap.kind, source.element) {
+            (SnapKind::Endpoint, ElementRef::Vertex(_)) => PartKind::Point,
+            (SnapKind::Midpoint | SnapKind::OnEdge, ElementRef::Edge(_)) => PartKind::Edge,
+            // Where an axis or a guide crosses an edge is still on that edge.
+            (SnapKind::Intersection, ElementRef::Edge(_)) if hit.snap.crossed_edge.is_none() => {
+                PartKind::Edge
+            }
+            (SnapKind::OnFace, ElementRef::Face(_)) => PartKind::Face,
+            _ => return None,
+        };
+        let object = self.reshapable(hit.tile, source.object).ok()?;
+        Some(PartRef {
+            tile: hit.tile,
+            owner: PartOwner::Solid(source.object),
+            kind,
+            points: element_points(object, source.element)?,
+        })
+    }
+
+    /// The corner, line or face of a solid, or the corner, line or region of a
+    /// drawing, under `hit`, as the snap itself names it. `None` over what
+    /// only moves whole, what is out of reach, or nothing.
     pub fn part_at(&self, hit: &Hit) -> Option<PartRef> {
-        if hit.snap.source.is_some() || self.check_tile(hit.tile).is_err() {
+        if self.check_tile(hit.tile).is_err() {
             return None;
+        }
+        if hit.snap.source.is_some() {
+            return self.solid_part_at(hit);
         }
         let doc = self.project.tiles.get(&hit.tile)?;
         let tile = hit.tile;
@@ -330,25 +392,12 @@ impl Scene {
     /// that stop being flat. The solid is replaced by a new one with the same
     /// name, tags, attributes, paint and group. One undo step.
     fn move_solid(&mut self, p: &PartRef, id: ObjectId, delta: Vec3) -> Result<(), EditError> {
-        self.check_tile(p.tile)?;
-        let session = self.session();
+        let object = self.reshapable(p.tile, id)?;
         let doc = self
             .project
             .tiles
             .get(&p.tile)
             .ok_or(EditError::OutOfScope)?;
-        let node = NodeId::Object(id);
-        let listed = session.is_some() || doc.top_level_nodes().contains(&node);
-        let object = doc
-            .object(id)
-            .filter(|_| listed && in_scope(doc, node) && node_visible(doc, node))
-            .ok_or(EditError::OutOfScope)?;
-        if session.is_some_and(|(_, open)| open.iter().any(|n| matches!(n, NodeId::Instance(_)))) {
-            return Err(EditError::Unsupported("error.move_in_component"));
-        }
-        if object.watertight() != kernel::WatertightState::Watertight {
-            return Err(EditError::Unsupported("error.move_failed"));
-        }
         let moved = corners(object, &p.points)
             .ok_or_else(|| EditError::Kernel(wangungis_i18n::t("error.sketch_missing").into()))?;
         if delta.length() < MIN_LEN {
@@ -378,9 +427,34 @@ impl Scene {
         Ok(())
     }
 
-    /// The normal of the plane `p` moves in.
+    /// The normal of the plane `p` moves in when nothing holds it: its
+    /// drawing's, or level for a part of a solid.
     pub(crate) fn part_normal(&self, p: &PartRef) -> Option<Vec3> {
-        Some(self.part_vertices(p)?.0.plane().normal())
+        match p.owner {
+            PartOwner::Solid(_) => Some(Vec3::new(0.0, 0.0, 1.0)),
+            PartOwner::Sketch(_) => Some(self.part_vertices(p)?.0.plane().normal()),
+        }
+    }
+
+    /// Whether `hit` names a corner of the solid `id`, or an edge or face with
+    /// one, that moves with `p`.
+    fn on_solid_part(&self, p: &PartRef, id: ObjectId, hit: &Hit) -> bool {
+        let object = self.project.tiles.get(&p.tile).and_then(|d| d.object(id));
+        let Some(object) = object.filter(|_| hit.tile == p.tile) else {
+            return false;
+        };
+        let second = match hit.snap.crossed_edge {
+            Some(CrossedEdge::Object(source)) => Some(source),
+            _ => None,
+        };
+        hit.snap
+            .source
+            .into_iter()
+            .chain(second)
+            .filter(|s| s.object == id && s.instance.is_none())
+            .filter_map(|s| element_points(object, s.element))
+            .flatten()
+            .any(|at| p.points.iter().any(|q| (*q - at).length() <= IN_PLANE))
     }
 
     /// Whether `hit` is on what moving `p` would carry along, which it must not
@@ -388,8 +462,9 @@ impl Scene {
     /// still ends of those lines, and whatever only lies on them (the origin, a
     /// guide, a cloud point, another drawing), are not.
     pub(crate) fn on_part(&self, p: &PartRef, hit: &Hit) -> bool {
-        let PartOwner::Sketch(id) = p.owner else {
-            return false;
+        let id = match p.owner {
+            PartOwner::Solid(id) => return self.on_solid_part(p, id, hit),
+            PartOwner::Sketch(id) => id,
         };
         if hit.tile != p.tile || hit.cloud.is_some() || hit.snap.source.is_some() {
             return false;

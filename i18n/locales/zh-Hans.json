@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "单击一个面：它会成为新实体，原实体保持不变。Ctrl 或 C 取消。",
   "tool.hint.pushpull_pick": "单击区域或面。Shift+单击：选择多个。Ctrl 或 C：由面生成新实体。",
   "tool.hint.pushpull_height": "单击确定高度或输入距离。Shift+单击：添加另一个面。",
-  "tool.hint.move_pick": "单击一个对象。C：复制。",
+  "tool.hint.move_pick": "单击点、边或面。要整体移动，请先选择 (Space)。C：复制。",
   "tool.hint.move_point": "移动点：点击目标位置或输入距离。C：复制整体。",
   "tool.hint.move_edge": "移动边：点击目标位置或输入距离。C：复制整体。",
   "tool.hint.move_face": "移动面：点击目标位置或输入距离。C：复制整体。",

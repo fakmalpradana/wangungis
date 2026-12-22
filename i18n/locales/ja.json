@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "面をクリックすると新しいソリッドになり、元のソリッドは残ります。Ctrl または C でキャンセル。",
   "tool.hint.pushpull_pick": "領域または面をクリックしてください。Shift+クリック：複数選択。Ctrl または C：面から新しいソリッドを作成。",
   "tool.hint.pushpull_height": "クリックで高さを指定するか、距離を入力してください。Shift+クリック：別の面を追加。",
-  "tool.hint.move_pick": "オブジェクトをクリックしてください。C：コピー。",
+  "tool.hint.move_pick": "点、エッジ、面のいずれかをクリック。全体を移動するには先に選択 (Space)。C：コピー。",
   "tool.hint.move_point": "点を移動：移動先をクリックするか距離を入力。C：全体をコピー。",
   "tool.hint.move_edge": "エッジを移動：移動先をクリックするか距離を入力。C：全体をコピー。",
   "tool.hint.move_face": "面を移動：移動先をクリックするか距離を入力。C：全体をコピー。",

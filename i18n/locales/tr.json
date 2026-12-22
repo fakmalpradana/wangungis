@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Bir yüze tıklayın: yeni bir katı olur ve orijinal kalır. Ctrl veya C iptal eder.",
   "tool.hint.pushpull_pick": "Bir bölgeye veya yüze tıklayın. Shift+tıklama: birden çok seçer. Ctrl veya C: yüzden yeni katı oluşturur.",
   "tool.hint.pushpull_height": "Bir yüksekliğe tıklayın veya mesafe yazın. Shift+tıklama: başka bir yüz ekler.",
-  "tool.hint.move_pick": "Bir nesneye tıklayın. C: kopyala.",
+  "tool.hint.move_pick": "Bir nokta, kenar veya yüze tıklayın. Nesnenin tamamını taşımak için önce Seç (Space). C: kopyala.",
   "tool.hint.move_point": "Noktayı taşı: hedefe tıklayın veya mesafe yazın. C: tümünü kopyala.",
   "tool.hint.move_edge": "Kenarı taşı: hedefe tıklayın veya mesafe yazın. C: tümünü kopyala.",
   "tool.hint.move_face": "Yüzü taşı: hedefe tıklayın veya mesafe yazın. C: tümünü kopyala.",

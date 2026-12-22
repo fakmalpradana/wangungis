@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Click a face: it becomes a new solid and the original stays. Ctrl or C cancels.",
   "tool.hint.pushpull_pick": "Click a region or face. Shift+click: pick several. Ctrl or C: make a new solid from a face.",
   "tool.hint.pushpull_height": "Click a height or type a distance. Shift+click: add another face.",
-  "tool.hint.move_pick": "Click an object. C: copy.",
+  "tool.hint.move_pick": "Click a point, line or face. Select first (Space) to move the whole object. C: copy.",
   "tool.hint.move_point": "Move point: click the destination or type a distance. C: copy the whole.",
   "tool.hint.move_edge": "Move edge: click the destination or type a distance. C: copy the whole.",
   "tool.hint.move_face": "Move face: click the destination or type a distance. C: copy the whole.",

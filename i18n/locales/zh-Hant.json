@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "按一下面：它會成為新實體，原實體保持不變。Ctrl 或 C 取消。",
   "tool.hint.pushpull_pick": "按一下區域或面。Shift+按一下：選取多個。Ctrl 或 C：由面建立新實體。",
   "tool.hint.pushpull_height": "按一下以決定高度，或輸入距離。Shift+按一下：加入另一個面。",
-  "tool.hint.move_pick": "按一下物件。C：複製。",
+  "tool.hint.move_pick": "按一下點、邊或面。要整體移動，請先選取 (Space)。C：複製。",
   "tool.hint.move_point": "移動點：點按目標位置或輸入距離。C：複製整體。",
   "tool.hint.move_edge": "移動邊：點按目標位置或輸入距離。C：複製整體。",
   "tool.hint.move_face": "移動面：點按目標位置或輸入距離。C：複製整體。",

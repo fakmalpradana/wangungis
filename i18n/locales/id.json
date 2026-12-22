@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Klik face: menjadi solid baru, solid asal tetap. Ctrl atau C membatalkan.",
   "tool.hint.pushpull_pick": "Klik region atau face. Shift+klik: pilih beberapa. Ctrl atau C: buat solid baru dari face.",
   "tool.hint.pushpull_height": "Klik tinggi atau ketik jarak. Shift+klik: tambah face lain.",
-  "tool.hint.move_pick": "Klik benda. C: salin.",
+  "tool.hint.move_pick": "Klik titik, garis, atau face. Pilih dulu (Spasi) untuk memindah utuh. C: salin.",
   "tool.hint.move_point": "Geser titik: klik tujuan atau ketik jarak. C: salin seluruhnya.",
   "tool.hint.move_edge": "Geser garis: klik tujuan atau ketik jarak. C: salin seluruhnya.",
   "tool.hint.move_face": "Geser face: klik tujuan atau ketik jarak. C: salin seluruhnya.",

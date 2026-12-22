@@ -21,7 +21,7 @@
   "tool.hint.pushpull_keep": "Fläche anklicken: Sie wird ein neuer Volumenkörper, das Original bleibt erhalten. Ctrl oder C bricht ab.",
   "tool.hint.pushpull_pick": "Bereich oder Fläche anklicken. Shift+Klick: mehrere wählen. Ctrl oder C: neuen Volumenkörper aus einer Fläche erzeugen.",
   "tool.hint.pushpull_height": "Höhe anklicken oder eine Distanz eingeben. Shift+Klick: weitere Fläche hinzufügen.",
-  "tool.hint.move_pick": "Objekt anklicken. C: kopieren.",
+  "tool.hint.move_pick": "Punkt, Kante oder Fläche anklicken. Für das ganze Objekt zuerst Auswählen (Space). C: kopieren.",
   "tool.hint.move_point": "Punkt verschieben: Ziel anklicken oder Abstand eingeben. C: Ganzes kopieren.",
   "tool.hint.move_edge": "Kante verschieben: Ziel anklicken oder Abstand eingeben. C: Ganzes kopieren.",
   "tool.hint.move_face": "Fläche verschieben: Ziel anklicken oder Abstand eingeben. C: Ganzes kopieren.",

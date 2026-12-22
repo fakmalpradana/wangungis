@@ -319,7 +319,7 @@ fn a_move_past_the_bounds_or_of_a_gone_part_is_refused() {
 }
 
 #[test]
-fn a_solid_has_no_parts_yet_and_is_left_alone_by_a_drawing() {
+fn a_solids_parts_are_its_own_and_a_drawing_leaves_it_alone() {
     let mut s = square();
     // Its corner touches the drawing's corner (14, 13).
     s.add_footprints(&[Prism {
@@ -331,7 +331,10 @@ fn a_solid_has_no_parts_yet_and_is_left_alone_by_a_drawing() {
     .unwrap();
     let h = hit(&mut s, [15.0, 14.0, 3.0]);
     assert!(h.snap.source.is_some());
-    assert_eq!(s.part_at(&h), None);
+    assert!(matches!(
+        s.part_at(&h).map(|p| p.owner),
+        Some(PartOwner::Solid(_))
+    ));
 
     let solid = |s: &Scene| {
         let (k, doc) = s.project().tiles.iter().next().unwrap();
@@ -354,8 +357,8 @@ fn a_solid_has_no_parts_yet_and_is_left_alone_by_a_drawing() {
         let h = hit(&mut s, [at[0], at[1], 0.0]);
         // At the shared corner the snap may name the solid: take the drawing's.
         let found = match s.part_at(&h) {
-            Some(found) => found,
-            None => {
+            Some(found) if matches!(found.owner, PartOwner::Sketch(_)) => found,
+            _ => {
                 let mut h = h;
                 h.snap.source = None;
                 s.part_at(&h).unwrap()
@@ -963,8 +966,8 @@ fn parts_move_in_another_tile() {
     one_step(&mut s, &before);
 }
 
-// Parts of solids. `part_at` does not offer them yet, so the `PartRef` is made
-// by hand from the positions of the solid's own corners.
+// Parts of solids. Here the `PartRef` is made by hand from the positions of the
+// solid's own corners; `part_at` and the tool are further down.
 
 type Ring = Vec<Point3>;
 
@@ -1953,4 +1956,347 @@ proptest! {
         }
         prop_assert_eq!(s.project().save(), last);
     }
+}
+
+// The Move tool on parts of solids.
+
+/// Edge lines at the moved corners while hovering, before anything is lifted.
+fn hovered(m: &mut Tool, s: &mut Scene, at: [f64; 3]) -> (String, usize) {
+    hover(m, s, at);
+    (m.hint(), m.preview().lines.len())
+}
+
+#[test]
+fn move_picks_the_part_under_the_cursor() {
+    let (mut s, key, o) = a_box();
+    let mut m = Tool::move_tool(APERTURE);
+    for (at, kind, hint, points, lines) in [
+        (
+            [14.0, 10.0, 3.0],
+            PartKind::Point,
+            "tool.hint.move_point",
+            1,
+            3,
+        ),
+        // The midpoint of an edge, and anywhere else on it.
+        (
+            [12.0, 10.0, 3.0],
+            PartKind::Edge,
+            "tool.hint.move_edge",
+            2,
+            5,
+        ),
+        (
+            [13.0, 10.0, 3.0],
+            PartKind::Edge,
+            "tool.hint.move_edge",
+            2,
+            5,
+        ),
+        (
+            [11.0, 11.0, 3.0],
+            PartKind::Face,
+            "tool.hint.move_face",
+            4,
+            8,
+        ),
+    ] {
+        let h = hit(&mut s, at);
+        let part = s.part_at(&h).expect("a part");
+        assert_eq!(part.owner, PartOwner::Solid(o), "{at:?}");
+        assert_eq!(part.tile, key);
+        assert_eq!(part.kind, kind, "{at:?}");
+        assert_eq!(part.points.len(), points, "{at:?}");
+        let (got, n) = hovered(&mut m, &mut s, at);
+        assert_eq!((got.as_str(), n), (t(hint), lines), "{at:?}");
+    }
+}
+
+/// The hint and the lines when a click would take the whole thing.
+fn takes_whole(s: &mut Scene, at: [f64; 3], lines: usize) {
+    let h = hit(s, at);
+    assert_eq!(s.part_at(&h), None, "{at:?}");
+    assert!(s.movable_at(&h).is_some(), "{at:?}");
+    let mut m = Tool::move_tool(APERTURE);
+    let (hint, n) = hovered(&mut m, s, at);
+    assert_eq!((hint.as_str(), n), (t("tool.hint.move_pick"), lines));
+    click(&mut m, s, at);
+    assert_eq!(m.hint(), t("tool.hint.move_dest"), "{at:?}");
+}
+
+#[test]
+fn a_closed_group_a_component_and_an_open_surface_move_whole() {
+    let mut s = scene();
+    s.add_footprints(&[box_at(10.0), box_at(20.0)]).unwrap();
+    let (key, _) = solids(&s)[0];
+    let nodes = s.project().tiles[&key].top_level_nodes();
+    s.group(key, &nodes).unwrap();
+    takes_whole(&mut s, [14.0, 10.0, 3.0], 24);
+
+    let (mut s, key, o) = a_box();
+    s.make_component(key, &[NodeId::Object(o)]).unwrap();
+    takes_whole(&mut s, [14.0, 10.0, 3.0], 12);
+
+    // Five faces of the box: a surface like a terrain.
+    let (mut s, _, _) = ingested(5, MeshExtra::default());
+    takes_whole(&mut s, [14.0, 10.0, 3.0], 12);
+}
+
+#[test]
+fn an_open_group_gives_parts_and_an_open_component_does_not() {
+    let (mut s, key, o) = a_box();
+    let group = s.group(key, &[NodeId::Object(o)]).unwrap();
+    s.enter(key, group).unwrap();
+    let h = hit(&mut s, [14.0, 10.0, 3.0]);
+    assert_eq!(
+        s.part_at(&h).map(|p| (p.owner, p.kind)),
+        Some((PartOwner::Solid(o), PartKind::Point))
+    );
+
+    let (mut s, key, o) = a_box();
+    let instance = s.make_component(key, &[NodeId::Object(o)]).unwrap();
+    s.enter(key, instance).unwrap();
+    let h = hit(&mut s, [14.0, 10.0, 3.0]);
+    assert_eq!(s.part_at(&h), None);
+    assert!(s.movable_at(&h).is_some(), "the whole member, as before");
+}
+
+#[test]
+fn the_tool_reshapes_a_solid_and_picks_it_up_again() {
+    let (mut s, key, o) = a_box();
+    let mut m = Tool::move_tool(APERTURE);
+    let ridge = [12.0, 10.0, 3.0];
+    click(&mut m, &mut s, ridge);
+    assert_eq!(m.hint(), t("tool.hint.move_edge"));
+    m.handle(&mut s, Input::LockAxis(Axis::Z)).unwrap();
+    hover(&mut m, &mut s, [12.0, 10.0, 5.0]);
+    let lines = m.preview().lines.clone();
+    // The five lines of the edge, already where they go, and the guide.
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    m.handle(&mut s, Input::Typed("1".into())).unwrap();
+    assert!(!m.busy());
+    let (_, up) = made(&s, &[o]);
+    assert_volume(&s, key, up, 42.0);
+    // Nothing of the old solid is held.
+    assert!(m.preview().lines.is_empty());
+
+    click(&mut m, &mut s, [12.0, 10.0, 4.0]);
+    assert_eq!(m.hint(), t("tool.hint.move_edge"));
+    m.handle(&mut s, Input::LockAxis(Axis::Z)).unwrap();
+    hover(&mut m, &mut s, [12.0, 10.0, 0.0]);
+    m.handle(&mut s, Input::Typed("1".into())).unwrap();
+    let (_, back) = made(&s, &[o, up]);
+    assert_volume(&s, key, back, 36.0);
+}
+
+/// Nothing that travels with the held part may hold it back; what stays still
+/// of the same solid is a target.
+#[test]
+fn a_part_never_snaps_to_itself() {
+    let (mut s, _, _) = a_box();
+    // Narrow: the middle of an upright is 1.5 m from a still corner.
+    let mut m = Tool::move_tool(APERTURE / 4.0);
+    // The front edge of the top.
+    click(&mut m, &mut s, [12.0, 10.0, 3.0]);
+    for moving in [
+        [14.0, 10.0, 3.0], // its corner
+        [13.0, 10.0, 3.0], // the edge itself
+        [14.0, 11.5, 3.0], // an edge at its corner
+        [14.0, 10.0, 1.5], // the upright under its corner
+        [11.0, 10.0, 1.0], // the front face
+        [11.0, 11.0, 3.0], // the top face
+    ] {
+        hover(&mut m, &mut s, moving);
+        // The soft axis through the base is not part of the solid.
+        let held = m.preview().snap.filter(|h| h.snap.source.is_some());
+        assert_eq!(held.map(|h| h.snap.kind), None, "{moving:?}");
+    }
+    for still in [
+        [14.0, 13.0, 3.0],
+        [10.0, 13.0, 3.0],
+        [14.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+    ] {
+        hover(&mut m, &mut s, still);
+        let (kind, at) = snapped(&m).expect("a still corner");
+        assert_eq!(kind, SnapKind::Endpoint, "{still:?}");
+        assert!((at - Point3::new(still[0], still[1], still[2])).length() < MM);
+    }
+    // A face none of whose corners move.
+    m.handle(&mut s, Input::Cancel).unwrap();
+    click(&mut m, &mut s, [14.0, 13.0, 3.0]);
+    hover(&mut m, &mut s, [11.0, 10.0, 1.0]);
+    assert_eq!(snapped(&m).map(|s| s.0), Some(SnapKind::OnFace));
+}
+
+#[test]
+fn without_a_snap_a_solids_part_moves_level() {
+    let (mut s, _, _) = a_box();
+    let mut m = Tool::move_tool(APERTURE);
+    click(&mut m, &mut s, [14.0, 13.0, 3.0]);
+    hover(&mut m, &mut s, [17.0, 16.0, 3.0]);
+    let (base, cursor) = *m.preview().lines.last().expect("the guide");
+    assert!((base.z - 3.0).abs() < MM && (cursor.z - 3.0).abs() < MM);
+    assert!((cursor - base).length() > 3.0, "{base:?} {cursor:?}");
+}
+
+#[test]
+fn a_refused_drop_keeps_the_part_in_hand() {
+    let (mut s, _, _) = a_box();
+    // Something lower to aim at afterwards.
+    s.add_footprints(&[prism(
+        &[[20.0, 10.0], [21.0, 10.0], [21.0, 11.0], [20.0, 11.0]],
+        &[],
+        2.0,
+    )])
+    .unwrap();
+    let was = solids(&s);
+    let before = s.project().save();
+    let mut m = Tool::move_tool(APERTURE);
+    click(&mut m, &mut s, [11.0, 11.0, 3.0]);
+    m.handle(&mut s, Input::LockAxis(Axis::Z)).unwrap();
+    // The top onto the bottom.
+    let refused = m.handle(&mut s, Input::Click(ray([10.0, 10.0, 0.0])));
+    assert_eq!(refused, Err(EditError::Unsupported("error.move_collapsed")));
+    assert!(m.busy());
+    assert_eq!(m.hint(), t("tool.hint.move_face"));
+    assert_eq!(s.project().save(), before);
+    // Down to the top of the small box: 1 m.
+    click(&mut m, &mut s, [21.0, 11.0, 2.0]);
+    assert!(!m.busy());
+    let tall = solids(&s)
+        .into_iter()
+        .find(|s| !was.contains(s))
+        .expect("a new solid");
+    assert_volume(&s, tall.0, tall.1, 24.0);
+}
+
+#[test]
+fn copy_and_cancel_on_a_solids_part() {
+    let (mut s, _, _) = a_box();
+    let before = s.project().save();
+    let mut m = Tool::move_tool(APERTURE);
+    click(&mut m, &mut s, [11.0, 11.0, 3.0]);
+    assert_eq!(m.preview().lines.len(), 8);
+    m.handle(&mut s, Input::ToggleCopy).unwrap();
+    assert_eq!(m.hint(), t("tool.hint.move_dest"));
+    assert_eq!(m.preview().lines.len(), 12);
+    m.handle(&mut s, Input::ToggleCopy).unwrap();
+    assert_eq!(m.hint(), t("tool.hint.move_face"));
+    m.handle(&mut s, Input::Cancel).unwrap();
+    assert!(!m.busy());
+    assert_eq!(s.project().save(), before);
+
+    click(&mut m, &mut s, [11.0, 11.0, 3.0]);
+    m.handle(&mut s, Input::ToggleCopy).unwrap();
+    m.handle(&mut s, Input::LockAxis(Axis::X)).unwrap();
+    hover(&mut m, &mut s, [30.0, 11.0, 3.0]);
+    m.handle(&mut s, Input::Typed("8".into())).unwrap();
+    assert_spans(&s, &[(10.0, 14.0), (18.0, 22.0)]);
+}
+
+/// Undo while a part is held: the app resets the tool, so no old id is used.
+#[test]
+fn undo_during_a_part_move_drops_the_gesture() {
+    let (mut s, key, o) = a_box();
+    let mut m = Tool::move_tool(APERTURE);
+    click(&mut m, &mut s, [12.0, 10.0, 3.0]);
+    m.handle(&mut s, Input::LockAxis(Axis::Z)).unwrap();
+    hover(&mut m, &mut s, [12.0, 10.0, 5.0]);
+    m.handle(&mut s, Input::Typed("1".into())).unwrap();
+    let (_, up) = made(&s, &[o]);
+    click(&mut m, &mut s, [12.0, 10.0, 4.0]);
+    assert!(m.busy());
+    s.undo().unwrap();
+    m.reset();
+    assert!(!m.busy());
+    assert_eq!(m.hint(), t("tool.hint.move_pick"));
+    assert!(m.preview().lines.is_empty());
+    assert_volume(&s, key, o, 36.0);
+    assert!(!solids(&s).contains(&(key, up)));
+    let (hint, n) = hovered(&mut m, &mut s, [12.0, 10.0, 3.0]);
+    assert_eq!((hint.as_str(), n), (t("tool.hint.move_edge"), 5));
+}
+
+#[test]
+fn a_face_with_a_hole_is_lifted_with_its_hole() {
+    let mut s = scene();
+    s.add_footprints(&[prism(
+        &[[10.0, 10.0], [16.0, 10.0], [16.0, 16.0], [10.0, 16.0]],
+        &[&[[12.0, 12.0], [12.0, 14.0], [14.0, 14.0], [14.0, 12.0]]],
+        3.0,
+    )])
+    .unwrap();
+    let (key, o) = solids(&s)[0];
+    let mut m = Tool::move_tool(APERTURE / 4.0);
+    let top = [11.0, 11.0, 3.0];
+    let h = hit(&mut s, top);
+    assert_eq!(s.part_at(&h).map(|p| p.points.len()), Some(8));
+    click(&mut m, &mut s, top);
+    m.handle(&mut s, Input::LockAxis(Axis::Z)).unwrap();
+    hover(&mut m, &mut s, [11.0, 11.0, 5.0]);
+    m.handle(&mut s, Input::Typed("1".into())).unwrap();
+    let (_, up) = made(&s, &[o]);
+    assert_volume(&s, key, up, 32.0 * 4.0);
+}
+
+/// One facet of a many-sided prism moves alone, its neighbours following.
+#[test]
+fn a_facet_moves_alone() {
+    let n = 24;
+    let ring: Vec<[f64; 2]> = (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * (f64::from(i) + 0.5) / f64::from(n);
+            [15.0 + 4.0 * a.cos(), 15.0 + 4.0 * a.sin()]
+        })
+        .collect();
+    let mut s = scene();
+    s.add_footprints(&[prism(&ring, &[], 3.0)]).unwrap();
+    let (key, o) = solids(&s)[0];
+    let was = volume(object(&s, key, o));
+    let faces = object(&s, key, o).faces().len();
+    // The facet facing -Y, off its middle.
+    let y = 15.0 - 4.0 * (std::f64::consts::TAU * 0.5 / f64::from(n)).cos();
+    let mut h = hit(&mut s, [15.0, y, 1.4]);
+    // The snap reaches for its edges: ask for the face itself.
+    let face = object(&s, key, o)
+        .faces()
+        .iter()
+        .find(|(_, f)| f.plane.normal().y < -0.9999)
+        .map(|(id, _)| id)
+        .unwrap();
+    h.snap.kind = SnapKind::OnFace;
+    h.snap.source.as_mut().unwrap().element = ElementRef::Face(face);
+    let part = s.part_at(&h).unwrap();
+    assert_eq!((part.kind.clone(), part.points.len()), (PartKind::Face, 4));
+    s.move_part(&part, Vec3::new(0.0, -0.5, 0.0)).unwrap();
+    let (_, out) = made(&s, &[o]);
+    assert!(volume(object(&s, key, out)) > was);
+    assert_eq!(object(&s, key, out).faces().len(), faces, "no facet folds");
+}
+
+/// Which snaps name a part of a solid is told by the kind and the element.
+#[test]
+fn a_center_or_a_crossing_of_two_edges_takes_the_whole() {
+    let (mut s, _, _) = a_box();
+    let edge = hit(&mut s, [13.0, 10.0, 3.0]);
+    assert_eq!(edge.snap.kind, SnapKind::OnEdge);
+    let kind = |s: &Scene, kind, crossed: bool| {
+        let mut h = edge;
+        h.snap.kind = kind;
+        h.snap.crossed_edge = h
+            .snap
+            .source
+            .filter(|_| crossed)
+            .map(inference::CrossedEdge::Object);
+        s.part_at(&h).map(|p| p.kind)
+    };
+    // An axis or a guide over the edge names no second edge.
+    assert_eq!(
+        kind(&s, SnapKind::Intersection, false),
+        Some(PartKind::Edge)
+    );
+    assert_eq!(kind(&s, SnapKind::Intersection, true), None);
+    assert_eq!(kind(&s, SnapKind::Center, false), None);
+    assert_eq!(kind(&s, SnapKind::Quadrant, false), None);
 }
