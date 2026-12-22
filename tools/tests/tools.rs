@@ -2668,8 +2668,8 @@ fn every_scene_method_refuses_what_is_out_of_scope() {
     let shift = kernel::Transform::translation(Vec3::new(5.0, 0.0, 0.0));
     let count = std::num::NonZeroU32::new(2).unwrap();
     let no = Err(EditError::OutOfScope);
-    assert_eq!(s.group(key, &[out]), no);
-    assert_eq!(s.make_component(key, &[out]), no);
+    assert_eq!(s.group(key, &[out]).map(drop), no);
+    assert_eq!(s.make_component(key, &[out]).map(drop), no);
     assert_eq!(s.dissolve(key, &[out]), no);
     assert_eq!(s.delete_nodes(key, &[out]), no);
     assert_eq!(s.transform(&m, &shift), no);

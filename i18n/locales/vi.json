@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Nhấp vào đối tượng để chọn. Shift + nhấp để thêm vào vùng chọn.",
+  "tool.hint.select": "Nhấp vào đối tượng hoặc kéo khung để chọn. Shift để thêm vào vùng chọn.",
   "tool.hint.line_start": "Nhấp vào điểm bắt đầu.",
   "tool.hint.line_locked": "Đã khóa theo {0}. Nhấp hoặc nhập độ dài. {1}",
   "tool.hint.lock_change": "Phím mũi tên đổi hướng khóa.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Chưa lưu",
   "status.editing": "Đang sửa: {0}",
   "status.guide_made": "Đã tạo đường gióng: một đường màu hồng, điểm bắt sẽ dính vào đó.",
+  "status.box_one_tile": "Chỉ các đối tượng trong một ô được chọn; đối tượng ở ô khác không được chọn.",
   "status.exported": "Đã xuất ra {0}",
   "status.exported_3dtiles": "Đã xuất {1} ô dưới dạng 3D Tiles vào {0}",
   "status.exported_skipped": "Đã xuất ra {0}. Bỏ qua {1} khối đặc vì hở hoặc suy biến trên lưới 1 mm.",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "Không thể ghi nhớ bố cục thanh công cụ: {0}",
   "error.lang_not_saved": "Không thể ghi nhớ ngôn ngữ: {0}",
   "error.pick_first": "Hãy chọn một đối tượng trước bằng Chọn (Space).",
+  "error.pick_one_tile": "chọn đối tượng từ nhiều ô cùng lúc",
+  "error.group_drawing": "Chưa thể nhóm hình vẽ 2D. Trước tiên hãy dùng Push/Pull để biến nó thành khối đặc.",
   "panel.outliner": "Dàn ý",
   "panel.rename": "Đổi tên",
   "panel.tags": "Thẻ",

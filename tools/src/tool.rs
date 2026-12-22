@@ -16,7 +16,8 @@ use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
 use crate::{
-    BooleanOp, EditError, GUIDE_REACH_M, Hit, Movable, Paint, RoofKind, Scene, mirroring_about,
+    BooleanOp, EditError, GUIDE_REACH_M, HalfSpace, Hit, Movable, Paint, RoofKind, Scene,
+    mirroring_about,
 };
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
@@ -1107,6 +1108,14 @@ fn roof_name(kind: RoofKind) -> String {
     .into()
 }
 
+/// The edges of every node picked, for the outline.
+fn lines_of(scene: &Scene, nodes: &[(TileKey, NodeId)]) -> Vec<(Point3, Point3)> {
+    nodes
+        .iter()
+        .flat_map(|&(tile, node)| scene.movable_lines(&Movable::Node { tile, node }))
+        .collect()
+}
+
 fn needs(what: &'static str) -> EditError {
     EditError::Unsupported(what)
 }
@@ -1592,6 +1601,53 @@ impl Tool {
         self.refresh_lines();
     }
 
+    /// Box selection, for Select only: what [`Scene::nodes_in`] finds replaces the
+    /// selection, or with `add` joins it. The selection stays in one tile: the one
+    /// already picked when adding, else the one with the most found, a tie going
+    /// to the smallest key. `true` when nodes in other tiles were left out.
+    pub fn pick_box(
+        &mut self,
+        scene: &Scene,
+        volume: &[HalfSpace],
+        crossing: bool,
+        add: bool,
+    ) -> bool {
+        let State::Select {
+            selected,
+            outline,
+            nodes,
+        } = &mut self.state
+        else {
+            return false;
+        };
+        let mut found = scene.nodes_in(volume, crossing);
+        if !add {
+            nodes.clear();
+        }
+        let tile = nodes.first().map(|n| n.0).or_else(|| {
+            // `reversed`: of equals, `max_by_key` takes the last.
+            let fullest = found.iter().rev().max_by_key(|(_, n)| n.len());
+            fullest.map(|(tile, _)| *tile)
+        });
+        let held = nodes.len();
+        if let Some(tile) = tile {
+            for node in found.remove(&tile).unwrap_or_default() {
+                if !nodes.contains(&(tile, node)) {
+                    nodes.push((tile, node));
+                }
+            }
+        }
+        // Adding nothing must not replace the face or region shown.
+        if add && nodes.len() == held {
+            return !found.is_empty();
+        }
+        *selected = None;
+        *outline = lines_of(scene, nodes);
+        self.preview.snap = None;
+        self.refresh_lines();
+        !found.is_empty()
+    }
+
     /// Push/Pull takes over what Select had picked. Any other tool ignores it.
     pub fn carry_selection(&mut self, scene: &Scene, from: Option<(TileKey, Vec<NodeId>)>) {
         let State::PushPull {
@@ -1717,15 +1773,15 @@ impl Tool {
         else {
             unreachable!("dispatched on state")
         };
+        // Hew groups within one document, so Shift cannot reach into another tile.
+        if adding && node.is_some_and(|n| nodes.first().is_some_and(|f| f.0 != n.0)) {
+            return Err(EditError::Unsupported("error.pick_one_tile"));
+        }
         if !adding {
             nodes.clear();
         }
         if let Some(n) = node {
-            // Shift on what is picked takes it back. A pick in another tile starts
-            // over: Hew groups within one document.
-            if nodes.first().is_some_and(|f| f.0 != n.0) {
-                nodes.clear();
-            }
+            // Shift on what is picked takes it back.
             if let Some(at) = nodes.iter().position(|x| *x == n) {
                 nodes.remove(at);
             } else {
@@ -1740,15 +1796,7 @@ impl Tool {
             picked
         };
         *outline = if adding || nodes.len() > 1 {
-            nodes
-                .iter()
-                .flat_map(|(tile, node)| {
-                    scene.movable_lines(&Movable::Node {
-                        tile: *tile,
-                        node: *node,
-                    })
-                })
-                .collect()
+            lines_of(scene, nodes)
         } else {
             picked.map_or_else(Vec::new, |t| scene.outline(t))
         };

@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Click an object to select it. Shift + click adds to the selection.",
+  "tool.hint.select": "Click an object or drag a box to select. Shift adds to the selection.",
   "tool.hint.line_start": "Click the start point.",
   "tool.hint.line_locked": "Locked to {0}. Click or type a length. {1}",
   "tool.hint.lock_change": "An arrow key changes the lock.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Unsaved",
   "status.editing": "Editing: {0}",
   "status.guide_made": "Guide created: a pink line, snapping sticks to it.",
+  "status.box_one_tile": "Only the objects in one tile were selected; those in other tiles were left out.",
   "status.exported": "Exported to {0}",
   "status.exported_3dtiles": "Exported {1} tiles as 3D Tiles to {0}",
   "status.exported_skipped": "Exported to {0}. {1} solids were left out because they are open or collapse on the 1 mm grid.",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "Cannot remember the toolbar layout: {0}",
   "error.lang_not_saved": "Cannot remember the language: {0}",
   "error.pick_first": "Select an object first with Select (Space).",
+  "error.pick_one_tile": "picking objects from several tiles at once",
+  "error.group_drawing": "A 2D drawing cannot be grouped yet. Make it solid with Push/Pull first.",
   "panel.outliner": "Outliner",
   "panel.rename": "Rename",
   "panel.tags": "Tags",

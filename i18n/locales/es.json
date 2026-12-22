@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Haz clic en un objeto para seleccionarlo. Shift + clic lo añade a la selección.",
+  "tool.hint.select": "Haz clic en un objeto o arrastra un recuadro para seleccionar. Shift añade a la selección.",
   "tool.hint.line_start": "Haz clic en el punto inicial.",
   "tool.hint.line_locked": "Bloqueado a {0}. Haz clic o escribe una longitud. {1}",
   "tool.hint.lock_change": "Una tecla de flecha cambia el bloqueo.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Sin guardar",
   "status.editing": "Editando: {0}",
   "status.guide_made": "Guía creada: una línea rosa, el ajuste se pega a ella.",
+  "status.box_one_tile": "Solo se seleccionaron los objetos de una tesela; los de otras teselas quedaron fuera.",
   "status.exported": "Exportado a {0}",
   "status.exported_3dtiles": "Se exportaron {1} teselas como 3D Tiles a {0}",
   "status.exported_skipped": "Exportado a {0}. Se omitieron {1} sólidos por estar abiertos o colapsar en la cuadrícula de 1 mm.",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "No se puede recordar la disposición de la barra de herramientas: {0}",
   "error.lang_not_saved": "No se puede recordar el idioma: {0}",
   "error.pick_first": "Selecciona primero un objeto con Seleccionar (Space).",
+  "error.pick_one_tile": "seleccionar objetos de varias teselas a la vez",
+  "error.group_drawing": "Un dibujo 2D todavía no se puede agrupar. Conviértelo antes en sólido con Push/Pull.",
   "panel.outliner": "Esquema",
   "panel.rename": "Renombrar",
   "panel.tags": "Etiquetas",

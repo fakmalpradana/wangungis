@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Klik benda untuk memilih. Shift + klik menambah.",
+  "tool.hint.select": "Klik benda atau seret kotak untuk memilih. Shift menambah.",
   "tool.hint.line_start": "Klik titik awal.",
   "tool.hint.line_locked": "Terkunci {0}. Klik atau ketik panjang. {1}",
   "tool.hint.lock_change": "Panah mengganti kunci.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Belum disimpan",
   "status.editing": "Mengedit: {0}",
   "status.guide_made": "Panduan dibuat: garis merah muda, snap menempel padanya.",
+  "status.box_one_tile": "Hanya objek di satu tile yang terpilih; objek di tile lain tidak ikut.",
   "status.exported": "Diekspor ke {0}",
   "status.exported_3dtiles": "{1} tile diekspor sebagai 3D Tiles ke {0}",
   "status.exported_skipped": "Diekspor ke {0}. {1} solid dilewati karena terbuka atau runtuh pada grid 1 mm.",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "Gagal mengingat susunan toolbar: {0}",
   "error.lang_not_saved": "Gagal mengingat bahasa: {0}",
   "error.pick_first": "Pilih objek dulu dengan Pilih (Spasi).",
+  "error.pick_one_tile": "memilih objek dari beberapa tile sekaligus",
+  "error.group_drawing": "Gambar 2D belum bisa digrup. Jadikan solid dulu dengan Push/Pull.",
   "panel.outliner": "Outliner",
   "panel.rename": "Ubah nama",
   "panel.tags": "Tags",

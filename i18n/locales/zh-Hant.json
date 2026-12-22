@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "按一下物件即可選取。Shift + 按一下可加入選取。",
+  "tool.hint.select": "按一下物件或拖出方框進行選取。Shift 可加入選取。",
   "tool.hint.line_start": "按一下起點。",
   "tool.hint.line_locked": "已鎖定到 {0}。按一下或輸入長度。{1}",
   "tool.hint.lock_change": "按方向鍵可變更鎖定。",
@@ -218,6 +218,7 @@
   "status.unsaved": "未儲存",
   "status.editing": "正在編輯：{0}",
   "status.guide_made": "已建立參考線：粉紅色線，鎖點會吸附到它。",
+  "status.box_one_tile": "僅選取了一個圖磚中的物件；其他圖磚中的物件未選取。",
   "status.exported": "已匯出到 {0}",
   "status.exported_3dtiles": "已將 {1} 個圖磚匯出為 3D Tiles 到 {0}",
   "status.exported_skipped": "已匯出到 {0}。有 {1} 個實體因未封閉或在 1 公釐網格上塌縮而被略過。",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "無法記住工具列配置：{0}",
   "error.lang_not_saved": "無法記住語言：{0}",
   "error.pick_first": "請先用選取 (Space) 選取一個物件。",
+  "error.pick_one_tile": "同時選取多個圖磚中的物件",
+  "error.group_drawing": "2D 圖形目前無法建立群組。請先用 Push/Pull 將它變成實體。",
   "panel.outliner": "大綱",
   "panel.rename": "重新命名",
   "panel.tags": "標籤",

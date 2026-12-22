@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Seçmek için bir nesneye tıklayın. Shift + tıklama seçime ekler.",
+  "tool.hint.select": "Seçmek için nesneye tıklayın veya bir kutu sürükleyin. Shift seçime ekler.",
   "tool.hint.line_start": "Başlangıç noktasına tıklayın.",
   "tool.hint.line_locked": "{0} üzerine kilitlendi. Tıklayın veya bir uzunluk yazın. {1}",
   "tool.hint.lock_change": "Bir ok tuşu kilidi değiştirir.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Kaydedilmedi",
   "status.editing": "Düzenleniyor: {0}",
   "status.guide_made": "Kılavuz oluşturuldu: pembe bir çizgi, yakalama ona yapışır.",
+  "status.box_one_tile": "Yalnızca bir karodaki nesneler seçildi; diğer karolardakiler dışarıda kaldı.",
   "status.exported": "{0} konumuna aktarıldı",
   "status.exported_3dtiles": "{1} karo 3D Tiles olarak {0} konumuna aktarıldı",
   "status.exported_skipped": "{0} konumuna aktarıldı. {1} katı, açık olduğu veya 1 mm ızgarada çöktüğü için atlandı.",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "Araç çubuğu düzeni hatırlanamıyor: {0}",
   "error.lang_not_saved": "Dil hatırlanamıyor: {0}",
   "error.pick_first": "Önce Seç (Space) ile bir nesne seçin.",
+  "error.pick_one_tile": "birden çok karodaki nesneleri aynı anda seçmek",
+  "error.group_drawing": "2B çizim henüz gruplanamıyor. Önce Push/Pull ile katıya dönüştürün.",
   "panel.outliner": "Ana hat",
   "panel.rename": "Yeniden adlandır",
   "panel.tags": "Etiketler",

@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "单击对象即可选择。Shift + 单击可添加到选择集。",
+  "tool.hint.select": "单击对象或拖出方框进行选择。Shift 可添加到选择集。",
   "tool.hint.line_start": "单击起点。",
   "tool.hint.line_locked": "已锁定到 {0}。单击或输入长度。{1}",
   "tool.hint.lock_change": "按方向键可更改锁定。",
@@ -218,6 +218,7 @@
   "status.unsaved": "未保存",
   "status.editing": "正在编辑：{0}",
   "status.guide_made": "已创建参考线：粉色线，捕捉会吸附到它。",
+  "status.box_one_tile": "仅选中了一个瓦片中的对象；其他瓦片中的对象未选中。",
   "status.exported": "已导出到 {0}",
   "status.exported_3dtiles": "已将 {1} 个瓦片导出为 3D Tiles 到 {0}",
   "status.exported_skipped": "已导出到 {0}。有 {1} 个实体因未闭合或在 1 毫米网格上塌缩而被跳过。",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "无法记住工具栏布局：{0}",
   "error.lang_not_saved": "无法记住语言：{0}",
   "error.pick_first": "请先用选择 (Space) 选取一个对象。",
+  "error.pick_one_tile": "同时选择多个瓦片中的对象",
+  "error.group_drawing": "二维图形暂时不能编组。请先用 Push/Pull 将其变为实体。",
   "panel.outliner": "大纲",
   "panel.rename": "重命名",
   "panel.tags": "标签",

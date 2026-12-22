@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "オブジェクトをクリックして選択します。Shift + クリックで選択に追加します。",
+  "tool.hint.select": "オブジェクトをクリックするか、範囲をドラッグして選択します。Shift で追加します。",
   "tool.hint.line_start": "始点をクリックしてください。",
   "tool.hint.line_locked": "{0} にロック中。クリックするか長さを入力してください。{1}",
   "tool.hint.lock_change": "矢印キーでロックを切り替えます。",
@@ -218,6 +218,7 @@
   "status.unsaved": "未保存",
   "status.editing": "編集中：{0}",
   "status.guide_made": "ガイドを作成しました：ピンクの線で、スナップがこの線に吸着します。",
+  "status.box_one_tile": "1 つのタイル内のオブジェクトだけを選択しました。他のタイルのオブジェクトは含まれていません。",
   "status.exported": "{0} にエクスポートしました",
   "status.exported_3dtiles": "{1} 個のタイルを 3D Tiles として {0} にエクスポートしました",
   "status.exported_skipped": "{0} にエクスポートしました。開いているか 1 mm グリッドで潰れるため、{1} 個のソリッドを除外しました。",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "ツールバーの配置を記憶できません：{0}",
   "error.lang_not_saved": "言語を記憶できません：{0}",
   "error.pick_first": "先に選択 (Space) でオブジェクトを選んでください。",
+  "error.pick_one_tile": "複数のタイルのオブジェクトを一度に選択すること",
+  "error.group_drawing": "2D 図形はまだグループ化できません。先に Push/Pull でソリッドにしてください。",
   "panel.outliner": "アウトライナー",
   "panel.rename": "名前変更",
   "panel.tags": "タグ",

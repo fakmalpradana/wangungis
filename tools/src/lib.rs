@@ -37,6 +37,67 @@ use wangungis_scene::{KERNEL_FRAME_BOUND_M, PROJECT_BOUND_M, check_local};
 /// touches: ±110 objects each on a dense city, against ±2,800 in a whole tile.
 pub const CELL_M: f64 = 200.0;
 
+/// A half space: a point on its plane and the normal into it, project-local.
+pub type HalfSpace = (Point3, Vec3);
+
+/// Whether `p` is inside or on every one of `volume`.
+fn inside(volume: &[HalfSpace], p: Point3) -> bool {
+    volume.iter().all(|(o, n)| {
+        let d = (p - *o).dot(*n);
+        d.is_finite() && d >= 0.0
+    })
+}
+
+/// Whether some piece of the segment `a`-`b` lies in `volume` (Cyrus-Beck).
+fn reaches(volume: &[HalfSpace], a: Point3, b: Point3) -> bool {
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for (o, n) in volume {
+        let (da, db) = ((a - *o).dot(*n), (b - *o).dot(*n));
+        // NaN compares false with everything, which would read as inside.
+        if !da.is_finite() || !db.is_finite() || (da < 0.0 && db < 0.0) {
+            return false;
+        }
+        if da < 0.0 {
+            from = from.max(da / (da - db));
+        } else if db < 0.0 {
+            to = to.min(da / (da - db));
+        }
+    }
+    from <= to
+}
+
+/// The visible edges under `node`, tile-local.
+fn shown_edges(doc: &Document, node: NodeId) -> Vec<(Point3, Point3)> {
+    let mut edges = Vec::new();
+    let mut push = |o: ObjectId, t: Transform| {
+        let Some(obj) = doc.object(o) else { return };
+        edges.extend(obj.edges().keys().filter_map(|e| {
+            let (a, b) = obj.edge_endpoints(e)?;
+            Some((t.apply_point(a), t.apply_point(b)))
+        }));
+    };
+    for o in doc.leaf_objects_under(node) {
+        if node_visible(doc, NodeId::Object(o)) {
+            push(o, Transform::IDENTITY);
+        }
+    }
+    for inst in doc.leaf_instances_under(node) {
+        let (Some(def), Some(pose)) = (doc.instance_def(inst), doc.instance_pose(inst)) else {
+            continue;
+        };
+        if !node_visible(doc, NodeId::Instance(inst)) {
+            continue;
+        }
+        let shown = doc.expanded_def_placements_shown(def);
+        for ((member, local), shown) in doc.expanded_def_placements(def).into_iter().zip(shown) {
+            if shown {
+                push(member, local.then(&pose));
+            }
+        }
+    }
+    edges
+}
+
 /// Why an edit was refused. The project is unchanged whenever one is returned.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditError {
@@ -1980,6 +2041,40 @@ impl Scene {
         })
     }
 
+    /// The nodes in scope and visible that `volume` takes, by tile. With
+    /// `crossing`, one edge reaching into it is enough; otherwise every corner
+    /// must be inside.
+    // ponytail: only edges count, so a volume wholly inside one face, touching no
+    // edge, takes nothing; test faces too if users miss it.
+    pub fn nodes_in(&self, volume: &[HalfSpace], crossing: bool) -> BTreeMap<TileKey, Vec<NodeId>> {
+        let mut found = BTreeMap::new();
+        for (&tile, doc) in &self.project.tiles {
+            if self.check_tile(tile).is_err() {
+                continue;
+            }
+            let c = tile.center();
+            let mut nodes = doc
+                .session_direct_members()
+                .unwrap_or_else(|| doc.top_level_nodes());
+            nodes.retain(|&node| {
+                if !node_visible(doc, node) {
+                    return false;
+                }
+                let edges = shown_edges(doc, node);
+                let mut edges = edges.iter().map(|(a, b)| (onset(*a, c), onset(*b, c)));
+                if crossing {
+                    edges.any(|(a, b)| reaches(volume, a, b))
+                } else {
+                    edges.len() > 0 && edges.all(|(a, b)| inside(volume, a) && inside(volume, b))
+                }
+            });
+            if !nodes.is_empty() {
+                found.insert(tile, nodes);
+            }
+        }
+        found
+    }
+
     /// What Move would pick up at `hit`: the top-level node of a solid, or the
     /// connected drawing of a sketch. `None` over nothing movable.
     pub fn movable_at(&self, hit: &Hit) -> Option<Movable> {
@@ -2528,27 +2623,30 @@ impl Scene {
         Ok(())
     }
 
-    /// Groups `nodes`, top-level nodes of one tile, as one undo step.
-    pub fn group(&mut self, tile: TileKey, nodes: &[NodeId]) -> Result<(), EditError> {
+    /// Groups `nodes`, top-level nodes of one tile, as one undo step. Returns
+    /// the group.
+    pub fn group(&mut self, tile: TileKey, nodes: &[NodeId]) -> Result<NodeId, EditError> {
         self.check_nodes(tile, nodes)?;
-        self.project
+        let (group, _) = self
+            .project
             .tile_mut(tile)?
             .group_nodes(nodes)
             .map_err(kernel_err)?;
         self.record(tile);
-        Ok(())
+        Ok(NodeId::Group(group))
     }
 
     /// Turns `nodes`, top-level nodes of one tile, into one instance of a new
-    /// component, as one undo step.
-    pub fn make_component(&mut self, tile: TileKey, nodes: &[NodeId]) -> Result<(), EditError> {
+    /// component, as one undo step. Returns the instance.
+    pub fn make_component(&mut self, tile: TileKey, nodes: &[NodeId]) -> Result<NodeId, EditError> {
         self.check_nodes(tile, nodes)?;
-        self.project
+        let (_, instance, _) = self
+            .project
             .tile_mut(tile)?
             .make_component(nodes)
             .map_err(kernel_err)?;
         self.record(tile);
-        Ok(())
+        Ok(NodeId::Instance(instance))
     }
 
     /// Dissolves the groups and explodes the component instances among `nodes`

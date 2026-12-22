@@ -1,5 +1,5 @@
 {
-  "tool.hint.select": "Cliquez sur un objet pour le sélectionner. Shift + clic l'ajoute à la sélection.",
+  "tool.hint.select": "Cliquez sur un objet ou tracez un cadre pour sélectionner. Shift ajoute à la sélection.",
   "tool.hint.line_start": "Cliquez sur le point de départ.",
   "tool.hint.line_locked": "Verrouillé sur {0}. Cliquez ou saisissez une longueur. {1}",
   "tool.hint.lock_change": "Une touche fléchée change le verrouillage.",
@@ -218,6 +218,7 @@
   "status.unsaved": "Non enregistré",
   "status.editing": "Modification : {0}",
   "status.guide_made": "Guide créé : une ligne rose, l'accrochage s'y fixe.",
+  "status.box_one_tile": "Seuls les objets d'une tuile ont été sélectionnés ; ceux des autres tuiles sont exclus.",
   "status.exported": "Exporté vers {0}",
   "status.exported_3dtiles": "{1} tuiles exportées en 3D Tiles vers {0}",
   "status.exported_skipped": "Exporté vers {0}. {1} solides ignorés car ouverts ou écrasés sur la grille de 1 mm.",
@@ -256,6 +257,8 @@
   "error.toolbar_not_saved": "Impossible de mémoriser la disposition de la barre d'outils : {0}",
   "error.lang_not_saved": "Impossible de mémoriser la langue : {0}",
   "error.pick_first": "Sélectionnez d'abord un objet avec Sélectionner (Space).",
+  "error.pick_one_tile": "sélectionner des objets de plusieurs tuiles à la fois",
+  "error.group_drawing": "Un dessin 2D ne peut pas encore être groupé. Transformez-le d'abord en solide avec Push/Pull.",
   "panel.outliner": "Structure",
   "panel.rename": "Renommer",
   "panel.tags": "Étiquettes",
