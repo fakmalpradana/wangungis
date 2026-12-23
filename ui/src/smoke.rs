@@ -6462,3 +6462,25 @@ fn a_held_texture_position_dies_with_the_selection() {
     d.app.adopt(empty);
     assert!(d.app.texture.held.is_none(), "another project");
 }
+
+/// An error wider than the window wraps in the hint row instead of the hint, and
+/// is not repeated in the status bar.
+#[test]
+fn a_long_error_is_not_cut_off_at_the_right_edge() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let long = [t("error.roof_in_building"), t("error.roof_not_box")].join("; ");
+    let hint = d.app.tool.hint().to_string();
+    d.app.error = Some(long.clone());
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let texts = d.texts();
+    let shown: Vec<_> = texts.iter().filter(|(text, _)| *text == long).collect();
+    assert_eq!(shown.len(), 1, "{texts:?}");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+    assert!(screen.contains_rect(shown[0].1), "{shown:?}");
+    assert!(!texts.iter().any(|(text, _)| *text == hint), "{texts:?}");
+    d.app.error = None;
+    assert!(d.texts().iter().any(|(text, _)| *text == hint));
+}

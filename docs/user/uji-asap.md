@@ -35,7 +35,7 @@ Di Windows, ikuti [panduan uji beta](panduan-uji-beta.md). Laporan memakai [form
 | Garis tegak lurus bidang gambar (keluar dari dinding) | Panah bawah |
 | Garis miring | Ketik `30d` lalu Enter: 30° dari sumbu terkunci (tanpa kunci: dari X, atau horizontal di dinding), ke arah kursor. Lalu klik atau ketik panjang |
 
-Baris di atas status bar selalu menulis apa yang ditunggu tool.
+Baris paling bawah, di bawah status bar, menulis apa yang ditunggu tool. Bila sesuatu ditolak, baris itu menulis alasannya dengan warna merah.
 
 Kunci berlaku untuk satu segmen, lalu lepas sendiri. Sumbu yang keluar dari bidang gambar memakai bidang sumbu yang paling menghadap kamera.
 
