@@ -598,5 +598,21 @@
   "part.parapet_thickness": "栏板厚度",
   "part.diameter": "直径",
   "part.round": "圆形",
-  "part.square": "方形"
+  "part.square": "方形",
+  "info.lod": "LOD",
+  "info.make_lods": "生成较低的 LOD",
+  "menu.show_lod1": "显示 LOD 1",
+  "menu.show_lod2": "显示 LOD 2",
+  "menu.show_lod3": "显示 LOD 3",
+  "menu.show_lod_highest": "显示最高 LOD",
+  "status.lods_made": "已生成较低的 LOD。",
+  "status.lod_shown": "正在显示 LOD {0}。",
+  "status.lod_highest": "正在显示每栋建筑的最高 LOD。",
+  "error.lod_nothing": "为 LOD 1 建筑生成较低的 LOD",
+  "error.lod_missing": "显示此建筑没有的 LOD",
+  "error.lod_open": "为单个封闭实体以外的对象生成 LOD",
+  "error.lod_openings": "填充会使实体自相交的凹槽",
+  "error.lod_footprint": "轮廓分成多块、自相交或自接触时生成 LOD 1",
+  "error.lod_height": "在屋顶高出底面不足时生成 LOD 1",
+  "error.part_lower_lod": "在显示较低 LOD 时添加组件"
 }

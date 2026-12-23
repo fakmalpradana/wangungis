@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Grosor del antepecho",
   "part.diameter": "Diámetro",
   "part.round": "Redonda",
-  "part.square": "Cuadrada"
+  "part.square": "Cuadrada",
+  "info.lod": "LOD",
+  "info.make_lods": "Crear LOD inferiores",
+  "menu.show_lod1": "Mostrar LOD 1",
+  "menu.show_lod2": "Mostrar LOD 2",
+  "menu.show_lod3": "Mostrar LOD 3",
+  "menu.show_lod_highest": "Mostrar el LOD más alto",
+  "status.lods_made": "LOD inferiores creados.",
+  "status.lod_shown": "Mostrando LOD {0}.",
+  "status.lod_highest": "Mostrando el LOD más alto de cada edificio.",
+  "error.lod_nothing": "crear LOD inferiores de un edificio LOD 1",
+  "error.lod_missing": "mostrar un LOD que este edificio no tiene",
+  "error.lod_open": "crear LOD de algo que no es un único sólido cerrado",
+  "error.lod_openings": "rellenar huecos que harían que el sólido se cruce consigo mismo",
+  "error.lod_footprint": "un LOD 1 cuyo contorno está en partes, se cruza o se toca",
+  "error.lod_height": "un LOD 1 sin un techo suficientemente alto sobre la base",
+  "error.part_lower_lod": "añadir un componente mientras se muestra un LOD inferior"
 }

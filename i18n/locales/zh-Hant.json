@@ -598,5 +598,21 @@
   "part.parapet_thickness": "欄板厚度",
   "part.diameter": "直徑",
   "part.round": "圓形",
-  "part.square": "方形"
+  "part.square": "方形",
+  "info.lod": "LOD",
+  "info.make_lods": "產生較低的 LOD",
+  "menu.show_lod1": "顯示 LOD 1",
+  "menu.show_lod2": "顯示 LOD 2",
+  "menu.show_lod3": "顯示 LOD 3",
+  "menu.show_lod_highest": "顯示最高 LOD",
+  "status.lods_made": "已產生較低的 LOD。",
+  "status.lod_shown": "正在顯示 LOD {0}。",
+  "status.lod_highest": "正在顯示每棟建築的最高 LOD。",
+  "error.lod_nothing": "為 LOD 1 建築產生較低的 LOD",
+  "error.lod_missing": "顯示此建築沒有的 LOD",
+  "error.lod_open": "為單一封閉實體以外的物件產生 LOD",
+  "error.lod_openings": "填補會使實體自我相交的凹槽",
+  "error.lod_footprint": "輪廓分成多塊、自我相交或自我接觸時產生 LOD 1",
+  "error.lod_height": "在屋頂高出底面不足時產生 LOD 1",
+  "error.part_lower_lod": "在顯示較低 LOD 時加入元件"
 }

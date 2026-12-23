@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Brüstungsdicke",
   "part.diameter": "Durchmesser",
   "part.round": "Rund",
-  "part.square": "Quadratisch"
+  "part.square": "Quadratisch",
+  "info.lod": "LOD",
+  "info.make_lods": "Niedrigere LODs erzeugen",
+  "menu.show_lod1": "LOD 1 anzeigen",
+  "menu.show_lod2": "LOD 2 anzeigen",
+  "menu.show_lod3": "LOD 3 anzeigen",
+  "menu.show_lod_highest": "Höchstes LOD anzeigen",
+  "status.lods_made": "Niedrigere LODs erzeugt.",
+  "status.lod_shown": "LOD {0} wird angezeigt.",
+  "status.lod_highest": "Das höchste LOD jedes Gebäudes wird angezeigt.",
+  "error.lod_nothing": "niedrigere LODs eines LOD-1-Gebäudes",
+  "error.lod_missing": "ein LOD anzeigen, das dieses Gebäude nicht hat",
+  "error.lod_open": "LODs von etwas anderem als einem geschlossenen Volumenkörper",
+  "error.lod_openings": "Nischen füllen, wodurch sich der Volumenkörper selbst schneiden würde",
+  "error.lod_footprint": "ein LOD 1, dessen Umriss geteilt ist, sich kreuzt oder berührt",
+  "error.lod_height": "ein LOD 1 ohne ein Dach, das hoch genug über der Basis liegt",
+  "error.part_lower_lod": "eine Komponente hinzufügen, während ein niedrigeres LOD angezeigt wird"
 }

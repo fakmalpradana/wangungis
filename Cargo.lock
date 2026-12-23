@@ -3635,6 +3635,7 @@ dependencies = [
 name = "wangungis-tools"
 version = "0.3.0"
 dependencies = [
+ "i_overlay",
  "inference",
  "kernel",
  "las",

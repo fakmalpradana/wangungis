@@ -549,6 +549,13 @@ pub(crate) fn find(mesh: &Mesh, back: usize) -> Option<(usize, Recess)> {
 
 /// Undoes [`cut`]: the faces and corners of the recess behind `back` go.
 pub(crate) fn fill(mesh: &Mesh, back: usize) -> Result<Mesh, RecessError> {
+    let out = fill_unchecked(mesh, back)?;
+    check(&out).map_err(|_| Failed)?;
+    Ok(out)
+}
+
+/// [`fill`] without the check of the whole mesh, for filling many in a row.
+pub(crate) fn fill_unchecked(mesh: &Mesh, back: usize) -> Result<Mesh, RecessError> {
     let found = opening(mesh, back).ok_or(NotAnOpening)?;
     let added = |i: &usize| found.points.contains(i);
     let mut out = mesh.clone();
@@ -587,6 +594,5 @@ pub(crate) fn fill(mesh: &Mesh, back: usize) -> Result<Mesh, RecessError> {
     let mut keep = index.iter();
     out.positions
         .retain(|_| keep.next().is_some_and(Option::is_some));
-    check(&out).map_err(|_| Failed)?;
     Ok(out)
 }

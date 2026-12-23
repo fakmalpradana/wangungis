@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Parapet kalınlığı",
   "part.diameter": "Çap",
   "part.round": "Yuvarlak",
-  "part.square": "Kare"
+  "part.square": "Kare",
+  "info.lod": "LOD",
+  "info.make_lods": "Düşük LOD'ları oluştur",
+  "menu.show_lod1": "LOD 1 göster",
+  "menu.show_lod2": "LOD 2 göster",
+  "menu.show_lod3": "LOD 3 göster",
+  "menu.show_lod_highest": "En yüksek LOD'u göster",
+  "status.lods_made": "Düşük LOD'lar oluşturuldu.",
+  "status.lod_shown": "LOD {0} gösteriliyor.",
+  "status.lod_highest": "Her binanın en yüksek LOD'u gösteriliyor.",
+  "error.lod_nothing": "LOD 1 binanın düşük LOD'larını oluşturma",
+  "error.lod_missing": "bu binada olmayan bir LOD'u gösterme",
+  "error.lod_open": "tek bir kapalı katı dışındaki nesnenin LOD'larını oluşturma",
+  "error.lod_openings": "katının kendini kesmesine yol açacak nişleri doldurma",
+  "error.lod_footprint": "dış hattı parçalı olan, kendini kesen veya kendine değen bir LOD 1",
+  "error.lod_height": "çatısı tabandan yeterince yüksek olmayan bir LOD 1",
+  "error.part_lower_lod": "düşük bir LOD gösterilirken bileşen ekleme"
 }

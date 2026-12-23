@@ -598,5 +598,21 @@
   "part.parapet_thickness": "手すり壁の厚さ",
   "part.diameter": "直径",
   "part.round": "丸",
-  "part.square": "角"
+  "part.square": "角",
+  "info.lod": "LOD",
+  "info.make_lods": "低い LOD を作成",
+  "menu.show_lod1": "LOD 1 を表示",
+  "menu.show_lod2": "LOD 2 を表示",
+  "menu.show_lod3": "LOD 3 を表示",
+  "menu.show_lod_highest": "最高の LOD を表示",
+  "status.lods_made": "低い LOD を作成しました。",
+  "status.lod_shown": "LOD {0} を表示中です。",
+  "status.lod_highest": "各建物の最高の LOD を表示中です。",
+  "error.lod_nothing": "LOD 1 の建物からの低い LOD の作成",
+  "error.lod_missing": "この建物にない LOD の表示",
+  "error.lod_open": "閉じたソリッド 1 つ以外の LOD の作成",
+  "error.lod_openings": "埋めるとソリッドが自己交差するくぼみの充填",
+  "error.lod_footprint": "外形が分かれる、交差する、または接する場合の LOD 1 の作成",
+  "error.lod_height": "屋根が底面より十分に高くない場合の LOD 1 の作成",
+  "error.part_lower_lod": "低い LOD の表示中のコンポーネント追加"
 }

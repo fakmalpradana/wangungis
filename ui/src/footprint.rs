@@ -628,6 +628,29 @@ mod tests {
         assert_eq!(rows(&s, roofed), None);
     }
 
+    /// A building group with its levels is not measured as three buildings.
+    #[test]
+    fn entity_rows_of_a_building_group_count_no_surfaces() {
+        use wangungis_scene::project::Project;
+        use wangungis_tools::{RoofKind, Scene};
+        let mut s = Scene::new(Project::new(None).unwrap());
+        s.add_footprints(&[Prism {
+            outer: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]],
+            holes: vec![],
+            height: 3.0,
+            attrs: vec![("class".to_owned(), AttrValue::Text("Building".into()))],
+        }])
+        .unwrap();
+        let key = *s.project().tiles.keys().next().unwrap();
+        let id = s.project().tiles[&key].visible_object_ids()[0];
+        let roofed = s.apply_roof(key, id, RoofKind::Gable, 2.5, 0.0).unwrap();
+        s.make_lower_lods(key, NodeId::Object(roofed)).unwrap();
+        let doc = &s.project().tiles[&key];
+        let group = doc.node_parent(NodeId::Object(roofed)).unwrap();
+        let rows = entity_rows(doc, NodeId::Group(group));
+        assert!(rows.iter().all(|r| r.0 != t("info.surfaces")), "{rows:?}");
+    }
+
     #[test]
     fn entity_rows_count_the_soffit_of_an_overhang() {
         use wangungis_scene::project::Project;

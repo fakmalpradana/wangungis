@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Толщина парапета",
   "part.diameter": "Диаметр",
   "part.round": "Круглая",
-  "part.square": "Квадратная"
+  "part.square": "Квадратная",
+  "info.lod": "LOD",
+  "info.make_lods": "Создать низшие LOD",
+  "menu.show_lod1": "Показать LOD 1",
+  "menu.show_lod2": "Показать LOD 2",
+  "menu.show_lod3": "Показать LOD 3",
+  "menu.show_lod_highest": "Показать высший LOD",
+  "status.lods_made": "Низшие LOD созданы.",
+  "status.lod_shown": "Показан LOD {0}.",
+  "status.lod_highest": "Показан высший LOD каждого здания.",
+  "error.lod_nothing": "создание низших LOD для здания LOD 1",
+  "error.lod_missing": "показ LOD, которого у здания нет",
+  "error.lod_open": "создание LOD не из одного замкнутого тела",
+  "error.lod_openings": "заполнение ниш, при котором тело пересечёт само себя",
+  "error.lod_footprint": "LOD 1, контур которого разорван, пересекает или касается себя",
+  "error.lod_height": "LOD 1 без крыши, достаточно высокой над основанием",
+  "error.part_lower_lod": "добавление компонента при показе низшего LOD"
 }
