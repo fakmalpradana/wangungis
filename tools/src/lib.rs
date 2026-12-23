@@ -3299,7 +3299,7 @@ impl Scene {
             return Err(EditError::Unsupported("error.roof_height"));
         }
         let prism = self.roofable(key, object)?;
-        self.roof_on(key, object, prism, kind, ridge_h, overhang)
+        self.roof_on(key, object, prism, (kind, 0), ridge_h, overhang)
     }
 
     /// The rings, bottom and top of `object`, if [`Scene::apply_roof`] may roof it.
@@ -3341,22 +3341,23 @@ impl Scene {
         key: TileKey,
         object: ObjectId,
         (rings, z_bottom, z_top): PrismRings,
-        kind: RoofKind,
+        (kind, turn): (RoofKind, u8),
         ridge_h: f64,
         overhang: f64,
     ) -> Result<ObjectId, EditError> {
         let node = NodeId::Object(object);
-        let poly =
-            wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h, overhang)
-                .map_err(|e| {
-                    EditError::Unsupported(match e {
-                        wangungis_lod::RoofError::BadHeight => "error.roof_height",
-                        wangungis_lod::RoofError::TooSteep => "error.roof_steep",
-                        wangungis_lod::RoofError::RectangleOnly => "error.roof_rect_only",
-                        wangungis_lod::RoofError::BadOverhang => "error.roof_overhang",
-                        _ => "error.roof_footprint",
-                    })
-                })?;
+        let poly = wangungis_lod::roof_solid_polygon_turned(
+            &rings, z_bottom, z_top, kind, ridge_h, overhang, turn,
+        )
+        .map_err(|e| {
+            EditError::Unsupported(match e {
+                wangungis_lod::RoofError::BadHeight => "error.roof_height",
+                wangungis_lod::RoofError::TooSteep => "error.roof_steep",
+                wangungis_lod::RoofError::RectangleOnly => "error.roof_rect_only",
+                wangungis_lod::RoofError::BadOverhang => "error.roof_overhang",
+                _ => "error.roof_footprint",
+            })
+        })?;
         let points: Vec<Point3> = poly
             .positions
             .iter()

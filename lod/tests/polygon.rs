@@ -5,8 +5,8 @@ use geo_straight_skeleton::Skeleton;
 use proptest::prelude::*;
 use std::collections::HashMap;
 use wangungis_lod::{
-    PLANE_TOL_M, Polyhedron, RoofError, RoofKind, Surface, classify, newell_normal, rectangle_of,
-    roof_solid, roof_solid_polygon, semantics::ROOF_BUILD_MIN_Z,
+    PLANE_TOL_M, Polyhedron, RoofError, RoofKind, Surface, classify, near_rectangle, newell_normal,
+    rectangle_of, roof_solid, roof_solid_polygon, semantics::ROOF_BUILD_MIN_Z,
 };
 
 type P3 = [f64; 3];
@@ -764,10 +764,10 @@ fn a_rectangle_without_holes_is_the_m1_solid() {
 
 #[test]
 fn a_nearly_rectangular_footprint_takes_the_general_path() {
-    // 1 mm off a rectangle: not a rectangle for `rectangle_of`, so the
-    // skeleton builds it, and the volume is that of the 12 x 5 formulas.
-    let ring = vec![[0.0, 0.0], [12.0, 0.0], [12.0, 5.0], [0.001, 5.0]];
-    assert!(rectangle_of(&ring).is_none());
+    // Sheared 3 cm, 1.5 cm past a rectangle: the skeleton builds it, and the
+    // volume is that of the 12 x 5 formulas.
+    let ring = vec![[0.0, 0.0], [12.0, 0.0], [12.03, 5.0], [0.03, 5.0]];
+    assert!(near_rectangle(&ring).is_none());
     let (l, w, h, r) = (12.0, 5.0, 3.0, 2.0);
     for (kind, want) in [
         (RoofKind::Flat, l * w * h),

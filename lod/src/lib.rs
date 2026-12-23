@@ -13,7 +13,7 @@ pub mod semantics;
 
 pub use fit::{FitError, MAX_POINTS, MIN_COVERAGE, MIN_POINTS, RoofFit, SIMPLER_WINS_M, fit_roof};
 pub use parts::{Leaf, Panes, Part, PartError, Section};
-pub use polygon::roof_solid_polygon;
+pub use polygon::{roof_solid_polygon, roof_solid_polygon_turned};
 pub use semantics::{Surface, classify, classify_at, lod_of, newell_normal};
 
 /// Largest mismatch (m) of a corner, or of a point from a line, that still
@@ -33,6 +33,17 @@ pub const PLANE_TOL_M: f64 = 1e-6;
 /// Smallest area (m²) of a face of a roof solid; under it the face counts as
 /// degenerate and the solid is refused.
 pub const MIN_FACE_AREA_M2: f64 = 1e-6;
+
+/// Largest distance (m) a corner or point of a single four-cornered footprint
+/// may lie from a true rectangle and still be roofed as one (not for a flat
+/// roof, which keeps the exact footprint). Surveyed footprints are off by
+/// millimetres, which would send them to the skeleton: there a gable ridge
+/// climbs a hair and one end becomes a hip.
+pub const NEAR_RECT_M: f64 = 0.01;
+
+/// Shortest side (m) of a footprint that [`near_rectangle`] may move: on a
+/// sliver, [`NEAR_RECT_M`] would be a real change of shape.
+const NEAR_RECT_SIDE_M: f64 = 1.0;
 
 /// Kind of roof over a footprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +176,8 @@ fn len(a: V2) -> f64 {
 
 /// A checked rectangle in a frame whose first axis is the long side:
 /// `origin + a * u + b * v` for `a` in `0..=l`, `b` in `0..=w`, `l >= w`,
-/// `v` the left turn of `u` (so the corners run counter-clockwise).
+/// `v` the left turn of `u` (so the corners run counter-clockwise). A turned
+/// frame ([`Frame::turned`]) no longer has `l >= w`.
 #[derive(Clone, Copy)]
 struct Frame {
     origin: V2,
@@ -173,6 +185,23 @@ struct Frame {
     v: V2,
     l: f64,
     w: f64,
+}
+
+impl Frame {
+    /// The same rectangle a quarter turn counter-clockwise on: from the next
+    /// corner, with the sides swapped.
+    fn turned(self) -> Frame {
+        Frame {
+            origin: [
+                self.origin[0] + self.l * self.u[0],
+                self.origin[1] + self.l * self.u[1],
+            ],
+            u: self.v,
+            v: [-self.u[0], -self.u[1]],
+            l: self.w,
+            w: self.l,
+        }
+    }
 }
 
 fn frame(rect: [V2; 4]) -> Result<Frame, RoofError> {
@@ -316,6 +345,51 @@ pub fn rectangle_of(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
     ring.iter().all(|&p| on_outline(p)).then_some(rect)
 }
 
+/// [`rectangle_of`] if `ring` is one (returned unchanged). Otherwise, for a
+/// ring of four corners within [`NEAR_RECT_M`] of a rectangle whose sides are
+/// at least 1 m, that rectangle: the mean direction, centre and opposite side
+/// lengths, corners in the ring's own order and direction.
+pub fn near_rectangle(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
+    if let Some(rect) = rectangle_of(ring) {
+        return Some(rect);
+    }
+    if ring.iter().flatten().any(|c| !c.is_finite()) {
+        return None;
+    }
+    let p: [V2; 4] = simplify_ring(ring).try_into().ok()?;
+    // The two pairs of opposite sides, each summed in one direction.
+    let [e0, e1, e2, e3] = [(1, 0), (2, 1), (2, 3), (3, 0)].map(|(a, b)| sub(p[a], p[b]));
+    let (a, b) = (
+        [e0[0] + e2[0], e0[1] + e2[1]],
+        [e1[0] + e3[0], e1[1] + e3[1]],
+    );
+    let turn = 1f64.copysign(cross(a, b));
+    let (l, w) = ((len(e0) + len(e2)) / 2.0, (len(e1) + len(e3)) / 2.0);
+    // The second pair turned back a quarter onto the first, each weighed by its
+    // length once more: an error across a long side moves its corners more. That
+    // is the least squares direction for the four corners.
+    let s = l.max(w);
+    let d = [
+        l / s * a[0] + w / s * turn * b[1],
+        l / s * a[1] - w / s * turn * b[0],
+    ];
+    let n = len(d);
+    let u = [d[0] / n, d[1] / n];
+    let v = [-turn * u[1], turn * u[0]];
+    // Relative to p[0], so large coordinates keep their precision.
+    let mid: V2 =
+        std::array::from_fn(|k| p[0][k] + p.iter().map(|q| q[k] - p[0][k]).sum::<f64>() / 4.0);
+    let rect: [V2; 4] = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+        .map(|(s, t)| std::array::from_fn(|k| mid[k] + s * l * u[k] + t * w * v[k]));
+    // Written so that a NaN fails each test.
+    let close = l.min(w) >= NEAR_RECT_SIDE_M
+        && (0..4).all(|k| len(sub(p[k], rect[k])) <= NEAR_RECT_M)
+        && ring
+            .iter()
+            .all(|&q| (0..4).any(|k| seg_dist(q, rect[k], rect[(k + 1) % 4]) <= NEAR_RECT_M));
+    (close && frame(rect).is_ok()).then_some(rect)
+}
+
 /// An overhang is 0 (none) or a finite length of at least [`MIN_SIDE_M`]
 /// (a flat roof takes only 0; a roof needs enough slope too, see
 /// [`roof_solid`]).
@@ -371,7 +445,28 @@ pub fn roof_solid(
     ridge_h: f64,
     overhang: f64,
 ) -> Result<Polyhedron, RoofError> {
-    let fr = frame(rect)?;
+    roof_solid_turned(rect, base_z, eave_z, kind, ridge_h, overhang, 0)
+}
+
+/// [`roof_solid`] with a gable or shed turned `turn` quarter turns
+/// counter-clockwise on the rectangle: an odd turn puts the gable's ridge
+/// along the short side, and the four turns of a shed rise toward the four
+/// sides. Other kinds ignore `turn`.
+pub fn roof_solid_turned(
+    rect: [[f64; 2]; 4],
+    base_z: f64,
+    eave_z: f64,
+    kind: RoofKind,
+    ridge_h: f64,
+    overhang: f64,
+    turn: u8,
+) -> Result<Polyhedron, RoofError> {
+    let mut fr = frame(rect)?;
+    if matches!(kind, RoofKind::Shed | RoofKind::Gable) {
+        for _ in 0..turn % 4 {
+            fr = fr.turned();
+        }
+    }
     if !heights_ok(base_z, eave_z, kind, ridge_h) {
         return Err(RoofError::BadHeight);
     }
@@ -410,7 +505,7 @@ pub fn roof_solid(
         // is no longer finite, or a NaN, is refused too.
         // ponytail: an overhang wider than the footprint's short side is refused
         // (no real eave is; it also keeps the grown frame far from overflow).
-        let grown_ok = overhang <= fr.w
+        let grown_ok = overhang <= fr.w.min(fr.l)
             && l.is_finite()
             && w.is_finite()
             && fr2.origin.iter().all(|c| c.is_finite());

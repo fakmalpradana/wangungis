@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use wangungis_lod::{
     FitError, MAX_POINTS, Polyhedron, RoofFit, RoofKind, fit_roof, newell_normal,
-    roof_solid_polygon,
+    roof_solid_polygon, roof_solid_polygon_turned,
 };
 
 type V2 = [f64; 2];
@@ -239,12 +239,15 @@ fn a_shed_the_other_way_does_not_crash() {
     let rings = rect(12.0, 7.0, 0.0);
     let pts: Vec<[f64; 3]> = flat_points(&rings, 16.0, 800)
         .into_iter()
-        // Rising along the long side, which no kind here does.
+        // Rising along the long side: a shed turned three quarters.
         .map(|p| [p[0], p[1], p[2] + (p[0] - 1000.0) * 0.25])
         .collect();
     let fit = fit_roof(&rings, BASE, &pts).unwrap();
-    assert!(fit.median > 0.1, "{fit:?}");
-    assert!(roof_solid_polygon(&rings, BASE, fit.eave_z, fit.kind, fit.ridge_h, 0.0).is_ok());
+    assert_eq!((fit.kind, fit.turn), (RoofKind::Shed, 3), "{fit:?}");
+    assert!(
+        fit.median < 0.03 && (fit.ridge_h - 3.0).abs() < 0.05,
+        "{fit:?}"
+    );
 }
 
 #[test]
@@ -310,4 +313,85 @@ fn a_fit_at_the_lowest_eave_or_ridge_can_be_built() {
     assert_eq!(fit.kind, RoofKind::Gable, "{fit:?}");
     assert!(fit.eave_z - base >= wangungis_lod::MIN_SIDE_M, "{fit:?}");
     assert!((fit.ridge_h - 2.0).abs() < 0.02, "{fit:?}");
+}
+
+/// Points on a turned roof give the kind, turn and heights back.
+fn turned_round_trip(rings: &Rings, kind: RoofKind, turn: u8, eave: f64, ridge: f64, seed: u64) {
+    let s = roof_solid_polygon_turned(rings, BASE, eave, kind, ridge, 0.0, turn).expect("solid");
+    for (outliers, tol) in [(0.0, 0.05), (0.2, 0.10)] {
+        let pts = sample(&s, rings, 1500, 0.02, outliers, seed);
+        let fit = fit_roof(rings, BASE, &pts).expect("fit");
+        assert_eq!((fit.kind, fit.turn), (kind, turn), "{fit:?}");
+        assert!((fit.eave_z - eave).abs() < tol, "eave {eave}: {fit:?}");
+        assert!((fit.ridge_h - ridge).abs() < tol, "ridge {ridge}: {fit:?}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(8))]
+
+    #[test]
+    fn turned_gables_and_sheds(
+        l in 10.0..16.0f64, w in 6.0..9.0f64, angle in 0.0..std::f64::consts::TAU,
+        eave in 15.0..20.0f64, ridge in 1.5..3.0f64, seed in any::<u64>(),
+    ) {
+        let rings = rect(l, w, angle);
+        for (kind, turns) in [(RoofKind::Gable, 2), (RoofKind::Shed, 4)] {
+            for turn in 0..turns {
+                turned_round_trip(&rings, kind, turn, eave, ridge, seed);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flat_roof_with_a_low_strip_is_not_a_mansard() {
+    // 12 x 20 m, the 1.5 m along one long edge 0.25 m lower, 2 cm noise.
+    let rings = rect(20.0, 12.0, 0.4);
+    let (s, c) = 0.4f64.sin_cos();
+    let pts: Vec<[f64; 3]> = flat_points(&rings, 16.0, 3000)
+        .into_iter()
+        .map(|p| {
+            // Distance across the roof from the first long edge.
+            let across = -(p[0] - 1000.0) * s + (p[1] + 2000.0) * c;
+            [p[0], p[1], p[2] - if across < 1.5 { 0.25 } else { 0.0 }]
+        })
+        .collect();
+    let fit = fit_roof(&rings, BASE, &pts).unwrap();
+    assert_ne!(fit.kind, RoofKind::Mansard, "{fit:?}");
+}
+
+#[test]
+fn a_shallow_but_true_mansard_is_still_a_mansard() {
+    // Lower slope atan(0.7 * 1.5 / (0.15 * 8)) = 41 degrees.
+    round_trip(
+        &rect(14.0, 8.0, 1.1),
+        RoofKind::Mansard,
+        16.0,
+        1.5,
+        0.0,
+        0.05,
+        11,
+    );
+}
+
+#[test]
+fn a_mansard_starts_at_a_lower_slope_of_30_degrees() {
+    let rings = rect(14.0, 8.0, 1.1);
+    let kind_at = |deg: f64| {
+        let ridge = deg.to_radians().tan() * 0.15 * 8.0 / 0.7;
+        let made = roof_solid_polygon(&rings, BASE, 16.0, RoofKind::Mansard, ridge, 0.0).unwrap();
+        fit_roof(&rings, BASE, &sample(&made, &rings, 3000, 0.005, 0.0, 5))
+            .unwrap()
+            .kind
+    };
+    assert_ne!(kind_at(28.0), RoofKind::Mansard);
+    assert_eq!(kind_at(32.0), RoofKind::Mansard);
+}
+
+#[test]
+fn a_footprint_that_is_no_rectangle_has_turn_0() {
+    let rings = ell(14.0, 6.0, 0.5);
+    let fit = fit_roof(&rings, BASE, &flat_points(&rings, 16.0, 800)).unwrap();
+    assert_eq!(fit.turn, 0);
 }

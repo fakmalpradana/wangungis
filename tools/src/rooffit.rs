@@ -2,7 +2,7 @@
 //! `wangungis_lod::fit_roof`; here are the solid it is for and what it becomes.
 
 use kernel::{NodeId, ObjectId};
-use wangungis_lod::{FitError, RoofFit, fit_roof, roof_solid_polygon};
+use wangungis_lod::{FitError, RoofFit, fit_roof, roof_solid_polygon_turned};
 use wangungis_scene::project::TileKey;
 
 use crate::{EditError, PrismRings, Scene};
@@ -76,9 +76,15 @@ impl RoofPrism {
     /// it is applied.
     pub fn outline(&self, fit: &RoofFit) -> Vec<([f64; 3], [f64; 3])> {
         let (rings, z_bottom, _) = &self.prism;
-        let Ok(solid) =
-            roof_solid_polygon(rings, *z_bottom, fit.eave_z, fit.kind, fit.ridge_h, 0.0)
-        else {
+        let Ok(solid) = roof_solid_polygon_turned(
+            rings,
+            *z_bottom,
+            fit.eave_z,
+            fit.kind,
+            fit.ridge_h,
+            0.0,
+            fit.turn,
+        ) else {
             return Vec::new();
         };
         let c = self.tile.center();
@@ -151,7 +157,7 @@ impl Scene {
             tile,
             object,
             (rings, z_bottom, fit.eave_z),
-            fit.kind,
+            (fit.kind, fit.turn),
             fit.ridge_h,
             0.0,
         )

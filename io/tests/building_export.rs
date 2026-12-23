@@ -524,10 +524,10 @@ fn the_check_names_a_lower_level_like_its_building() {
     assert!(checked.problems[0].exported);
 }
 
-/// A balcony on a turned wall is flat only to the fitted plane: written in its
-/// building, and left out, as ever, once it stands on its own.
+/// A balcony on a turned wall is written in its building and on its own: on the
+/// 0.1 mm grid its thin faces stay flat enough for the stricter rule too.
 #[test]
-fn the_fitted_plane_is_for_building_groups_only() {
+fn a_balcony_on_a_turned_wall_is_written_with_and_without_its_building() {
     let mut s = Scene::new(project());
     let (sin, cos) = 0.3_f64.sin_cos();
     let outline = rect(0.0, 0.0, 12.0, 9.0)
@@ -551,7 +551,7 @@ fn the_fitted_plane_is_for_building_groups_only() {
         .unwrap()
         .reparent_nodes(&[part], None)
         .unwrap();
-    assert_eq!(skipped(&Scene::new(p)).1.len(), 1);
+    assert_eq!(skipped(&Scene::new(p)), (2, vec![]));
 }
 
 /// A window on a LOD 2 building makes its top level LOD 3, so that it is

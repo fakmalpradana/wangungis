@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::{
-    MIN_SIDE_M, Polyhedron, RECT_TOL_M, RoofKind, newell_normal, roof_solid_polygon, seg_dist,
-    semantics::ROOF_BUILD_MIN_Z,
+    MIN_SIDE_M, Polyhedron, RECT_TOL_M, RoofKind, near_rectangle, newell_normal,
+    roof_solid_polygon_turned, seg_dist, semantics::ROOF_BUILD_MIN_Z,
 };
 
 /// Fewest usable points.
@@ -21,6 +21,10 @@ pub const SIMPLER_WINS_M: f64 = 0.05;
 /// Largest share of one residual in the score that picks the best kind, so
 /// far outliers weigh the same for every kind.
 const SCORE_CAP_M: f64 = 1.0;
+/// Least slope (tan 30 degrees) of a fitted mansard's lower part, which rises
+/// 0.7 of the ridge height over 0.15 of the short side. A flatter one is no
+/// mansard: it is how a flat roof with a lower strip along its edge fits.
+const MANSARD_MIN_TAN: f64 = 0.577_350_269_189_625_8;
 
 /// Tukey's cut-off in units of the residual scale.
 const TUKEY_C: f64 = 4.685;
@@ -39,6 +43,10 @@ pub struct RoofFit {
     pub eave_z: f64,
     /// 0 for a flat roof.
     pub ridge_h: f64,
+    /// Quarter turns counter-clockwise of the roof on the rectangle, as
+    /// [`crate::roof_solid_turned`] takes it: 0 or 1 for a gable, 0..=3 for a
+    /// shed, 0 for other kinds and for other footprints.
+    pub turn: u8,
     /// Over the inliers: the points the last weighting kept (Tukey weight
     /// above 0).
     pub rmse: f64,
@@ -342,24 +350,24 @@ pub fn fit_roof(
     } else {
         used
     };
-    // Simplest first.
-    let mut fits: Vec<Candidate> = Vec::new();
-    for kind in [
-        RoofKind::Flat,
-        RoofKind::Shed,
-        RoofKind::Gable,
-        RoofKind::Hip,
-        RoofKind::Mansard,
-    ] {
+    let rect = match rings {
+        [outer] => near_rectangle(outer),
+        _ => None,
+    };
+    // The short side; only read for a mansard, which only a rectangle gets.
+    let short = rect.map_or(f64::INFINITY, |r| {
+        let side = |a: usize, b: usize| (r[b][0] - r[a][0]).hypot(r[b][1] - r[a][1]);
+        side(0, 1).min(side(1, 2))
+    });
+    let candidate = |kind: RoofKind, turn: u8| -> Option<Candidate> {
+        let build = |base: f64, eave: f64, ridge: f64| {
+            roof_solid_polygon_turned(rings, base, eave, kind, ridge, 0.0, turn)
+        };
         // Reference ridge heights, lower ones for narrow footprints that would
         // be too steep.
-        let Some((solid, ridge)) = [1.0, 0.1, 0.04, MIN_SIDE_M].into_iter().find_map(|h| {
-            roof_solid_polygon(rings, -1.0, 0.0, kind, h, 0.0)
-                .ok()
-                .map(|s| (s, h))
-        }) else {
-            continue;
-        };
+        let (solid, ridge) = [1.0, 0.1, 0.04, MIN_SIDE_M]
+            .into_iter()
+            .find_map(|h| build(-1.0, 0.0, h).ok().map(|s| (s, h)))?;
         let flat = kind == RoofKind::Flat;
         let t = if flat {
             vec![0.0; used.len()]
@@ -368,14 +376,16 @@ pub fn fit_roof(
         };
         let data: Vec<(f64, f64)> = t.into_iter().zip(used.iter().map(|p| p[2])).collect();
         let line = solve(&data, flat, min_eave);
-        if roof_solid_polygon(rings, base_z, line.e, kind, line.r, 0.0).is_err() {
-            continue;
+        if kind == RoofKind::Mansard && 0.7 * line.r < MANSARD_MIN_TAN * 0.15 * short {
+            return None;
         }
-        fits.push(Candidate {
+        build(base_z, line.e, line.r).ok()?;
+        Some(Candidate {
             fit: RoofFit {
                 kind,
                 eave_z: line.e,
                 ridge_h: line.r,
+                turn,
                 rmse: line.rmse,
                 median: line.median,
                 points: used.len(),
@@ -383,8 +393,24 @@ pub fn fit_roof(
             },
             score: line.score,
             z: data.iter().map(|d| line.e + line.r * d.0).collect(),
-        });
-    }
+        })
+    };
+    // Simplest first, one candidate per kind: its best turn (the lowest on a
+    // tie), so that a wrong turn never wins for being of a simpler kind.
+    let fits: Vec<Candidate> = [
+        (RoofKind::Flat, 1),
+        (RoofKind::Shed, 4),
+        (RoofKind::Gable, 2),
+        (RoofKind::Hip, 1),
+        (RoofKind::Mansard, 1),
+    ]
+    .into_iter()
+    .filter_map(|(kind, turns)| {
+        (0..if rect.is_some() { turns } else { 1 })
+            .filter_map(|turn| candidate(kind, turn))
+            .min_by(|a, b| a.score.total_cmp(&b.score))
+    })
+    .collect();
     let best = fits
         .iter()
         .min_by(|a, b| a.score.total_cmp(&b.score))
