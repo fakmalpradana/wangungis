@@ -98,7 +98,7 @@ jobs:
       # pins the compiler; rustup installs it on first use.
       - uses: Swatinem/rust-cache@v2
       - name: Write sample CityJSON exports
-        run: cargo test -p wangungis-io --locked --test cityjson
+        run: cargo test -p wangungis-io --locked --test cityjson --test lod3_set
         env:
           WANGUNGIS_LOD_OUT: ${{ runner.temp }}/lod
 
