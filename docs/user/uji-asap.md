@@ -145,6 +145,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 66. **LOD.** Buat kotak 10 x 6 x 3 m, pilih (**Spasi**): Info entitas menampilkan baris LOD, hanya **1** yang aktif; **Buat LOD lebih rendah** ditolak dengan alasan. Beri atap pelana, lalu **Fasad** dengan pintu, pilih bangunannya, tekan **Buat LOD lebih rendah**: tombol 1, 2, 3 aktif. **1** menampilkan balok setinggi rata-rata atap, **2** rumah tanpa jendela dan pintu, **3** kembali lengkap dengan komponennya. Menu **Tampilan > Tampilkan LOD 1 / tertinggi** berlaku untuk semua bangunan. Satu Cmd+Z setelah membuat menghapus LOD 2 dan 1, dan bangunan tetap terlihat.
 
+67. **Atap dari titik.** Impor `.las` yang memuat sebuah bangunan, gambar persegi panjang di atas tapaknya dan tarik menjadi prisma lebih rendah dari atapnya. Pilih prisma itu (**Spasi**), lalu tekan **Atap**: baris **Dari titik** tampil. Tekan **Point cloud**: muncul jenis atap, tinggi, RMSE, jumlah titik, cakupan, dan garis bayang; model belum berubah. **Terapkan**: atap terpasang, alas tetap; satu Cmd+Z mengembalikan prisma persis. Cocokkan lagi, geser prisma, lalu **Terapkan**: ditolak dengan pesan. Ulangi dengan **File DSM…** memakai GeoTIFF permukaan. Prisma di tempat tanpa titik: ditolak dengan alasan. Nilai: apakah atap yang dipilih sesuai dengan yang terlihat di awan.
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 

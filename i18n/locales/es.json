@@ -632,5 +632,22 @@
   "error.texture_size": "El tamaño de la textura debe estar entre 0,0001 m y 1500 m.",
   "error.texture_position": "La posición de la textura está fuera de rango.",
   "error.texture_none": "Esta cara no tiene textura.",
-  "error.texture_read": "No se puede leer la imagen: {0}"
+  "error.texture_read": "No se puede leer la imagen: {0}",
+  "dialog.dsm_title": "Elegir un DSM (GeoTIFF)",
+  "rooffit.title": "A partir de puntos:",
+  "rooffit.cloud": "Nube de puntos",
+  "rooffit.dsm": "Archivo DSM…",
+  "rooffit.reading": "Leyendo y ajustando puntos…",
+  "rooffit.result": "{0}: alero en z {1}, cumbrera {2} por encima",
+  "rooffit.quality": "RMSE {0}, mediana {1}, {2} puntos, cobertura {3}%",
+  "rooffit.read": "{0} de {1} puntos leídos",
+  "rooffit.assumed_crs": "El DSM no indica CRS: se toma como EPSG:{0}",
+  "rooffit.apply": "Aplicar",
+  "rooffit.applied": "Cubierta ajustada a los puntos.",
+  "rooffit.pick_first": "Selecciona un prisma con Seleccionar y luego usa la herramienta Tejado, o haz clic en su cara superior.",
+  "rooffit.read_failed": "No se pudieron leer los puntos: {0}",
+  "error.roof_few_points": "Hay muy pocos puntos sobre este edificio para ajustar una cubierta.",
+  "error.roof_low_coverage": "Los puntos cubren muy poco de este edificio para ajustar una cubierta.",
+  "error.roof_no_fit": "Ningún tipo de cubierta se ajusta a estos puntos.",
+  "error.roof_fit_stale": "El sólido o la selección cambiaron después del ajuste. Vuelve a ajustar."
 }

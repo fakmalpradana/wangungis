@@ -594,6 +594,12 @@ impl Scene {
         })
     }
 
+    /// Whether `node` is a building group, or one is open.
+    pub(crate) fn is_building_node(&self, tile: TileKey, node: NodeId) -> bool {
+        matches!(node, NodeId::Group(g)
+            if self.project.tiles.get(&tile).is_some_and(|doc| is_building(doc, g)))
+    }
+
     /// The face under `ray` for the Window, Door and Component tools and for
     /// selecting openings: [`Scene::editable_face`], and also the faces of
     /// solids in closed building groups. A frame or leaf counts as the back of

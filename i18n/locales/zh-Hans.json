@@ -632,5 +632,22 @@
   "error.texture_size": "纹理尺寸必须在 0.0001 m 到 1500 m 之间。",
   "error.texture_position": "纹理位置超出范围。",
   "error.texture_none": "此面没有纹理。",
-  "error.texture_read": "无法读取图像：{0}"
+  "error.texture_read": "无法读取图像：{0}",
+  "dialog.dsm_title": "选择 DSM (GeoTIFF)",
+  "rooffit.title": "根据点：",
+  "rooffit.cloud": "点云",
+  "rooffit.dsm": "DSM 文件…",
+  "rooffit.reading": "正在读取并拟合点…",
+  "rooffit.result": "{0}：檐口高程 z {1}，屋脊高出 {2}",
+  "rooffit.quality": "RMSE {0}，中位数 {1}，{2} 个点，覆盖率 {3}%",
+  "rooffit.read": "读取了 {1} 个点中的 {0} 个",
+  "rooffit.assumed_crs": "DSM 未注明坐标参考系：按 EPSG:{0} 处理",
+  "rooffit.apply": "应用",
+  "rooffit.applied": "已根据点生成屋顶。",
+  "rooffit.pick_first": "请先用选择工具选中一个棱柱再使用屋顶工具，或单击其顶面。",
+  "rooffit.read_failed": "无法读取点：{0}",
+  "error.roof_few_points": "该建筑上方的点太少，无法拟合屋顶。",
+  "error.roof_low_coverage": "点只覆盖了该建筑的一小部分，无法拟合屋顶。",
+  "error.roof_no_fit": "没有任何屋顶类型与这些点吻合。",
+  "error.roof_fit_stale": "屋顶拟合后实体或选择已改变。请重新拟合。"
 }

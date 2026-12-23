@@ -632,5 +632,22 @@
   "error.texture_size": "Doku boyutu 0,0001 m ile 1500 m arasında olmalı.",
   "error.texture_position": "Doku konumu aralık dışında.",
   "error.texture_none": "Bu yüzde doku yok.",
-  "error.texture_read": "Görüntü okunamıyor: {0}"
+  "error.texture_read": "Görüntü okunamıyor: {0}",
+  "dialog.dsm_title": "DSM (GeoTIFF) seçin",
+  "rooffit.title": "Noktalardan:",
+  "rooffit.cloud": "Nokta bulutu",
+  "rooffit.dsm": "DSM dosyası…",
+  "rooffit.reading": "Noktalar okunuyor ve uyduruluyor…",
+  "rooffit.result": "{0}: saçak z {1} kotunda, mahya {2} yukarıda",
+  "rooffit.quality": "RMSE {0}, medyan {1}, {2} nokta, kapsama %{3}",
+  "rooffit.read": "{1} noktadan {0} tanesi okundu",
+  "rooffit.assumed_crs": "DSM'de KRS belirtilmemiş: EPSG:{0} kabul edildi",
+  "rooffit.apply": "Uygula",
+  "rooffit.applied": "Çatı noktalara göre yerleştirildi.",
+  "rooffit.pick_first": "Seç aracıyla bir prizma seçip Çatı aracına geçin veya üst yüzüne tıklayın.",
+  "rooffit.read_failed": "Noktalar okunamadı: {0}",
+  "error.roof_few_points": "Bu binanın üzerinde çatı uydurmak için çok az nokta var.",
+  "error.roof_low_coverage": "Noktalar bu binanın çok az bir kısmını kapsıyor, çatı uydurulamıyor.",
+  "error.roof_no_fit": "Hiçbir çatı türü bu noktalara uymuyor.",
+  "error.roof_fit_stale": "Çatı uydurulduktan sonra katı veya seçim değişti. Yeniden uydurun."
 }

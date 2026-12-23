@@ -632,5 +632,22 @@
   "error.texture_size": "يجب أن يكون حجم النقشة بين 0.0001 m و 1500 m.",
   "error.texture_position": "موضع النقشة خارج النطاق.",
   "error.texture_none": "هذا الوجه بلا نقشة.",
-  "error.texture_read": "تعذرت قراءة الصورة: {0}"
+  "error.texture_read": "تعذرت قراءة الصورة: {0}",
+  "dialog.dsm_title": "اختر DSM ‏(GeoTIFF)",
+  "rooffit.title": "من النقاط:",
+  "rooffit.cloud": "سحابة نقاط",
+  "rooffit.dsm": "ملف DSM…",
+  "rooffit.reading": "جارٍ قراءة النقاط ومطابقتها…",
+  "rooffit.result": "{0}: حافة السقف عند z {1}، والقمة فوقها بمقدار {2}",
+  "rooffit.quality": "RMSE {0}، الوسيط {1}، {2} نقطة، التغطية {3}%",
+  "rooffit.read": "قُرئت {0} من {1} نقطة",
+  "rooffit.assumed_crs": "ملف DSM لا يحدد نظام إحداثيات: عُدّ EPSG:{0}",
+  "rooffit.apply": "تطبيق",
+  "rooffit.applied": "رُكّب السقف وفق النقاط.",
+  "rooffit.pick_first": "حدّد منشورًا واحدًا بأداة التحديد ثم استخدم أداة السقف، أو انقر على وجهه العلوي.",
+  "rooffit.read_failed": "تعذرت قراءة النقاط: {0}",
+  "error.roof_few_points": "النقاط فوق هذا المبنى أقل من أن تكفي لمطابقة سقف.",
+  "error.roof_low_coverage": "تغطي النقاط جزءًا صغيرًا من هذا المبنى، لذا لا يمكن مطابقة سقف.",
+  "error.roof_no_fit": "لا يوجد نوع سقف يطابق هذه النقاط.",
+  "error.roof_fit_stale": "تغير المجسم أو التحديد بعد مطابقة السقف. أعد المطابقة."
 }

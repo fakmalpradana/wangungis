@@ -15,6 +15,7 @@ mod fonts;
 mod footprint;
 mod icons;
 mod menu;
+mod roof;
 #[cfg(test)]
 mod smoke;
 mod texture;
@@ -292,6 +293,8 @@ struct App {
     footprint_dialog: Option<footprint::ImportDialog>,
     /// The window that asks how a DEM comes in.
     dem_dialog: Option<dem::ImportDialog>,
+    /// The roof being fitted to points, or fitted and waiting for Apply.
+    roof_fit: Option<roof::State>,
     /// The status bar's way from project-local points to coordinates.
     readout: Option<crs::Readout>,
     /// The import under way, and those waiting for it.
@@ -419,6 +422,7 @@ impl App {
             crs_dialog: None,
             footprint_dialog: None,
             dem_dialog: None,
+            roof_fit: None,
             readout: None,
             cloud_import: None,
             cloud_queue: Vec::new(),
@@ -458,6 +462,7 @@ impl App {
         self.crs_dialog = None;
         self.footprint_dialog = None;
         self.dem_dialog = None;
+        self.drop_roof_fit();
         self.stats.clear();
         self.tool.reset();
         self.typed.clear();
@@ -1115,6 +1120,7 @@ impl App {
             Dialog::ImportFootprints => self.open_footprints(&path),
             Dialog::ImportDem => self.open_dem(&path),
             Dialog::ImportTexture => self.import_texture(&path),
+            Dialog::RoofDsm => self.fit_roof_from_dsm(&path),
             Dialog::AccountData => {
                 let written = write_atomic(&path, account_data.unwrap_or_default().as_bytes());
                 match written {
@@ -1192,6 +1198,7 @@ impl App {
             self.validation.changed(self.scene.project());
             self.unsaved = true;
             self.autosave_stale = true;
+            self.check_roof_fit();
             // Guides are in the overlay.
             self.overlay_shown = None;
         }
@@ -1240,6 +1247,7 @@ impl App {
         let picked = self.tool.picked_nodes();
         let opening = self.selected_opening();
         self.cancel_gesture();
+        self.drop_roof_fit();
         self.tool = make(0.01);
         if let Some(fresh) = self.tool.opening_spec() {
             self.tool
@@ -2116,6 +2124,10 @@ impl App {
                 .map(|(a, b)| (p3(*a), p3(*b)))
                 .collect(),
         });
+        groups.push(OverlayLines {
+            color: PREVIEW_COLOR,
+            lines: self.roof_ghost(),
+        });
         if let Some(hit) = preview.snap {
             let at = p3(hit.snap.position);
             let eye = self.orbit.eye();
@@ -2371,6 +2383,8 @@ enum Dialog {
     ImportCloud,
     ImportFootprints,
     ImportDem,
+    /// A DSM to fit a roof to.
+    RoofDsm,
     /// An image for the Paint Bucket.
     ImportTexture,
     /// Saves the account data the server sent (Help > Account).
@@ -2528,6 +2542,10 @@ impl Dialog {
                 .save_file(),
             Dialog::ImportDem => window
                 .set_title(t("dialog.dem_title"))
+                .add_filter("GeoTIFF (.tif, .tiff)", &["tif", "tiff", "TIF", "TIFF"])
+                .pick_file(),
+            Dialog::RoofDsm => window
+                .set_title(t("dialog.dsm_title"))
                 .add_filter("GeoTIFF (.tif, .tiff)", &["tif", "tiff", "TIF", "TIFF"])
                 .pick_file(),
             Dialog::ImportTexture => window
@@ -2758,6 +2776,7 @@ impl App {
             egui::Panel::top("texture").show(ui, |ui| self.texture_row(ui));
         }
         self.part_rows(ui);
+        self.roof_fit_row(ui);
         egui::Panel::bottom("hint").show(ui, |ui| {
             ui.label(self.tool.hint());
         });

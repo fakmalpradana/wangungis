@@ -632,5 +632,22 @@
   "error.texture_size": "テクスチャの寸法は 0.0001 m から 1500 m の範囲にしてください。",
   "error.texture_position": "テクスチャの位置が範囲外です。",
   "error.texture_none": "この面にはテクスチャがありません。",
-  "error.texture_read": "画像を読み込めません：{0}"
+  "error.texture_read": "画像を読み込めません：{0}",
+  "dialog.dsm_title": "DSM (GeoTIFF) を選択",
+  "rooffit.title": "点から：",
+  "rooffit.cloud": "点群",
+  "rooffit.dsm": "DSM ファイル…",
+  "rooffit.reading": "点を読み込んで当てはめています…",
+  "rooffit.result": "{0}：軒の高さ z {1}、棟はその上 {2}",
+  "rooffit.quality": "RMSE {0}、中央値 {1}、{2} 点、被覆率 {3}%",
+  "rooffit.read": "{1} 点中 {0} 点を読み込み",
+  "rooffit.assumed_crs": "DSM に座標参照系がありません：EPSG:{0} とみなします",
+  "rooffit.apply": "適用",
+  "rooffit.applied": "点から屋根を作成しました。",
+  "rooffit.pick_first": "選択ツールで角柱を1つ選んでから屋根ツールに切り替えるか、その上面をクリックしてください。",
+  "rooffit.read_failed": "点を読み込めませんでした：{0}",
+  "error.roof_few_points": "この建物の上の点が少なすぎて屋根を当てはめられません。",
+  "error.roof_low_coverage": "点がこの建物のごく一部しか覆っていないため、屋根を当てはめられません。",
+  "error.roof_no_fit": "これらの点に合う屋根の種類がありません。",
+  "error.roof_fit_stale": "当てはめの後にソリッドか選択が変わりました。もう一度当てはめてください。"
 }

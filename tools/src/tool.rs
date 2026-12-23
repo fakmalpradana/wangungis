@@ -301,6 +301,8 @@ enum State {
         armed: Option<Armed>,
         /// Outline of the top face a click would pick.
         hover: Vec<(Point3, Point3)>,
+        /// What Select had picked, for a roof fitted to points.
+        picked: Option<(TileKey, NodeId)>,
     },
     /// The Window and Door tools.
     Opening {
@@ -1792,6 +1794,7 @@ impl Tool {
                 kind,
                 armed: None,
                 hover: Vec::new(),
+                picked: None,
             },
             aperture,
         )
@@ -1935,6 +1938,27 @@ impl Tool {
             State::Roof { kind, .. } => Some(kind),
             _ => None,
         }
+    }
+
+    /// What a roof fitted to points goes on: the clicked face's solid, or else
+    /// the one node Select had picked. `None` for any other tool.
+    pub fn roof_target(&self) -> Option<(TileKey, NodeId)> {
+        let State::Roof { armed, picked, .. } = &self.state else {
+            return None;
+        };
+        match armed.as_ref().map(|a| &a.target) {
+            Some(&Target::Solid { tile, source }) => Some((tile, NodeId::Object(source.object))),
+            _ => *picked,
+        }
+    }
+
+    /// Ends the Roof tool's gesture and takes `to` as its solid.
+    pub fn set_roof_target(&mut self, to: (TileKey, NodeId)) {
+        if let State::Roof { armed, picked, .. } = &mut self.state {
+            *armed = None;
+            *picked = Some(to);
+        }
+        self.preview = Preview::default();
     }
 
     /// What the Tape reads now, in meters.
@@ -2292,6 +2316,9 @@ impl Tool {
             return;
         };
         match &mut self.state {
+            State::Roof { picked, .. } => {
+                *picked = (nodes.len() == 1).then(|| (tile, nodes[0]));
+            }
             State::PushPull {
                 picked,
                 picked_lines,
@@ -3306,7 +3333,13 @@ impl Tool {
     fn handle_roof(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
         let aperture = self.aperture;
         let unit = self.unit;
-        let State::Roof { kind, armed, hover } = &mut self.state else {
+        let State::Roof {
+            kind,
+            armed,
+            hover,
+            picked,
+        } = &mut self.state
+        else {
             unreachable!("dispatched on state")
         };
         match input {
@@ -3330,6 +3363,8 @@ impl Tool {
                     if let Some(a) = Self::roof_pick(scene, ray) {
                         if *kind == RoofKind::Flat {
                             Self::commit_roof(scene, &a, *kind, 0.0, 0.0)?;
+                            // The solid picked may be gone: pick again.
+                            *picked = None;
                         } else {
                             *armed = Some(a);
                         }
@@ -3343,6 +3378,7 @@ impl Tool {
                     if *kind == RoofKind::Flat || a.distance >= MIN_LEN {
                         Self::commit_roof(scene, a, *kind, a.distance, 0.0)?;
                         *armed = None;
+                        *picked = None;
                     }
                 }
             },
@@ -3362,6 +3398,7 @@ impl Tool {
                 };
                 Self::commit_roof(scene, a, *kind, h, overhang)?;
                 *armed = None;
+                *picked = None;
             }
             Input::ClickAdd(_)
             | Input::LockAxis(_)

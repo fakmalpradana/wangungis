@@ -632,5 +632,22 @@
   "error.texture_size": "ขนาดเท็กซ์เจอร์ต้องอยู่ระหว่าง 0.0001 m ถึง 1500 m",
   "error.texture_position": "ตำแหน่งเท็กซ์เจอร์อยู่นอกช่วง",
   "error.texture_none": "หน้านี้ไม่มีเท็กซ์เจอร์",
-  "error.texture_read": "อ่านรูปไม่ได้: {0}"
+  "error.texture_read": "อ่านรูปไม่ได้: {0}",
+  "dialog.dsm_title": "เลือก DSM (GeoTIFF)",
+  "rooffit.title": "จากจุด:",
+  "rooffit.cloud": "พอยต์คลาวด์",
+  "rooffit.dsm": "ไฟล์ DSM…",
+  "rooffit.reading": "กำลังอ่านและจับคู่จุด…",
+  "rooffit.result": "{0}: ชายคาที่ z {1} สันหลังคาสูงขึ้นไป {2}",
+  "rooffit.quality": "RMSE {0}, มัธยฐาน {1}, {2} จุด, ครอบคลุม {3}%",
+  "rooffit.read": "อ่าน {0} จาก {1} จุด",
+  "rooffit.assumed_crs": "DSM ไม่ระบุระบบพิกัด: ถือว่าเป็น EPSG:{0}",
+  "rooffit.apply": "นำไปใช้",
+  "rooffit.applied": "ใส่หลังคาตามจุดแล้ว",
+  "rooffit.pick_first": "เลือกปริซึมหนึ่งชิ้นด้วยเครื่องมือเลือก แล้วใช้เครื่องมือหลังคา หรือคลิกหน้าด้านบน",
+  "rooffit.read_failed": "อ่านจุดไม่ได้: {0}",
+  "error.roof_few_points": "จุดเหนืออาคารนี้น้อยเกินไปสำหรับจับคู่หลังคา",
+  "error.roof_low_coverage": "จุดครอบคลุมอาคารนี้น้อยเกินไป จึงจับคู่หลังคาไม่ได้",
+  "error.roof_no_fit": "ไม่มีชนิดหลังคาใดเข้ากับจุดเหล่านี้",
+  "error.roof_fit_stale": "ของแข็งหรือการเลือกเปลี่ยนไปหลังจับคู่หลังคา โปรดจับคู่ใหม่"
 }
