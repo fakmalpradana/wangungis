@@ -654,5 +654,18 @@
   "error.roof_few_points": "この建物の上の点が少なすぎて屋根を当てはめられません。",
   "error.roof_low_coverage": "点がこの建物のごく一部しか覆っていないため、屋根を当てはめられません。",
   "error.roof_no_fit": "これらの点に合う屋根の種類がありません。",
-  "error.roof_fit_stale": "当てはめの後にソリッドか選択が変わりました。もう一度当てはめてください。"
+  "error.roof_fit_stale": "当てはめの後にソリッドか選択が変わりました。もう一度当てはめてください。",
+  "error.save_layers_failed": "プロジェクトは保存されましたが、フットプリントレイヤーの一覧は保存できませんでした: {0}",
+  "footprint.as_buildings": "建物（ソリッド）",
+  "footprint.as_layer": "レイヤー（LOD 0）",
+  "footprint.layer_unit": "レイヤーはファイルから読み直すため、図面の単位はファイルに記された単位（記載がなければメートル）にしてください。",
+  "layer.panel": "フットプリントレイヤー",
+  "layer.count": "ポリゴン {0} 個",
+  "layer.loading": "読み込み中…",
+  "layer.zoom": "ズーム",
+  "layer.remove": "取り外す",
+  "layer.remove_tip": "プロジェクトからのみ外します。元のファイルは削除されません。",
+  "layer.missing": "読み込めません: {0}",
+  "layer.added": "フットプリントレイヤー: ポリゴン {0} 個、スキップ {1} 個。",
+  "layer.failed": "レイヤー {0} を読み込めません: {1}"
 }

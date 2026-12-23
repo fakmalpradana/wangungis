@@ -654,5 +654,18 @@
   "error.roof_few_points": "Hay muy pocos puntos sobre este edificio para ajustar una cubierta.",
   "error.roof_low_coverage": "Los puntos cubren muy poco de este edificio para ajustar una cubierta.",
   "error.roof_no_fit": "Ningún tipo de cubierta se ajusta a estos puntos.",
-  "error.roof_fit_stale": "El sólido o la selección cambiaron después del ajuste. Vuelve a ajustar."
+  "error.roof_fit_stale": "El sólido o la selección cambiaron después del ajuste. Vuelve a ajustar.",
+  "error.save_layers_failed": "El proyecto se guardó, pero la lista de capas de huellas no: {0}",
+  "footprint.as_buildings": "Edificios (sólidos)",
+  "footprint.as_layer": "Capa (LOD 0)",
+  "footprint.layer_unit": "La capa se vuelve a leer de su archivo, así que la unidad del dibujo debe ser la que indica el archivo (metros si no indica ninguna).",
+  "layer.panel": "Capas de huellas",
+  "layer.count": "{0} polígonos",
+  "layer.loading": "Leyendo…",
+  "layer.zoom": "Acercar",
+  "layer.remove": "Desvincular",
+  "layer.remove_tip": "Solo del proyecto. El archivo de huellas no se borra.",
+  "layer.missing": "No se leyó: {0}",
+  "layer.added": "Capa de huellas: {0} polígonos, {1} omitidos.",
+  "layer.failed": "No se puede leer la capa {0}: {1}"
 }

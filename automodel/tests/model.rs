@@ -40,6 +40,9 @@ impl Work {
             points: 0,
             covered: 0,
             seconds: 0.0,
+            footprints: None,
+            skipped: Vec::new(),
+            unusable: 0,
         };
         write_json(&dir.join("project.json"), &info).unwrap();
         Work(dir)
@@ -85,6 +88,8 @@ fn building(id: u32, outer: Vec<[f64; 2]>) -> Building {
         iou: 1.0,
         density: 16.0,
         dropped: None,
+        footprint: false,
+        fields: Default::default(),
     }
 }
 

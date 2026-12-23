@@ -654,5 +654,18 @@
   "error.roof_few_points": "Quá ít điểm phía trên công trình này để khớp mái.",
   "error.roof_low_coverage": "Các điểm chỉ phủ một phần rất nhỏ công trình này nên không khớp được mái.",
   "error.roof_no_fit": "Không có loại mái nào khớp với các điểm này.",
-  "error.roof_fit_stale": "Khối đặc hoặc lựa chọn đã đổi sau khi khớp mái. Hãy khớp lại."
+  "error.roof_fit_stale": "Khối đặc hoặc lựa chọn đã đổi sau khi khớp mái. Hãy khớp lại.",
+  "error.save_layers_failed": "Đã lưu dự án, nhưng chưa lưu được danh sách lớp dấu chân: {0}",
+  "footprint.as_buildings": "Tòa nhà (khối đặc)",
+  "footprint.as_layer": "Lớp (LOD 0)",
+  "footprint.layer_unit": "Lớp được đọc lại từ tệp, nên đơn vị bản vẽ phải là đơn vị ghi trong tệp (mét nếu không ghi).",
+  "layer.panel": "Lớp dấu chân",
+  "layer.count": "{0} đa giác",
+  "layer.loading": "Đang đọc…",
+  "layer.zoom": "Thu phóng",
+  "layer.remove": "Gỡ",
+  "layer.remove_tip": "Chỉ gỡ khỏi dự án. Tệp dấu chân không bị xóa.",
+  "layer.missing": "Không đọc được: {0}",
+  "layer.added": "Lớp dấu chân: {0} đa giác, bỏ qua {1}.",
+  "layer.failed": "Không đọc được lớp {0}: {1}"
 }

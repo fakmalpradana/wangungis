@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use kernel::{InsertOptions, Transform};
 use serde::Serialize;
-use wangungis_io::cityjson::{export_cityjson_report, validate_project};
+use wangungis_io::cityjson::{
+    export_cityjson_lod0_report, export_cityjson_report, validate_project,
+};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::Project;
 use wangungis_tools::Scene;
@@ -23,6 +25,11 @@ pub struct Summary {
     /// Buildings in the project.
     pub count: usize,
     pub dropped: usize,
+    /// Footprint mode: footprints used, skipped by reason, and features of the
+    /// file that could not be used.
+    pub footprints: usize,
+    pub skipped: BTreeMap<String, usize>,
+    pub unusable: usize,
     /// Kept buildings with no level made yet: not in the project.
     pub unmodelled: Vec<u32>,
     pub footprint_area: f64,
@@ -58,6 +65,35 @@ fn with_suffix(out: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+/// One footprint as a GeoJSON feature in world coordinates, to 1 mm.
+fn feature(
+    info: &ProjectInfo,
+    id: u32,
+    outer: &[[f64; 2]],
+    holes: &[Vec<[f64; 2]>],
+    ground: f64,
+    mut props: BTreeMap<String, serde_json::Value>,
+) -> (u32, serde_json::Value) {
+    let mm = |v: f64| (v * 1000.0).round() / 1000.0;
+    let rings: Vec<Vec<[f64; 2]>> = std::iter::once(outer)
+        .chain(holes.iter().map(Vec::as_slice))
+        .map(|r| {
+            r.iter()
+                .chain(r.first())
+                .map(|p| [mm(p[0] + info.origin[0]), mm(p[1] + info.origin[1])])
+                .collect()
+        })
+        .collect();
+    props.insert("lod0_id".into(), id.into());
+    props.insert("ground_z".into(), mm(ground + info.origin[2]).into());
+    let feature = serde_json::json!({
+        "type": "Feature",
+        "properties": props,
+        "geometry": {"type": "Polygon", "coordinates": rings},
+    });
+    (id, feature)
+}
+
 /// The report of one level, if it was made.
 pub fn report(work: &Path, id: u32, lod: u8) -> Result<Option<LevelReport>> {
     let path = building_dir(work, id).join(format!("lod{lod}.json"));
@@ -76,9 +112,32 @@ pub fn assemble(work: &Path, out: &Path) -> Result<Summary> {
     let mut sum = Summary::default();
     let mut medians = Vec::new();
     let mut made = [0usize; 3];
+    // Id, rings and properties of every footprint, for `<out>.lod0.geojson`.
+    let mut lod0 = Vec::new();
+    if info.footprints.is_some() {
+        sum.footprints = info.buildings.len() + info.skipped.len();
+        sum.unusable = info.unusable;
+        for s in &info.skipped {
+            *sum.skipped.entry(s.reason.clone()).or_default() += 1;
+            let mut props = s.fields.clone();
+            props.insert("status".into(), "skipped".into());
+            props.insert("reason".into(), s.reason.clone().into());
+            props.insert("cover".into(), s.cover.into());
+            props.insert("points".into(), s.points.into());
+            lod0.push(feature(&info, s.id, &s.outer, &s.holes, s.ground, props));
+        }
+    }
     for &id in &info.buildings {
         let dir = building_dir(work, id);
         let b: Building = read_json(&dir.join("building.json"))?;
+        if info.footprints.is_some() {
+            let mut props = b.fields.clone();
+            props.insert("status".into(), "unmodelled".into());
+            props.insert("cover".into(), b.iou.into());
+            let points = (b.density * b.area).round() as u64;
+            props.insert("points".into(), points.into());
+            lod0.push(feature(&info, id, &b.outer, &b.holes, b.ground, props));
+        }
         if b.dropped.is_some() {
             sum.dropped += 1;
             continue;
@@ -112,6 +171,10 @@ pub fn assemble(work: &Path, out: &Path) -> Result<Summary> {
                 .map_err(|e| format!("building {id}: {e}"))?;
         }
         sum.count += 1;
+        // Its feature is the last one pushed: now it is in the project.
+        if let Some((_, f)) = lod0.last_mut().filter(|f| f.0 == id) {
+            f["properties"]["status"] = "modelled".into();
+        }
         sum.footprint_area += b.area;
         for (k, r) in reports.iter().enumerate() {
             let Some(r) = r else { continue };
@@ -165,7 +228,12 @@ pub fn assemble(work: &Path, out: &Path) -> Result<Summary> {
     codes.dedup();
     sum.problems = codes;
 
-    let (city, cityjson) = export_cityjson_report(&saved, None).map_err(failed)?;
+    let export = if info.footprints.is_some() {
+        export_cityjson_lod0_report
+    } else {
+        export_cityjson_report
+    };
+    let (city, cityjson) = export(&saved, None).map_err(failed)?;
     sum.cityjson_skipped = cityjson.skipped;
     let city_path = with_suffix(out, ".city.json");
     std::fs::write(&city_path, city)?;
@@ -180,7 +248,28 @@ pub fn assemble(work: &Path, out: &Path) -> Result<Summary> {
     let cloud_path = with_suffix(out, ".hew.pointcloud.json");
     write_json(&cloud_path, &cloud)?;
 
-    for path in [&hew, &cloud_path, &city_path] {
+    let mut written = vec![hew, cloud_path, city_path];
+    if info.footprints.is_some() {
+        lod0.sort_by_key(|f| f.0);
+        let features: Vec<_> = lod0.into_iter().map(|f| f.1).collect();
+        let geojson = with_suffix(out, ".lod0.geojson");
+        let crs = format!("urn:ogc:def:crs:EPSG::{}", info.epsg);
+        let all = serde_json::json!({
+            "type": "FeatureCollection",
+            "crs": {"type": "name", "properties": {"name": crs}},
+            "features": features,
+        });
+        std::fs::write(&geojson, serde_json::to_vec(&all)?)?;
+        let layers = with_suffix(out, ".hew.footprints.json");
+        let name = geojson.file_name().unwrap_or_default().to_string_lossy();
+        write_json(
+            &layers,
+            &serde_json::json!({"layers": [{"path": name, "visible": true, "epsg": info.epsg}]}),
+        )?;
+        written.extend([geojson, layers]);
+    }
+
+    for path in &written {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         sum.files
             .insert(name.into_owned(), std::fs::metadata(path)?.len());

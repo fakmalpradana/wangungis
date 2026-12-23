@@ -62,6 +62,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 
 **Building footprints**
 - Import GeoJSON, Shapefile and DXF polygons as LOD1 blocks (File > Import building footprints), with height from an attribute or a fixed value, reprojected to the project CRS, in one undo step
+- Or show them as a light layer (LOD0): outlines and fill only, for thousands of footprints at once
 - Entity Info panel lists the attributes of the selected building
 
 **Files**

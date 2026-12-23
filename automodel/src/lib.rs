@@ -8,10 +8,12 @@
 //! `points.bin`, `lod1.hew`, `lod1.json`, and the same for 2 and 3.
 
 pub mod assemble;
+pub mod footprints;
 pub mod model;
 pub mod segment;
 pub mod shape;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -40,6 +42,32 @@ pub struct ProjectInfo {
     pub points: u64,
     pub covered: u64,
     pub seconds: f64,
+    /// Footprint mode: the file the outlines came from, absolute.
+    #[serde(default)]
+    pub footprints: Option<PathBuf>,
+    /// Footprint mode: footprints that were not modelled, in id order.
+    #[serde(default)]
+    pub skipped: Vec<Skipped>,
+    /// Footprint mode: features of the file that could not be used at all.
+    #[serde(default)]
+    pub unusable: usize,
+}
+
+/// A footprint without enough building points.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Skipped {
+    pub id: u32,
+    /// "no points" or "few points".
+    pub reason: String,
+    /// Class 6 points inside it.
+    pub points: u64,
+    /// Share of its 0.5 m cells that hold one.
+    pub cover: f64,
+    pub area: f64,
+    pub ground: f64,
+    pub outer: Vec<[f64; 2]>,
+    pub holes: Vec<Vec<[f64; 2]>>,
+    pub fields: BTreeMap<String, serde_json::Value>,
 }
 
 /// What a footprint was made as.
@@ -80,11 +108,31 @@ pub struct Building {
     pub roof_top: f64,
     pub area: f64,
     /// Overlap of the outline with the building's cells (intersection over union).
+    /// Of a footprint: the share of its 0.5 m cells that hold a class 6 point.
     pub iou: f64,
     /// Roof points inside the outline per square meter.
     pub density: f64,
     /// Why it is left out, if it is.
     pub dropped: Option<String>,
+    /// The outline is a footprint from a file, used exactly as it is.
+    #[serde(default)]
+    pub footprint: bool,
+    /// The attributes of that footprint.
+    #[serde(default)]
+    pub fields: BTreeMap<String, serde_json::Value>,
+}
+
+/// Refuses to drop or reshape a footprint building.
+pub fn check_editable(b: &Building) -> Result<()> {
+    if b.footprint {
+        return Err(format!(
+            "building {} comes from a footprint: a footprint with building points is always \
+             modelled and keeps its outline",
+            b.id
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// `<work>/b/<id>/lod<n>.json`: how one level came out.

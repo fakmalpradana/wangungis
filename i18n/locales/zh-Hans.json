@@ -654,5 +654,18 @@
   "error.roof_few_points": "该建筑上方的点太少，无法拟合屋顶。",
   "error.roof_low_coverage": "点只覆盖了该建筑的一小部分，无法拟合屋顶。",
   "error.roof_no_fit": "没有任何屋顶类型与这些点吻合。",
-  "error.roof_fit_stale": "屋顶拟合后实体或选择已改变。请重新拟合。"
+  "error.roof_fit_stale": "屋顶拟合后实体或选择已改变。请重新拟合。",
+  "error.save_layers_failed": "项目已保存，但轮廓图层列表未保存：{0}",
+  "footprint.as_buildings": "建筑（实体）",
+  "footprint.as_layer": "图层（LOD 0）",
+  "footprint.layer_unit": "图层会从文件重新读取，因此绘图单位必须是文件中声明的单位（未声明时为米）。",
+  "layer.panel": "轮廓图层",
+  "layer.count": "{0} 个多边形",
+  "layer.loading": "正在读取…",
+  "layer.zoom": "缩放到",
+  "layer.remove": "移除",
+  "layer.remove_tip": "仅从项目中移除。轮廓文件不会被删除。",
+  "layer.missing": "未读取：{0}",
+  "layer.added": "轮廓图层：{0} 个多边形，跳过 {1} 个。",
+  "layer.failed": "无法读取图层 {0}：{1}"
 }

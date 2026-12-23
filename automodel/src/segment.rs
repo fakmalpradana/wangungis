@@ -81,13 +81,39 @@ pub fn segment(las: &Path, work: &Path) -> Result<ProjectInfo> {
     let start = Instant::now();
     let las = std::path::absolute(las)?;
     std::fs::create_dir_all(work)?;
-    let (cloud, epsg, origin, points) = read(&las, &work.join("survey.wpc"))?;
+    let (cloud, epsg, origin, points) = read(&las, &work.join("survey.wpc"), None)?;
     let found = find(&cloud)?;
     drop(cloud);
 
     found.raster.save(work)?;
+    let ids = write_buildings(work, &found.buildings)?;
+    let info = ProjectInfo {
+        las,
+        epsg,
+        origin,
+        buildings: ids,
+        points,
+        covered: found.covered,
+        seconds: start.elapsed().as_secs_f64(),
+        footprints: None,
+        skipped: Vec::new(),
+        unusable: 0,
+    };
+    write_json(&work.join("project.json"), &info)?;
+    eprintln!(
+        "{} buildings, {} regions left out, {:.1} m2 of outlines overlap",
+        info.buildings.len(),
+        found.dropped,
+        overlap(found.buildings.iter().map(|b| &b.0))
+    );
+    Ok(info)
+}
+
+/// Writes every b/<id>/{building.json, points.bin}, without older levels.
+/// Returns the ids.
+pub(crate) fn write_buildings(work: &Path, buildings: &[(Building, Vec<Pt>)]) -> Result<Vec<u32>> {
     let mut ids = Vec::new();
-    for (building, near) in &found.buildings {
+    for (building, near) in buildings {
         let dir = building_dir(work, building.id);
         std::fs::create_dir_all(&dir)?;
         for lod in 1..=3 {
@@ -102,30 +128,23 @@ pub fn segment(las: &Path, work: &Path) -> Result<ProjectInfo> {
         write_points(work, building.id, near)?;
         ids.push(building.id);
     }
-    let info = ProjectInfo {
-        las,
-        epsg,
-        origin,
-        buildings: ids,
-        points,
-        covered: found.covered,
-        seconds: start.elapsed().as_secs_f64(),
-    };
-    write_json(&work.join("project.json"), &info)?;
-    eprintln!(
-        "{} buildings, {} regions left out, {:.1} m2 of outlines overlap",
-        info.buildings.len(),
-        found.dropped,
-        overlap(found.buildings.iter().map(|b| &b.0))
-    );
-    Ok(info)
+    Ok(ids)
 }
 
 /// The cloud through the import cache, with its EPSG, origin and class 6 count.
-fn read(las: &Path, cache: &Path) -> Result<(Cloud, u32, [f64; 3], u64)> {
+/// `fallback` is the EPSG code of a cloud that has none.
+pub(crate) fn read(
+    las: &Path,
+    cache: &Path,
+    fallback: Option<u32>,
+) -> Result<(Cloud, u32, [f64; 3], u64)> {
     import_las(las, cache, None, &Progress::default())?;
     let mut file = CloudFile::open(cache)?;
-    let epsg = file.info.epsg.ok_or("the cloud has no EPSG code")?;
+    let epsg = file
+        .info
+        .epsg
+        .or(fallback)
+        .ok_or("the cloud has no EPSG code")?;
     let origin = [file.info.min[0].floor(), file.info.min[1].floor(), 0.0];
     let mut cloud = Cloud::default();
     for n in 0..file.info.chunks.len() {
@@ -168,30 +187,8 @@ pub fn find(cloud: &Cloud) -> Result<Found> {
             cells[id - 1].push(i);
         }
     }
-    // Roof points in cell order: `by_cell[first[i]..first[i + 1]]` are on cell `i`.
-    let cell_of = |q: &Pt| raster.at([q.p[0] as f64, q.p[1] as f64]);
-    let mut first = vec![0usize; n + 1];
-    for q in &cloud.roof {
-        if let Some(i) = cell_of(q) {
-            first[i + 1] += 1;
-        }
-    }
-    for i in 0..n {
-        first[i + 1] += first[i];
-    }
-    let mut by_cell = vec![0u32; first[n]];
-    let mut next = first.clone();
-    for (k, q) in cloud.roof.iter().enumerate() {
-        if let Some(i) = cell_of(q) {
-            by_cell[next[i]] = k as u32;
-            next[i] += 1;
-        }
-    }
-    let at = |i: usize| {
-        by_cell[first[i]..first[i + 1]]
-            .iter()
-            .map(|&k| cloud.roof[k as usize])
-    };
+    let by_cell = ByCell::new(&raster, &cloud.roof);
+    let at = |i: usize| by_cell.on(i).iter().map(|&k| cloud.roof[k as usize]);
 
     let blocks = shape::block_directions(&raster, &cells);
     let outline_of = |k: usize| {
@@ -231,7 +228,7 @@ pub fn find(cloud: &Cloud) -> Result<Found> {
     let covered = buildings
         .iter()
         .flat_map(|b| &cells[b.id as usize - 1])
-        .map(|&i| (first[i + 1] - first[i]) as u64)
+        .map(|&i| by_cell.on(i).len() as u64)
         .sum();
     let buildings = buildings
         .into_iter()
@@ -252,6 +249,43 @@ pub fn find(cloud: &Cloud) -> Result<Found> {
         dropped,
         covered,
     })
+}
+
+/// Roof points by the cell they are on.
+pub(crate) struct ByCell {
+    /// `point[first[i]..first[i + 1]]` are on cell `i`.
+    first: Vec<usize>,
+    point: Vec<u32>,
+}
+
+impl ByCell {
+    pub(crate) fn new(raster: &Raster, roof: &[Pt]) -> ByCell {
+        let n = raster.w * raster.h;
+        let cell_of = |q: &Pt| raster.at([q.p[0] as f64, q.p[1] as f64]);
+        let mut first = vec![0usize; n + 1];
+        for q in roof {
+            if let Some(i) = cell_of(q) {
+                first[i + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            first[i + 1] += first[i];
+        }
+        let mut point = vec![0u32; first[n]];
+        let mut next = first.clone();
+        for (k, q) in roof.iter().enumerate() {
+            if let Some(i) = cell_of(q) {
+                point[next[i]] = k as u32;
+                next[i] += 1;
+            }
+        }
+        ByCell { first, point }
+    }
+
+    /// Indices of the roof points on cell `i`.
+    pub(crate) fn on(&self, i: usize) -> &[u32] {
+        &self.point[self.first[i]..self.first[i + 1]]
+    }
 }
 
 /// An outline that lies on a larger one follows its own cells instead (`free`);
@@ -329,7 +363,11 @@ fn for_inside(b: &Building, mut f: impl FnMut((i32, i32))) {
 }
 
 /// The roof points inside the outline grown by [`GROW`].
-fn near<I: Iterator<Item = Pt>>(r: &Raster, b: &Building, at: impl Fn(usize) -> I) -> Vec<Pt> {
+pub(crate) fn near<I: Iterator<Item = Pt>>(
+    r: &Raster,
+    b: &Building,
+    at: impl Fn(usize) -> I,
+) -> Vec<Pt> {
     let mut lo = [f64::MAX; 2];
     let mut hi = [f64::MIN; 2];
     for p in &b.outer {
@@ -368,7 +406,7 @@ pub fn overlap<'a>(buildings: impl Iterator<Item = &'a Building>) -> f64 {
 }
 
 /// Cells with the highest roof height, the ground and the flags.
-fn rasterize(cloud: &Cloud) -> Result<Raster> {
+pub(crate) fn rasterize(cloud: &Cloud) -> Result<Raster> {
     let all = || {
         let xy = |p: &[f32; 3]| [p[0], p[1]];
         (cloud.roof.iter().map(move |q| xy(&q.p)))
@@ -973,6 +1011,8 @@ mod tests {
             iou: 1.0,
             density: 1.0,
             dropped: None,
+            footprint: false,
+            fields: BTreeMap::new(),
         }
     }
 

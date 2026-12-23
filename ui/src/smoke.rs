@@ -6764,3 +6764,291 @@ fn zoom_to_selection_and_toward_the_cursor() {
         .sqrt();
     assert!(away < 2.0, "{away}");
 }
+
+// ------------------------------------------------------------ footprint layers
+
+fn settle_layers(d: &mut Driver) {
+    let start = std::time::Instant::now();
+    loop {
+        d.frame(vec![]);
+        if !d.app.layers.iter().any(|l| l.loading()) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 120, "layers did not load");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // What came in shows, and zoom extents has run.
+    d.frame(vec![]);
+}
+
+/// Picks `file` as a layer and answers the CRS window of a blank project.
+fn import_layer(d: &mut Driver, file: &Path) {
+    pick_footprints(d, file);
+    assert_eq!(d.app.error, None);
+    d.app.footprint_dialog.as_mut().unwrap().layer = true;
+    d.app.footprint_ok();
+    if d.app.crs_dialog.is_some() {
+        d.app.crs_ok();
+    }
+    settle_layers(d);
+}
+
+/// Pixels the blue fill tints.
+fn blue_pixels(d: &Driver) -> usize {
+    let (_, _, px) = d.pixels();
+    px.chunks(4)
+        // A tint over the background, not the saturated blue of the z axis.
+        .filter(|p| p[0] > 150 && i32::from(p[2]) - i32::from(p[0]) > 30)
+        .count()
+}
+
+/// Squares in EPSG:32650: `n` of them, 10 m wide, in rows of 200, with `props`.
+fn write_utm50(path: &Path, n: usize, props: &str) {
+    let features: Vec<String> = (0..n)
+        .map(|i| {
+            let x = 555_000.123 + (i % 200) as f64 * 15.0;
+            let y = 14_000.456 + (i / 200) as f64 * 15.0;
+            format!(
+                r#"{{"type":"Feature","properties":{props},"geometry":{{"type":"Polygon","coordinates":[[[{x},{y}],[{},{y}],[{},{}],[{x},{}],[{x},{y}]]]}}}}"#,
+                x + 10.0,
+                x + 10.0,
+                y + 10.0,
+                y + 10.0
+            )
+        })
+        .collect();
+    let text = format!(
+        r#"{{"type":"FeatureCollection","crs":{{"type":"name","properties":{{"name":"urn:ogc:def:crs:EPSG::32650"}}}},"features":[{}]}}"#,
+        features.join(",")
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_footprint_layer_from_import_to_reopen() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("layer");
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+    import_layer(&mut d, &file);
+
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32749);
+    // No scene object, nothing to undo.
+    assert_eq!(solids(&d), 0);
+    assert!(!d.app.scene.can_undo() && d.app.unsaved);
+    let layer = &d.app.layers[0];
+    assert_eq!(layer.name(), "bangunan.geojson");
+    // The file names it itself.
+    assert_eq!(layer.epsg, None);
+    let data = layer.data.as_ref().unwrap();
+    assert_eq!((data.polygons.len(), data.skipped), (3, 1));
+    assert_eq!(data.mesh.triangle_count(), 6);
+    assert!(blue_pixels(&d) > 200, "{}", blue_pixels(&d));
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.text.contains("3 poligon"), "{}", d.text);
+
+    let project = dir.join("kota.hew");
+    d.app.save_to(&project);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.unsaved);
+    let companion = layers::companion_path(&project);
+    let text = std::fs::read_to_string(&companion).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({"layers": [{"path": "bangunan.geojson", "visible": true, "epsg": null}]})
+    );
+
+    let id = d.app.layers[0].id;
+    d.app.set_layer_visible(id, false);
+    d.frame(vec![]);
+    assert_eq!(blue_pixels(&d), 0);
+    assert!(d.app.unsaved && d.app.bounds().is_none());
+    d.app.save_to(&project);
+
+    d.app.new_project();
+    assert!(d.app.layers.is_empty());
+    d.app.open_path(&project);
+    settle_layers(&mut d);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.unsaved && !d.app.layers[0].visible);
+    assert_eq!(blue_pixels(&d), 0);
+    let id = d.app.layers[0].id;
+    d.app.set_layer_visible(id, true);
+    // Zoom extents and zoom to the layer both frame it.
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    assert!(blue_pixels(&d) > 200);
+    d.app.orbit = Orbit::default();
+    d.app.zoom_layer(id);
+    d.frame(vec![]);
+    assert!(blue_pixels(&d) > 200);
+
+    d.app.remove_layer(id);
+    d.frame(vec![]);
+    assert_eq!(blue_pixels(&d), 0);
+    d.app.save_to(&project);
+    assert_eq!(d.app.error, None);
+    assert!(!companion.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Far from the CRS's zero the millimeters stay, and `ground_z` is the height.
+#[test]
+fn a_footprint_layer_keeps_millimeters_and_ground_z() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("layer-z");
+    let file = dir.join("tapak.geojson");
+    write_utm50(&file, 1, r#"{"ground_z":12.5}"#);
+    import_layer(&mut d, &file);
+
+    let origin = d.app.scene.project().origin.unwrap();
+    assert_eq!(origin.epsg, 32650);
+    let data = d.app.layers[0].data.as_ref().unwrap();
+    let p = &data.polygons[0];
+    assert_eq!(p.z, 12.5 - origin.origin[2]);
+    let lowest = |k: usize| p.outer.iter().map(|v| v[k]).fold(f64::MAX, f64::min);
+    assert!((lowest(0) + origin.origin[0] - 555_000.123).abs() < 1e-6);
+    assert!((lowest(1) + origin.origin[1] - 14_000.456).abs() < 1e-6);
+    let (lo, hi) = data.mesh.bounds().unwrap();
+    assert!((hi[0] - lo[0] - 10.0).abs() < 1e-3, "{lo:?} {hi:?}");
+    assert!((lo[0] - lowest(0)).abs() < 1e-3 && (lo[2] - 12.5).abs() < 1e-3);
+
+    // Text and a missing property mean 0.
+    let text = dir.join("teks.geojson");
+    write_utm50(&text, 1, r#"{"ground_z":"12.5"}"#);
+    import_layer(&mut d, &text);
+    assert_eq!(d.app.layers[1].data.as_ref().unwrap().polygons[0].z, 0.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_footprint_layer_that_cannot_be_read_is_kept_and_recovery_brings_layers_back() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("layer-hilang");
+    let file = dir.join("tapak.geojson");
+    write_utm50(&file, 2, "{}");
+    let auto = dir.join("autosave.bin");
+    d.app.autosave = Some(auto.clone());
+    import_layer(&mut d, &file);
+    d.app.autosaved_at = -1e9;
+    d.frame(vec![]);
+    assert!(layers::companion_path(&auto).exists());
+
+    let project = dir.join("kota.hew");
+    d.app.save_to(&project);
+    // A save takes the autosave away, its layer list included.
+    assert!(!layers::companion_path(&auto).exists());
+
+    d.app.autosave_stale = true;
+    d.app.autosaved_at = -1e9;
+    d.frame(vec![]);
+    d.app.new_project();
+    d.app.recover();
+    settle_layers(&mut d);
+    assert_eq!(d.app.error, None);
+    assert!(d.app.layers[0].data.is_some() && d.app.unsaved);
+    d.app.drop_autosave();
+    assert!(!layers::companion_path(&auto).exists());
+
+    // The source went away: a message, the project opens, and saving keeps it.
+    std::fs::remove_file(&file).unwrap();
+    d.app.open_path(&project);
+    settle_layers(&mut d);
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(e.contains("tapak.geojson"), "{e}");
+    assert_eq!(d.app.source.path.as_deref(), Some(project.as_path()));
+    assert!(d.app.layers[0].data.is_none());
+    d.frame(vec![]);
+    assert!(d.text.contains("Tidak terbaca"), "{}", d.text);
+    d.app.save_to(&project);
+    let companion = layers::companion_path(&project);
+    let text = std::fs::read_to_string(&companion).unwrap();
+    assert!(text.contains("tapak.geojson"), "{text}");
+
+    // A broken list: a message, the project opens, and saving leaves the file.
+    std::fs::write(&companion, "{ rusak").unwrap();
+    d.app.open_path(&project);
+    let e = d.app.error.clone().unwrap_or_default();
+    assert!(e.contains("footprints.json"), "{e}");
+    assert!(d.app.layers.is_empty() && d.app.scene.project().origin.is_some());
+    d.app.save_to(&project);
+    assert_eq!(std::fs::read_to_string(&companion).unwrap(), "{ rusak");
+
+    // Saving a layer over it puts it aside.
+    d.app.layers.push(layers::FootprintLayer::missing(&file));
+    d.app.save_to(&project);
+    assert_eq!(d.app.error, None);
+    let aside = companion.with_extension("json.bak");
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ rusak");
+    assert!(
+        std::fs::read_to_string(&companion)
+            .unwrap()
+            .contains("tapak.geojson")
+    );
+
+    // As wangungis-automodel may write it: no epsg, so the file's own CRS.
+    write_utm50(&file, 2, "{}");
+    std::fs::write(
+        &companion,
+        r#"{"layers":[{"path":"tapak.geojson","visible":true}]}"#,
+    )
+    .unwrap();
+    d.app.open_path(&project);
+    settle_layers(&mut d);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.layers[0].data.as_ref().unwrap().polygons.len(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn twenty_thousand_footprints_load_as_a_layer() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("layer-banyak");
+    let file = dir.join("kota.geojson");
+    write_utm50(&file, 20_000, "{}");
+    let start = std::time::Instant::now();
+    import_layer(&mut d, &file);
+    eprintln!("20000 footprints: {:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 90);
+    let data = d.app.layers[0].data.as_ref().unwrap();
+    assert_eq!(data.polygons.len(), 20_000);
+    assert_eq!(data.mesh.triangle_count(), 40_000);
+    assert_eq!(solids(&d), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The real file, when it is here: `cargo test -- --ignored --nocapture real_footprint`.
+#[test]
+#[ignore]
+fn real_footprint_layer_numbers() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/bontang-lod/tapak-rapi.geojson");
+    if !file.exists() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    pick_footprints(&mut d, &file);
+    let read = start.elapsed();
+    d.app.footprint_dialog.as_mut().unwrap().layer = true;
+    d.app.footprint_ok();
+    d.app.crs_ok();
+    settle_layers(&mut d);
+    let data = d.app.layers[0].data.as_ref().unwrap();
+    eprintln!(
+        "read {read:?}, total {:?}: {} polygons, {} skipped, {} triangles, {} blue px",
+        start.elapsed(),
+        data.polygons.len(),
+        data.skipped,
+        data.mesh.triangle_count(),
+        blue_pixels(&d)
+    );
+}

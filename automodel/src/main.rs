@@ -6,17 +6,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wangungis_automodel::assemble::{assemble, report};
+use wangungis_automodel::footprints::segment_footprints;
 use wangungis_automodel::model::{Options, Style, level};
 use wangungis_automodel::segment::segment;
 use wangungis_automodel::shape::{Raster, reshape};
 use wangungis_automodel::{
-    Building, LevelReport, ProjectInfo, Result, Shape, building_dir, read_json, read_points,
-    write_json,
+    Building, LevelReport, ProjectInfo, Result, Shape, building_dir, check_editable, read_json,
+    read_points, write_json,
 };
 use wangungis_lod::RoofKind;
 
 const HELP: &str = "wangungis-automodel: buildings in LOD 1, 2 and 3 from a classified point cloud
   segment <las> <work>                 find the buildings
+      --footprints FILE    outlines from GeoJSON or Shapefile: a footprint with
+                           building points is always modelled, others are skipped
   lod <1|2|3> <work> <ids> [options]   model them; ids: 12,15-40 or all
       --jobs N             threads (default 4)
       --roof flat|shed|gable|hip|mansard
@@ -25,7 +28,7 @@ const HELP: &str = "wangungis-automodel: buildings in LOD 1, 2 and 3 from a clas
       --door-side I        outline side that gets the door
   show <work> <ids>                    reports so far, flagged first
   reshape <work> <id> <rect|ortho|free>
-  drop <work> <id> <reason...>         leave a building out
+  drop <work> <id> <reason...>         leave a building out (not a footprint one)
   keep <work> <id>                     take it back
   assemble <work> <out without extension>";
 
@@ -43,9 +46,15 @@ fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["help" | "-h" | "--help", ..] => println!("{HELP}"),
-        ["segment", las, work] => {
+        ["segment", las, work, rest @ ..] => {
             let work = Path::new(work);
-            let info = segment(Path::new(las), work)?;
+            let info = match rest {
+                [] => segment(Path::new(las), work)?,
+                ["--footprints", file] => {
+                    segment_footprints(Path::new(las), work, Path::new(file))?
+                }
+                _ => return Err(format!("unknown option\n{HELP}").into()),
+            };
             // Levels made for an earlier segmentation belong to other outlines.
             for &id in &info.buildings {
                 remove_levels(work, id)?;
@@ -193,6 +202,9 @@ fn remove_levels(work: &Path, id: u32) -> Result<()> {
 
 fn mark(work: &Path, id: u32, reason: Option<String>) -> Result<()> {
     let mut b = building(work, id)?;
+    if reason.is_some() {
+        check_editable(&b)?;
+    }
     println!("{id} {}", if reason.is_some() { "dropped" } else { "kept" });
     b.dropped = reason;
     write_json(&building_dir(work, id).join("building.json"), &b)

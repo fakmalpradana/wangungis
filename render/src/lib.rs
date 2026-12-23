@@ -38,6 +38,7 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location
 @fragment fn fs_edge() -> @location(0) vec4<f32> { return vec4<f32>(0.1, 0.1, 0.1, 1.0); }
 // Overlay lines carry their flat color in the `light` slot of the uniform.
 @fragment fn fs_overlay() -> @location(0) vec4<f32> { return vec4<f32>(u.light.xyz, 1.0); }
+@fragment fn fs_layer() -> @location(0) vec4<f32> { return vec4<f32>(0.15, 0.45, 0.85, 0.25); }
 "#;
 
 /// Point cloud chunks: one quad per point, its corners from the vertex index. The
@@ -393,6 +394,140 @@ impl TileMesh {
     }
 }
 
+/// One polygon of a flat layer, project-local, at height `z`. Rings have no
+/// closing duplicate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerPolygon {
+    pub outer: Vec<[f64; 2]>,
+    pub holes: Vec<Vec<[f64; 2]>>,
+    pub z: f64,
+}
+
+/// A static batch of flat polygons: outlines and a fill, as `f32` around one
+/// center (RTC). Built once, uploaded with [`Renderer::set_layer`].
+// ponytail: one center per layer, 4 mm at 50 km from it; per tile if layers get wider.
+pub struct LayerMesh {
+    origin: [f64; 3],
+    /// Triangle list.
+    fill: Vec<[f32; 3]>,
+    /// Line list.
+    lines: Vec<[f32; 3]>,
+}
+
+impl LayerMesh {
+    /// Hew triangulates each polygon. One it cannot take keeps just its outline.
+    pub fn new(polygons: &[LayerPolygon]) -> Self {
+        let mut bounds = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in polygons {
+            for v in &p.outer {
+                for (k, x) in [v[0], v[1], p.z].into_iter().enumerate() {
+                    bounds.0[k] = bounds.0[k].min(x);
+                    bounds.1[k] = bounds.1[k].max(x);
+                }
+            }
+        }
+        let origin: [f64; 3] = std::array::from_fn(|k| {
+            let mid = (bounds.0[k] + bounds.1[k]) / 2.0;
+            if mid.is_finite() { mid.round() } else { 0.0 }
+        });
+        let mut mesh = LayerMesh {
+            origin,
+            fill: Vec::new(),
+            lines: Vec::new(),
+        };
+        for p in polygons {
+            let z = (p.z - origin[2]) as f32;
+            let at = |v: [f64; 2]| [(v[0] - origin[0]) as f32, (v[1] - origin[1]) as f32, z];
+            for ring in std::iter::once(&p.outer).chain(&p.holes) {
+                for k in 0..ring.len() {
+                    mesh.lines
+                        .extend([at(ring[k]), at(ring[(k + 1) % ring.len()])]);
+                }
+            }
+            mesh.push_fill(p);
+        }
+        mesh
+    }
+
+    /// As [`TileMesh::push_region`]: a throwaway sheet object, without the
+    /// triangles that fall in a hole.
+    fn push_fill(&mut self, p: &LayerPolygon) {
+        let Some(&first) = p.outer.first() else {
+            return;
+        };
+        // Around the polygon's own first point, so `f32` out of Hew stays fine.
+        let local = |v: &[f64; 2]| kernel::Point3::new(v[0] - first[0], v[1] - first[1], 0.0);
+        let outer: Vec<_> = p.outer.iter().map(local).collect();
+        let ring = (0..outer.len()).collect();
+        let Ok(mut sheet) = kernel::Object::from_polygons(&outer, &[ring]) else {
+            return;
+        };
+        let Some(face) = sheet.faces().keys().next() else {
+            return;
+        };
+        for hole in &p.holes {
+            let hole: Vec<_> = hole.iter().map(local).collect();
+            if sheet.split_face_inner(face, &hole).is_err() {
+                return;
+            }
+        }
+        let Ok(t) = tessellate::tessellate(&sheet, &kernel::MaterialPalette::default()) else {
+            return;
+        };
+        let shift = [first[0] - self.origin[0], first[1] - self.origin[1]];
+        let z = (p.z - self.origin[2]) as f32;
+        for tri in t.indices.chunks(3) {
+            let v: [[f64; 2]; 3] = std::array::from_fn(|k| {
+                let i = tri[k] as usize * 3;
+                [f64::from(t.positions[i]), f64::from(t.positions[i + 1])]
+            });
+            let c = [
+                (v[0][0] + v[1][0] + v[2][0]) / 3.0 + first[0],
+                (v[0][1] + v[1][1] + v[2][1]) / 3.0 + first[1],
+            ];
+            if p.holes.iter().any(|h| in_ring(c, h)) {
+                continue;
+            }
+            self.fill
+                .extend(v.map(|v| [(v[0] + shift[0]) as f32, (v[1] + shift[1]) as f32, z]));
+        }
+    }
+
+    /// Triangles in the fill.
+    pub fn triangle_count(&self) -> usize {
+        self.fill.len() / 3
+    }
+
+    /// The box around the outlines, project-local. `None` when empty.
+    pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let mut it = self
+            .lines
+            .iter()
+            .map(|p| std::array::from_fn::<f64, 3, _>(|k| self.origin[k] + f64::from(p[k])));
+        let first = it.next()?;
+        Some(it.fold((first, first), |(lo, hi), p| {
+            (
+                std::array::from_fn(|k| lo[k].min(p[k])),
+                std::array::from_fn(|k| hi[k].max(p[k])),
+            )
+        }))
+    }
+}
+
+/// Even-odd point in polygon.
+fn in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    for k in 0..ring.len() {
+        let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 /// Perspective camera in project-local `f64` coordinates (z up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -557,6 +692,21 @@ pub struct OverlayLines {
     pub lines: Vec<([f64; 3], [f64; 3])>,
 }
 
+/// Vertices per buffer of a layer: whole triangles and lines, 72 MB, under the
+/// smallest limit a device may have (256 MiB).
+const LAYER_CHUNK: usize = 6_000_000;
+
+/// A [`LayerMesh`] on the GPU.
+struct Layer {
+    id: u32,
+    origin: [f64; 3],
+    /// Buffers of at most [`LAYER_CHUNK`] vertices, with their counts.
+    fill: Vec<(wgpu::Buffer, u32)>,
+    lines: Vec<(wgpu::Buffer, u32)>,
+    ub: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
 struct Overlay {
     origin: [f64; 3],
     color: [f32; 3],
@@ -585,6 +735,8 @@ pub struct Renderer {
     tri: wgpu::RenderPipeline,
     edge: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
+    flat: wgpu::RenderPipeline,
+    layers: Vec<Layer>,
     bgl: wgpu::BindGroupLayout,
     textured: wgpu::RenderPipeline,
     image_bgl: wgpu::BindGroupLayout,
@@ -716,6 +868,37 @@ impl Renderer {
                 bias: Default::default(),
             }),
         );
+        // Blended, seen from both sides, no depth written. Faces are biased back,
+        // so a fill lying in a ground face wins without a bias of its own.
+        let flat = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("layer"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_edge"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &edge_attrs,
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_layer"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: depth(false, Default::default()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let cloud_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cloud"),
             source: wgpu::ShaderSource::Wgsl(CLOUD_SHADER.into()),
@@ -836,6 +1019,8 @@ impl Renderer {
             tri,
             edge,
             over,
+            flat,
+            layers: Vec::new(),
             bgl,
             tiles: Vec::new(),
             overlays: Vec::new(),
@@ -944,6 +1129,39 @@ impl Renderer {
             textured,
         });
         self.images.evict();
+    }
+
+    /// Uploads the flat layer `id`, replacing the one there.
+    pub fn set_layer(&mut self, device: &wgpu::Device, id: u32, mesh: &LayerMesh) {
+        let buf = |points: &[[f32; 3]]| {
+            let one = |part: &[[f32; 3]]| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("layer"),
+                    contents: bytemuck::cast_slice(part),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buffer, part.len() as u32)
+            };
+            points.chunks(LAYER_CHUNK).map(one).collect()
+        };
+        let (ub, bg) = self.uniform(device);
+        self.remove_layer(id);
+        self.layers.push(Layer {
+            id,
+            origin: mesh.origin,
+            fill: buf(&mesh.fill),
+            lines: buf(&mesh.lines),
+            ub,
+            bg,
+        });
+    }
+
+    pub fn remove_layer(&mut self, id: u32) {
+        self.layers.retain(|l| l.id != id);
+    }
+
+    pub fn clear_layers(&mut self) {
+        self.layers.clear();
     }
 
     pub fn clear_tiles(&mut self) {
@@ -1166,6 +1384,15 @@ impl Renderer {
             };
             queue.write_buffer(&t.ub, 0, bytemuck::bytes_of(&u));
         }
+        for l in &self.layers {
+            let o = sub(l.origin, camera.eye).map(|x| x as f32);
+            let u = Uniform {
+                view_proj,
+                offset: [o[0], o[1], o[2], 0.0],
+                light: [0.0; 4],
+            };
+            queue.write_buffer(&l.ub, 0, bytemuck::bytes_of(&u));
+        }
         for o in &self.overlays {
             let d = sub(o.origin, camera.eye).map(|x| x as f32);
             let c = o.color;
@@ -1237,6 +1464,18 @@ impl Renderer {
             pass.set_vertex_buffer(0, c.vb.slice(..));
             pass.draw(0..4, 0..d.count.min(c.n));
             calls += 1;
+        }
+        // After what is solid: the fill blends over it.
+        for l in &self.layers {
+            pass.set_bind_group(0, &l.bg, &[]);
+            for (pipeline, parts) in [(&self.flat, &l.fill), (&self.edge, &l.lines)] {
+                pass.set_pipeline(pipeline);
+                for (buffer, n) in parts {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*n, 0..1);
+                    calls += 1;
+                }
+            }
         }
         for o in &self.overlays {
             pass.set_pipeline(&self.over);

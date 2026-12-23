@@ -6,6 +6,7 @@ Menulis proyek ke format mesh yang dibaca aplikasi lain, membaca footprint bangu
 ## API publik
 - `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `3mf`, `cityjson`, `gml` (`FORMATS`; berkas CityJSON berakhiran `.city.json`, CityGML `.gml`).
 - `export_cityjson(&Project, Option<&Crs>)` dan `export_cityjson_report(..) -> (bytes, CityJsonReport { objects, skipped, skipped_ids })`; `skipped_ids` adalah kunci CityObject yang akan dipakai solid yang dilewati.
+- `cityjson::export_cityjson_lod0_report`: sama, tetapi tiap `Building` (bukan instalasi) mendapat geometri pertama `MultiSurface` `lod` "0" tanpa semantics: face mendatar menghadap ke bawah pada z terendah solid LOD terendahnya (dengan lubang), dibalik menghadap ke atas, memakai daftar vertex yang sama.
 - `export_citygml(&Project, Option<&Crs>)` dan `export_citygml_report(..) -> (bytes, CityJsonReport)`: laporan yang sama dengan CityJSON. Lihat "Ekspor CityGML".
 - `validate_project(&Project) -> Validation { checked, problems: Vec<SolidCheck> }` dan `check(faces, scale) -> Vec<Issue>`: lihat "Pemeriksaan model".
 - `export_3dtiles(&Project) -> Vec<(String, Vec<u8>)>` dan `geodetic_to_ecef(lon, lat, h)`: lihat "Ekspor 3D Tiles".

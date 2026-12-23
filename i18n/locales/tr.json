@@ -654,5 +654,18 @@
   "error.roof_few_points": "Bu binanın üzerinde çatı uydurmak için çok az nokta var.",
   "error.roof_low_coverage": "Noktalar bu binanın çok az bir kısmını kapsıyor, çatı uydurulamıyor.",
   "error.roof_no_fit": "Hiçbir çatı türü bu noktalara uymuyor.",
-  "error.roof_fit_stale": "Çatı uydurulduktan sonra katı veya seçim değişti. Yeniden uydurun."
+  "error.roof_fit_stale": "Çatı uydurulduktan sonra katı veya seçim değişti. Yeniden uydurun.",
+  "error.save_layers_failed": "Proje kaydedildi, ancak bina izi katman listesi kaydedilemedi: {0}",
+  "footprint.as_buildings": "Binalar (katı)",
+  "footprint.as_layer": "Katman (LOD 0)",
+  "footprint.layer_unit": "Katman dosyasından yeniden okunur; bu yüzden çizim birimi dosyada belirtilen birim olmalıdır (belirtilmemişse metre).",
+  "layer.panel": "Bina izi katmanları",
+  "layer.count": "{0} çokgen",
+  "layer.loading": "Okunuyor…",
+  "layer.zoom": "Yakınlaştır",
+  "layer.remove": "Ayır",
+  "layer.remove_tip": "Yalnızca projeden. Bina izi dosyası silinmez.",
+  "layer.missing": "Okunamadı: {0}",
+  "layer.added": "Bina izi katmanı: {0} çokgen, {1} atlandı.",
+  "layer.failed": "{0} katmanı okunamıyor: {1}"
 }

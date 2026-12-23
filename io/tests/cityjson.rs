@@ -1350,3 +1350,55 @@ fn openings_without_a_wall_face_have_no_parent() {
     );
     assert_eq!(semantics["values"], serde_json::json!([[0, 1, 2, 3, 4, 5]]));
 }
+
+/// The LOD 0 export adds a flat MultiSurface facing up, first, to every
+/// building, and leaves the plain export as it was.
+#[test]
+fn lod0_is_the_ground_faces_turned_up() {
+    let mut yard = rect(30.0, 5.0, 4.0, 4.0);
+    yard.reverse();
+    let mut s = Scene::new(project());
+    s.add_footprints(&[
+        building(rect(5.0, 5.0, 8.0, 6.0), vec![], 6.0, &[]),
+        building(rect(25.0, 0.0, 14.0, 14.0), vec![yard], 3.0, &[]),
+    ])
+    .unwrap();
+    let project = s.project();
+    let (plain, report) = export_cityjson_report(project, None).unwrap();
+    let (with, with_report) =
+        wangungis_io::cityjson::export_cityjson_lod0_report(project, None).unwrap();
+    assert_eq!(report, with_report);
+    assert_eq!(plain, export_cityjson(project, None).unwrap());
+    let (plain, with) = (json(&plain), json(&with));
+    let mut areas = Vec::new();
+    for (name, o) in with["CityObjects"].as_object().unwrap() {
+        let geometry = o["geometry"].as_array().unwrap();
+        assert_eq!(geometry.len(), 2);
+        assert_eq!(geometry[0]["type"], "MultiSurface");
+        assert_eq!(geometry[0]["lod"], "0");
+        assert!(geometry[0].get("semantics").is_none());
+        let solid = &plain["CityObjects"][name]["geometry"][0];
+        assert_eq!(geometry[1]["lod"], solid["lod"]);
+        let faces: Vec<Vec<Vec<usize>>> =
+            serde_json::from_value(geometry[0]["boundaries"].clone()).unwrap();
+        assert_eq!(faces.len(), 1);
+        let verts = real_vertices(&with);
+        let area: f64 = faces[0]
+            .iter()
+            .map(|ring| {
+                let o = verts[ring[0]];
+                (0..ring.len())
+                    .map(|k| {
+                        let (a, b) = (verts[ring[k]], verts[ring[(k + 1) % ring.len()]]);
+                        assert!((a[2] - o[2]).abs() < 1e-6);
+                        0.5 * ((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        // Holes run the other way, so they subtract.
+        areas.push(area.round());
+    }
+    areas.sort_by(f64::total_cmp);
+    assert_eq!(areas, [48.0, 180.0]);
+}

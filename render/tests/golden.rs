@@ -11,7 +11,9 @@ use kernel::{
     Document, ImageFormat, Material, ObjectId, Plane, Point3, Rgba8, Texture, UvFrame, Vec3,
 };
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, class_color};
-use wangungis_render::{Camera, DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
+use wangungis_render::{
+    Camera, DEPTH_FORMAT, LayerMesh, LayerPolygon, OverlayLines, Renderer, TileMesh,
+};
 use wangungis_scene::project::Project;
 
 const W: u32 = 256;
@@ -1257,4 +1259,41 @@ fn class_and_height_colour_modes() {
     for got in &flat[..4] {
         assert!(near(*got, [0, 255, 0]), "{flat:?}");
     }
+}
+
+#[test]
+fn a_layer_fills_around_holes_and_looks_the_same_at_utm() {
+    let _gpu = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let shot = |at: [f64; 2]| {
+        let square = |x: f64, y: f64, s: f64| {
+            [[x, y], [x + s, y], [x + s, y + s], [x, y + s]]
+                .map(|[a, b]| [at[0] + a, at[1] + b])
+                .to_vec()
+        };
+        let mesh = LayerMesh::new(&[LayerPolygon {
+            outer: square(0.0, 0.0, 6.0),
+            holes: vec![square(2.0, 2.0, 2.0)],
+            z: 0.0,
+        }]);
+        assert_eq!(mesh.triangle_count(), 8);
+        let (lo, hi) = mesh.bounds().unwrap();
+        assert!((hi[0] - lo[0] - 6.0).abs() < 1e-3);
+        let mut r = Renderer::new(&dq.0, FORMAT);
+        r.set_layer(&dq.0, 7, &mesh);
+        let cam = camera([at[0], at[1], 0.0]);
+        let (px, draws) = shoot(&dq, &r, &cam);
+        assert_eq!(draws, 2);
+        r.remove_layer(7);
+        assert_eq!(shoot(&dq, &r, &cam).1, 0);
+        px
+    };
+    let near = shot([0.0, 0.0]);
+    assert!(diff(&near, &shot([430_000.0, 9_150_000.0])) <= 0.001);
+    // A tint on white, not on the dark outlines alone.
+    let blue = near
+        .chunks(4)
+        .filter(|p| p[2] > p[0].saturating_add(20))
+        .count();
+    assert!(blue > 500, "{blue}");
 }
