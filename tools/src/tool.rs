@@ -351,7 +351,7 @@ struct Aim {
 /// The wall under the ray and where on it an opening would go. A snap to where
 /// `spec` cannot be cut is not taken.
 fn aim_opening(scene: &mut Scene, ray: PickRay, aperture: f64, spec: OpeningSpec) -> Option<Aim> {
-    let face = scene.editable_face(&ray)?;
+    let face = scene.openable_face(&ray)?;
     let ElementRef::Face(id) = face.source.element else {
         return None;
     };
@@ -2179,7 +2179,7 @@ impl Tool {
             });
         // The back face of a window or door takes it instead of the solid.
         let back = (!adding)
-            .then(|| scene.editable_face(&ray))
+            .then(|| scene.openable_face(&ray))
             .flatten()
             .and_then(|f| scene.opening_at(&f))
             .and_then(|o| scene.opening_now(&o));
@@ -3160,7 +3160,7 @@ impl Tool {
                 let new = typed_opening(&text, unit, *spec)?;
                 *last = last.filter(|l| scene.just_made(&l.made, l.depth));
                 if let Some(l) = last {
-                    l.made = scene.resize_opening(l.wall, l.at, new)?;
+                    l.made = scene.resize_opening(&l.made, l.wall, l.at, new)?;
                 }
                 *spec = new;
                 hover.clear();
@@ -3358,7 +3358,7 @@ impl Tool {
                     // With things picked any point will do, the ground among them.
                     // For an opening the wall itself comes first.
                     let base = hit.map(|h| h.snap.position).or_else(|| {
-                        if let Some(f) = opening.and_then(|_| scene.editable_face(&ray)) {
+                        if let Some(f) = opening.and_then(|_| scene.openable_face(&ray)) {
                             let dir = ray.direction.normalized().ok()?;
                             return Some(ray.origin + dir * f.depth);
                         }
@@ -3513,12 +3513,8 @@ impl Tool {
             let at = o.at + delta;
             let made = match (copy, m.sill) {
                 (false, sill) => scene.place_opening(&o, at, sill)?,
-                (true, Some(sill)) => {
-                    let spec = OpeningSpec { sill, ..o.spec };
-                    scene.add_opening(o.tile, o.object, o.wall, at, spec)?
-                }
-                (true, None) => scene
-                    .add_openings(o.tile, o.object, o.wall, &[at], o.spec)?
+                (true, sill) => scene
+                    .copy_openings(&o, &[at], sill)?
                     .pop()
                     .ok_or(EditError::Unsupported("error.opening_changed"))?,
             };

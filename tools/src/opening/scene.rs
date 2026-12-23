@@ -8,6 +8,7 @@ use wangungis_lod::Surface;
 use wangungis_scene::project::TileKey;
 
 use super::{Recess, RecessError, Wall, corners, cut, fill, find, lowest, opening, wall};
+use crate::building::{self, PartOp, Source};
 use crate::deform::{Mesh, mesh_from};
 use crate::part::{move_scene, repaint};
 use crate::tool::MIN_LEN;
@@ -208,6 +209,24 @@ fn middle(mesh: &Mesh, face: usize, frame: &Wall) -> f64 {
     0.5 * (low + high)
 }
 
+/// A wall face as parts are placed on it: from `low` to `high` along `u`, from
+/// `origin`, which is level with zero.
+pub(crate) struct WallSpan {
+    pub origin: Point3,
+    pub u: Vec3,
+    pub outward: Vec3,
+    pub low: f64,
+    pub high: f64,
+}
+
+/// The middle of four corners.
+fn middle_of(c: &[Point3; 4]) -> Point3 {
+    let sum = c
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |s, p| s + (*p - Point3::ORIGIN));
+    Point3::ORIGIN + sum * 0.25
+}
+
 /// The openings in the wall `face`, by their back faces.
 fn recesses<'a>(
     doc: &'a Document,
@@ -252,14 +271,21 @@ impl Scene {
         at: Point3,
         spec: OpeningSpec,
     ) -> Result<OpeningRef, EditError> {
-        self.insert(tile, object, wall, &[at], spec, Some(spec.sill))?
-            .pop()
-            .ok_or(CHANGED)
+        self.insert(
+            (tile, object, wall),
+            &[at],
+            spec,
+            Some(spec.sill),
+            Vec::new(),
+        )?
+        .pop()
+        .ok_or(CHANGED)
     }
 
     /// Several of the same opening in one wall, as ONE undo step; one refused is
     /// all refused. Each sill comes from the height of its point, as in
     /// [`Scene::move_opening`].
+    #[cfg(test)]
     pub(crate) fn add_openings(
         &mut self,
         tile: TileKey,
@@ -268,7 +294,29 @@ impl Scene {
         at: &[Point3],
         spec: OpeningSpec,
     ) -> Result<Vec<OpeningRef>, EditError> {
-        self.insert(tile, object, wall, at, spec, None)
+        self.insert((tile, object, wall), at, spec, None, Vec::new())
+    }
+
+    /// Copies of `from` in its wall, their middles at `at` and their sills from
+    /// there, or `sill`; each gets the like of the frame or leaf in `from`. ONE
+    /// undo step, as [`Scene::add_openings`].
+    pub(crate) fn copy_openings(
+        &mut self,
+        from: &OpeningRef,
+        at: &[Point3],
+        sill: Option<f64>,
+    ) -> Result<Vec<OpeningRef>, EditError> {
+        let (_, doc, now) = self.recognised(from)?;
+        let inward = self.wall_inward(&now).ok_or(CHANGED)?;
+        let parts = building::copies_of(doc, &now, inward)
+            .into_iter()
+            .map(|(def, tags)| (Source::Same(def), tags))
+            .collect();
+        let spec = OpeningSpec {
+            sill: sill.unwrap_or(from.spec.sill),
+            ..from.spec
+        };
+        self.insert((now.tile, now.object, now.wall), at, spec, sill, parts)
     }
 
     /// Moves `o` within its wall, its middle to `at`. One undo step.
@@ -306,7 +354,13 @@ impl Scene {
             .position(|&f| f == now.wall)
             .ok_or(CHANGED)?;
         let frame = wall(&filled, face).map_err(refusal)?;
-        let (moved, _) = cut_at(&filled, face, &frame, o.tile, at, &now.spec, sill)?;
+        let (moved, outline) = cut_at(&filled, face, &frame, o.tile, at, &now.spec, sill)?;
+        // The frame or leaf goes as far as the opening does.
+        let by = middle_of(&outline) - now.at;
+        let ops = building::parts_in(doc, &now, frame.inward)
+            .into_iter()
+            .map(|i| PartOp::Shift(i, by))
+            .collect();
         let first = filled.faces.len();
         let fresh = Fresh {
             backs: vec![(first, moved.faces.len() - first - 1)],
@@ -314,14 +368,19 @@ impl Scene {
             color: material_color(doc, o.object, now.back),
             side_color,
         };
-        self.reshape(o.tile, o.object, moved, Some(fresh))?
+        self.reshape(o.tile, o.object, moved, Some(fresh), ops)?
             .pop()
             .ok_or(CHANGED)
     }
 
     /// Fills the recess of `o` in. One undo step.
     pub fn remove_opening(&mut self, o: &OpeningRef) -> Result<(), EditError> {
-        let (object, _, now) = self.recognised(o)?;
+        let (object, doc, now) = self.recognised(o)?;
+        let inward = self.wall_inward(&now).ok_or(CHANGED)?;
+        let ops = building::parts_in(doc, &now, inward)
+            .into_iter()
+            .map(PartOp::Delete)
+            .collect();
         let mesh = mesh_from(object).map_err(|_| CHANGED)?;
         let back = mesh
             .from
@@ -329,7 +388,7 @@ impl Scene {
             .position(|&f| f == now.back)
             .ok_or(CHANGED)?;
         let filled = fill(&mesh, back).map_err(refusal)?;
-        self.reshape(o.tile, o.object, filled, None)?;
+        self.reshape(o.tile, o.object, filled, None, ops)?;
         Ok(())
     }
 
@@ -381,6 +440,23 @@ impl Scene {
                 ]
             })
             .collect()
+    }
+
+    /// The wall face `face` of `object`, if it is flat and vertical.
+    pub(crate) fn wall_span(&self, object: &Object, face: FaceId) -> Option<WallSpan> {
+        let (mesh, at, frame) = wall_of(object, face).ok()?;
+        let (low, high) = corners(&mesh, at)
+            .map(|p| frame.local(p)[0])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), u| {
+                (a.min(u), b.max(u))
+            });
+        Some(WallSpan {
+            origin: frame.origin,
+            u: frame.u,
+            outward: frame.inward * -1.0,
+            low,
+            high,
+        })
     }
 
     /// The level unit vector square to the wall of `o`, into the solid.
@@ -477,7 +553,7 @@ impl Scene {
         let at: Vec<Point3> = (1..=count).map(|k| from.at + step * f64::from(k)).collect();
         self.undo()?;
         let made = self
-            .add_openings(from.tile, from.object, from.wall, &at, from.spec)
+            .copy_openings(from, &at, None)
             .and_then(|made| made.first().copied().ok_or(CHANGED));
         if made.is_err() {
             self.redo()?;
@@ -486,13 +562,13 @@ impl Scene {
     }
 
     /// The solid `id`, if openings may be edited in it now.
-    fn openable(&self, tile: TileKey, id: ObjectId) -> Result<&Object, EditError> {
+    pub(crate) fn openable(&self, tile: TileKey, id: ObjectId) -> Result<&Object, EditError> {
         self.check_tile(tile)?;
         let doc = self.project.tiles.get(&tile).ok_or(EditError::OutOfScope)?;
         if doc.object(id).is_none() {
             return Err(CHANGED);
         }
-        self.reshapable(tile, id).map_err(|e| match e {
+        self.reshapable_in(tile, id, true).map_err(|e| match e {
             EditError::Unsupported("error.move_in_component") => {
                 EditError::Unsupported("error.opening_in_component")
             }
@@ -513,18 +589,39 @@ impl Scene {
 
     fn insert(
         &mut self,
-        tile: TileKey,
-        id: ObjectId,
-        wall: FaceId,
+        (tile, id, wall): (TileKey, ObjectId, FaceId),
         at: &[Point3],
         spec: OpeningSpec,
         sill: Option<f64>,
+        parts: Vec<(Source, Vec<Vec<String>>)>,
     ) -> Result<Vec<OpeningRef>, EditError> {
-        let (mesh, fresh, _) = self.planned(tile, id, wall, at, spec, sill)?;
+        let (mesh, fresh, outlines) = self.planned(tile, id, wall, at, spec, sill)?;
         if fresh.backs.is_empty() {
             return Ok(Vec::new());
         }
-        self.reshape(tile, id, mesh, Some(fresh))
+        let mut ops = Vec::new();
+        if !parts.is_empty() {
+            let object = self.openable(tile, id)?;
+            let inward = wall_of(object, wall)?.2.inward;
+            for outline in &outlines {
+                let o = OpeningRef {
+                    tile,
+                    object: id,
+                    back: wall,
+                    wall,
+                    at: middle_of(outline),
+                    spec,
+                };
+                for (source, tags) in &parts {
+                    let source = match source {
+                        Source::Same(def) => Source::Same(*def),
+                        Source::New(part) => building::refit(*part, &o)?,
+                    };
+                    ops.push(building::put_in(source, &o, inward, tags.clone())?);
+                }
+            }
+        }
+        self.reshape(tile, id, mesh, Some(fresh), ops)
     }
 
     /// The solid with the openings cut, not yet put in the project, and the
@@ -625,12 +722,22 @@ impl Scene {
     /// `spec` to the wall as it was, as the same one undo step.
     pub(crate) fn resize_opening(
         &mut self,
+        old: &OpeningRef,
         (tile, object, wall): (TileKey, ObjectId, FaceId),
         at: Point3,
         spec: OpeningSpec,
     ) -> Result<OpeningRef, EditError> {
+        // A frame or leaf in it is built again to the new size.
+        let (_, doc, now) = self.recognised(old)?;
+        let inward = self.wall_inward(&now).ok_or(CHANGED)?;
+        let parts = building::builds_in(doc, &now, inward)
+            .into_iter()
+            .map(|(part, tags)| (Source::New(part), tags))
+            .collect();
         self.undo()?;
-        let made = self.add_opening(tile, object, wall, at, spec);
+        let made = self
+            .insert((tile, object, wall), &[at], spec, Some(spec.sill), parts)
+            .and_then(|mut made| made.pop().ok_or(CHANGED));
         if made.is_err() {
             self.redo()?;
         }
@@ -645,6 +752,7 @@ impl Scene {
         old: ObjectId,
         mesh: Mesh,
         fresh: Option<Fresh>,
+        parts: Vec<PartOp>,
     ) -> Result<Vec<OpeningRef>, EditError> {
         let doc = self.project.tiles.get(&tile).ok_or(CHANGED)?;
         let object = doc.object(old).ok_or(CHANGED)?;
@@ -660,6 +768,7 @@ impl Scene {
         let mut out = Vec::new();
         self.replace_solid(tile, old, scene, |doc, made, faces| {
             repaint(doc, old, made, faces, &from)?;
+            building::apply(doc, made, parts)?;
             let Some(fresh) = fresh else {
                 return Ok(());
             };
