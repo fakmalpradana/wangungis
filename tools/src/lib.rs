@@ -12,6 +12,9 @@ pub use building::PartPlace;
 mod deform;
 mod facade;
 pub use facade::{FacadePlan, FacadeSpec};
+mod generalize;
+mod lods;
+pub use lods::BuildingLods;
 mod opening;
 pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
@@ -369,7 +372,11 @@ fn built_faces(object: &kernel::Object, recipe: &MeshRecipe) -> Option<Vec<kerne
 /// The solids on `plane` that a drawing may split.
 fn drawable(doc: &Document, plane: Plane) -> Vec<ObjectId> {
     let mut objects = doc.drawable_objects_on_plane(plane, None);
-    objects.retain(|o| in_scope(doc, NodeId::Object(*o)));
+    // Nor a hidden one, such as another LOD in the same place.
+    objects.retain(|o| {
+        let node = NodeId::Object(*o);
+        in_scope(doc, node) && node_visible(doc, node)
+    });
     objects
 }
 
@@ -713,9 +720,27 @@ fn roof_scene(
     attrs: kernel::AttrDict,
     tags: Vec<Vec<String>>,
 ) -> ImportScene {
+    let mut attrs = attrs;
+    let ns = attrs.entry(wangungis_scene::NS.to_string()).or_default();
+    ns.insert("roof".into(), AttrValue::Text(kind.as_str().into()));
+    ns.insert("lod".into(), AttrValue::Int(2));
+    ns.remove("roof_overhang");
+    if overhang > 0.0 {
+        ns.insert("roof_overhang".into(), AttrValue::Float(overhang));
+    }
+    poly_scene(poly, "Roof", attrs, tags)
+}
+
+/// Hew's import recipe for `poly` as one mesh object with `attrs` and `tags`.
+fn poly_scene(
+    poly: &wangungis_lod::Polyhedron,
+    name: &str,
+    attrs: kernel::AttrDict,
+    tags: Vec<Vec<String>>,
+) -> ImportScene {
     let n = poly.faces.len();
     let recipe = MeshRecipe {
-        name: "Roof".into(),
+        name: name.into(),
         positions: poly
             .positions
             .iter()
@@ -732,14 +757,6 @@ fn roof_scene(
             ..MeshExtra::default()
         },
     };
-    let mut attrs = attrs;
-    let ns = attrs.entry(wangungis_scene::NS.to_string()).or_default();
-    ns.insert("roof".into(), AttrValue::Text(kind.as_str().into()));
-    ns.insert("lod".into(), AttrValue::Int(2));
-    ns.remove("roof_overhang");
-    if overhang > 0.0 {
-        ns.insert("roof_overhang".into(), AttrValue::Float(overhang));
-    }
     let mut scene = ImportScene {
         materials: Vec::new(),
         defs: Vec::new(),
@@ -754,6 +771,59 @@ fn roof_scene(
     };
     scene.extra.attrs.push((ImportAttrTarget::Node(0), attrs));
     scene
+}
+
+/// Puts the one mesh of `scene` into `doc` as a top-level solid named `name`
+/// (or not named). It must come out as one closed solid with exactly the faces
+/// asked for, which are returned in the recipe's order.
+fn add_solid(
+    doc: &mut Document,
+    name: Option<String>,
+    scene: ImportScene,
+) -> Result<(ObjectId, Vec<kernel::FaceId>), EditError> {
+    let Some(ImportNode::Mesh(recipe)) = scene.roots.first() else {
+        return Err(EditError::Kernel("no mesh to build".into()));
+    };
+    // Kept: `ingest` takes the scene.
+    let asked = MeshRecipe {
+        name: String::new(),
+        positions: recipe.positions.clone(),
+        faces: recipe.faces.clone(),
+        face_materials: Vec::new(),
+        face_uv_frames: Vec::new(),
+        face_holes: recipe.face_holes.clone(),
+        base_material: NO_MATERIAL,
+        tags: Vec::new(),
+        extra: MeshExtra::default(),
+    };
+    let (report, _) = doc.ingest(scene, Vec::new()).map_err(kernel_err)?;
+    let refused = || {
+        EditError::Kernel(report.skipped.first().map_or_else(
+            || "not built as one closed solid".into(),
+            |s| s.reason.clone(),
+        ))
+    };
+    let made = match report.keys.get(&0).map(Vec::as_slice) {
+        Some([NodeId::Object(id)])
+            if report.objects_created == 1
+                && report.watertight == 1
+                && report.skipped.is_empty() =>
+        {
+            *id
+        }
+        _ => return Err(refused()),
+    };
+    let faces = doc
+        .object(made)
+        .and_then(|o| built_faces(o, &asked))
+        .ok_or_else(refused)?;
+    // Hew names an imported object after its recipe; put the old name (or
+    // none) back.
+    if doc.object_name(made) != name.as_deref() {
+        doc.set_node_name(NodeId::Object(made), name)
+            .map_err(kernel_err)?;
+    }
+    Ok((made, faces))
 }
 
 /// One entry of the project's undo history.
@@ -1860,6 +1930,7 @@ impl Scene {
         };
         let doc = self.project.tile_mut(tile)?;
         doc.close_innermost_session().map_err(kernel_err)?;
+        lods::surface(doc);
         self.record(tile);
         Ok(true)
     }
@@ -2351,10 +2422,17 @@ impl Scene {
                         Some((t.apply_point(a), t.apply_point(b)))
                     }));
                 };
+                // Not the other LODs of a building; all of a hidden node.
+                let all = !node_visible(doc, *node);
                 for o in doc.leaf_objects_under(*node) {
-                    push(o, Transform::IDENTITY);
+                    if all || node_visible(doc, NodeId::Object(o)) {
+                        push(o, Transform::IDENTITY);
+                    }
                 }
                 for inst in doc.leaf_instances_under(*node) {
+                    if !all && !node_visible(doc, NodeId::Instance(inst)) {
+                        continue;
+                    }
                     let (Some(def), Some(pose)) = (doc.instance_def(inst), doc.instance_pose(inst))
                     else {
                         continue;
@@ -2555,10 +2633,11 @@ impl Scene {
             return Ok(());
         }
         let local = tile_transform(step, tile.center());
-        self.project
-            .tile_mut(tile)?
+        let doc = self.project.tile_mut(tile)?;
+        let (copies, _) = doc
             .duplicate_nodes_array(&nodes, &local, count)
             .map_err(kernel_err)?;
+        lods::keep_hidden(doc, &nodes, &copies);
         self.record(tile);
         Ok(())
     }
@@ -2637,8 +2716,10 @@ impl Scene {
         let doc = self.project.tile_mut(key)?;
         match m {
             Movable::Node { node, .. } => {
-                doc.duplicate_nodes_array(&[*node], &local, count)
+                let (copies, _) = doc
+                    .duplicate_nodes_array(&[*node], &local, count)
                     .map_err(kernel_err)?;
+                lods::keep_hidden(doc, &[*node], &copies);
                 self.record(key);
             }
             Movable::Island {
@@ -3226,50 +3307,9 @@ impl Scene {
         scene: ImportScene,
         finish: impl FnOnce(&mut Document, ObjectId, &[kernel::FaceId]) -> Result<(), EditError>,
     ) -> Result<ObjectId, EditError> {
-        let Some(ImportNode::Mesh(recipe)) = scene.roots.first() else {
-            return Err(EditError::Kernel("no mesh to build".into()));
-        };
-        // Kept: `ingest` takes the scene.
-        let asked = MeshRecipe {
-            name: String::new(),
-            positions: recipe.positions.clone(),
-            faces: recipe.faces.clone(),
-            face_materials: Vec::new(),
-            face_uv_frames: Vec::new(),
-            face_holes: recipe.face_holes.clone(),
-            base_material: NO_MATERIAL,
-            tags: Vec::new(),
-            extra: MeshExtra::default(),
-        };
         self.edit_parts(key, "Reshape", |doc| {
             let name = doc.object_name(old).map(str::to_owned);
-            let (report, _) = doc.ingest(scene, Vec::new()).map_err(kernel_err)?;
-            let refused = || {
-                EditError::Kernel(report.skipped.first().map_or_else(
-                    || "not built as one closed solid".into(),
-                    |s| s.reason.clone(),
-                ))
-            };
-            let made = match report.keys.get(&0).map(Vec::as_slice) {
-                Some([NodeId::Object(id)])
-                    if report.objects_created == 1
-                        && report.watertight == 1
-                        && report.skipped.is_empty() =>
-                {
-                    *id
-                }
-                _ => return Err(refused()),
-            };
-            let faces = doc
-                .object(made)
-                .and_then(|o| built_faces(o, &asked))
-                .ok_or_else(refused)?;
-            // Hew names an imported object after its recipe; put the old name
-            // (or none) back.
-            if doc.object_name(made) != name.as_deref() {
-                doc.set_node_name(NodeId::Object(made), name)
-                    .map_err(kernel_err)?;
-            }
+            let (made, faces) = add_solid(doc, name, scene)?;
             // Back into the building group, before `finish` puts parts by it.
             if let Some(group) = doc.node_parent(NodeId::Object(old)) {
                 doc.reparent_nodes(&[NodeId::Object(made)], Some(group))
@@ -3626,17 +3666,21 @@ impl Scene {
         let key = match &step {
             Step::Edit(key, steps) => {
                 let doc = self.project.tile_mut(*key)?;
+                let before = lods::state(doc);
                 for _ in 0..*steps {
                     doc.undo().map_err(kernel_err)?;
                 }
+                lods::settle(doc, before);
                 Some(*key)
             }
             Step::Batch(tiles) => {
                 for (key, steps) in tiles.iter().rev() {
                     let doc = self.project.tile_mut(*key)?;
+                    let before = lods::state(doc);
                     for _ in 0..*steps {
                         doc.undo().map_err(kernel_err)?;
                     }
+                    lods::settle(doc, before);
                     self.touch(*key);
                 }
                 tiles.first().map(|(key, _)| *key)
@@ -3664,17 +3708,21 @@ impl Scene {
         let key = match &step {
             Step::Edit(key, steps) => {
                 let doc = self.project.tile_mut(*key)?;
+                let before = lods::state(doc);
                 for _ in 0..*steps {
                     doc.redo().map_err(kernel_err)?;
                 }
+                lods::settle(doc, before);
                 Some(*key)
             }
             Step::Batch(tiles) => {
                 for (key, steps) in tiles {
                     let doc = self.project.tile_mut(*key)?;
+                    let before = lods::state(doc);
                     for _ in 0..*steps {
                         doc.redo().map_err(kernel_err)?;
                     }
+                    lods::settle(doc, before);
                     self.touch(*key);
                 }
                 tiles.first().map(|(key, _)| *key)

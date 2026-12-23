@@ -598,5 +598,21 @@
   "part.parapet_thickness": "पैरापेट की मोटाई",
   "part.diameter": "व्यास",
   "part.round": "गोल",
-  "part.square": "चौकोर"
+  "part.square": "चौकोर",
+  "info.lod": "LOD",
+  "info.make_lods": "निचले LOD बनाएँ",
+  "menu.show_lod1": "LOD 1 दिखाएँ",
+  "menu.show_lod2": "LOD 2 दिखाएँ",
+  "menu.show_lod3": "LOD 3 दिखाएँ",
+  "menu.show_lod_highest": "सबसे ऊँचा LOD दिखाएँ",
+  "status.lods_made": "निचले LOD बन गए।",
+  "status.lod_shown": "LOD {0} दिखाया जा रहा है।",
+  "status.lod_highest": "हर इमारत का सबसे ऊँचा LOD दिखाया जा रहा है।",
+  "error.lod_nothing": "LOD 1 इमारत के निचले LOD बनाना",
+  "error.lod_missing": "ऐसा LOD दिखाना जो इस इमारत में नहीं है",
+  "error.lod_open": "एक बंद ठोस के अलावा किसी और के LOD बनाना",
+  "error.lod_openings": "ऐसे खाँचे भरना जिनसे ठोस खुद को काटे",
+  "error.lod_footprint": "ऐसा LOD 1 जिसकी बाहरी रेखा टुकड़ों में हो, खुद को काटे या छुए",
+  "error.lod_height": "ऐसा LOD 1 जिसकी छत आधार से पर्याप्त ऊँची न हो",
+  "error.part_lower_lod": "निचला LOD दिखाते समय घटक जोड़ना"
 }

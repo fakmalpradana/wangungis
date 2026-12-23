@@ -212,6 +212,15 @@ struct Source {
     container: bool,
 }
 
+/// What to pick once `node` has its lower levels: a solid may be in a building
+/// group now, a group is picked as it was.
+fn picked_after(doc: &kernel::Document, node: NodeId) -> NodeId {
+    match node {
+        NodeId::Object(_) => doc.node_parent(node).map_or(node, NodeId::Group),
+        _ => node,
+    }
+}
+
 struct Viewport {
     size: [u32; 2],
     color: wgpu::Texture,
@@ -1391,6 +1400,49 @@ impl App {
         self.sync_edits();
     }
 
+    /// Every building at `lod`, or at the highest it has.
+    fn show_lod_all(&mut self, lod: Option<u8>) {
+        if self.scene.session().is_some() {
+            self.error = Some(wangungis_tools::EditError::OutOfScope.to_string());
+            return;
+        }
+        self.scene.show_lod_all(lod);
+        self.error = None;
+        self.notice = Some(match lod {
+            Some(lod) => tf("status.lod_shown", &[&lod]),
+            None => t("status.lod_highest").into(),
+        });
+        // What was picked may be out of sight now.
+        self.tool.reset();
+        self.sync_edits();
+    }
+
+    /// The picked building at `lod`; it stays picked.
+    fn show_lod(&mut self, lod: u8) {
+        self.on_picked(|s, t, n| match n {
+            [node] => s.show_lod(t, *node, lod).map(|()| Some(*node)),
+            _ => Err(wangungis_tools::EditError::OutOfScope),
+        });
+        if self.error.is_none() {
+            self.notice = Some(tf("status.lod_shown", &[&lod]));
+        }
+    }
+
+    /// LOD 2 and 1 of the picked building, which is then picked as a whole.
+    fn make_lower_lods(&mut self) {
+        self.on_picked(|s, t, n| {
+            let [node] = *n else {
+                return Err(wangungis_tools::EditError::OutOfScope);
+            };
+            s.make_lower_lods(t, node)?;
+            let doc = s.project().tiles.get(&t);
+            Ok(Some(doc.map_or(node, |d| picked_after(d, node))))
+        });
+        if self.error.is_none() {
+            self.notice = Some(t("status.lods_made").into());
+        }
+    }
+
     fn rename_picked(&mut self, name: &str) {
         let name = name.to_owned();
         self.on_picked(move |s, t, n| match n {
@@ -1697,6 +1749,7 @@ impl App {
             Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => {}
             Action::Tool(i) => self.switch_tool(TOOLS[i].2),
             Action::ZoomExtents => self.fit_pending = true,
+            Action::ShowLod(lod) => self.show_lod_all((lod > 0).then_some(lod)),
             Action::ResetToolbar => self.set_toolbar(Default::default()),
             Action::View(i) => {
                 let (_, yaw, pitch) = camera::VIEWS[i];
@@ -3387,11 +3440,16 @@ impl App {
     }
 
     /// Entity Info: shown while exactly one object, window or door is selected.
-    /// Read-only.
+    /// Read-only but for the LOD buttons of a building.
     fn info_window(&mut self, ctx: &egui::Context) {
         let Some(rows) = self.entity_rows() else {
             return;
         };
+        let lods = self.tool.picked_nodes().and_then(|(tile, nodes)| {
+            let [node] = nodes[..] else { return None };
+            self.scene.building_lods(tile, node)
+        });
+        let (mut show, mut make) = (None, false);
         egui::Window::new(t("info.title"))
             .collapsible(false)
             .resizable(false)
@@ -3413,7 +3471,26 @@ impl App {
                                 }
                             });
                     });
+                let Some(lods) = lods else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.label(t("info.lod"));
+                    for (lod, present) in (1u8..).zip(lods.present) {
+                        let button = egui::Button::new(lod.to_string()).selected(lods.shown == lod);
+                        if ui.add_enabled(present, button).clicked() {
+                            show = Some(lod);
+                        }
+                    }
+                });
+                make = ui.button(t("info.make_lods")).clicked();
             });
+        if let Some(lod) = show {
+            self.show_lod(lod);
+        }
+        if make {
+            self.make_lower_lods();
+        }
     }
 
     /// What the footprint window's OK button does, as far as the input allows.
@@ -3727,6 +3804,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group stays picked, also one inside a group; a solid that got a
+    /// building group gives way to it.
+    #[test]
+    fn what_is_picked_after_making_lower_levels() {
+        let mut s = Scene::new(Project::new(None).unwrap());
+        for x in [0.0, 10.0] {
+            s.add_footprints(&[wangungis_tools::Prism {
+                outer: vec![[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 3.0], [x, 3.0]],
+                holes: vec![],
+                height: 3.0,
+                attrs: vec![],
+            }])
+            .unwrap();
+        }
+        let tile = *s.project().tiles.keys().next().unwrap();
+        let solids = s.project().tiles[&tile].top_level_nodes();
+        let inner = s.group(tile, &solids[..1]).unwrap();
+        let outer = s.group(tile, &[inner, solids[1]]).unwrap();
+        let doc = &s.project().tiles[&tile];
+        assert_eq!(picked_after(doc, inner), inner);
+        assert_eq!(picked_after(doc, outer), outer);
+        assert_eq!(picked_after(doc, solids[0]), inner);
+    }
 
     #[test]
     fn a_window_box_is_solid_and_a_crossing_box_dashed() {

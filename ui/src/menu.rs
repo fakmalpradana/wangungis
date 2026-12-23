@@ -40,6 +40,8 @@ pub enum Action {
     Tool(usize),
     ZoomExtents,
     View(usize),
+    /// Every building at this LOD; 0 is the highest of each.
+    ShowLod(u8),
     ResetToolbar,
     SetLang(Lang),
     Account,
@@ -94,6 +96,7 @@ impl Action {
         .into_iter()
         .chain((0..crate::TOOLS.len()).map(Tool))
         .chain((0..crate::camera::VIEWS.len()).map(View))
+        .chain((0..=3).map(ShowLod))
         .chain(Lang::ALL.into_iter().map(SetLang))
         .collect()
     }
@@ -233,6 +236,13 @@ pub fn tree(mac: bool) -> Vec<Menu> {
             .enumerate()
             .map(|(i, v)| I(Item::new(Action::View(i), v.0))),
     );
+    view.extend([
+        Sep,
+        I(Item::new(Action::ShowLod(1), "menu.show_lod1")),
+        I(Item::new(Action::ShowLod(2), "menu.show_lod2")),
+        I(Item::new(Action::ShowLod(3), "menu.show_lod3")),
+        I(Item::new(Action::ShowLod(0), "menu.show_lod_highest")),
+    ]);
     view.extend([Sep, I(Item::new(Action::ResetToolbar, "toolbar.reset"))]);
     // A single letter is a tool key: it stays in the label, not on a native
     // accelerator, which would take the letter from the text boxes.

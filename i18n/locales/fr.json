@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Épaisseur du garde-corps",
   "part.diameter": "Diamètre",
   "part.round": "Ronde",
-  "part.square": "Carrée"
+  "part.square": "Carrée",
+  "info.lod": "LOD",
+  "info.make_lods": "Créer les LOD inférieurs",
+  "menu.show_lod1": "Afficher le LOD 1",
+  "menu.show_lod2": "Afficher le LOD 2",
+  "menu.show_lod3": "Afficher le LOD 3",
+  "menu.show_lod_highest": "Afficher le LOD le plus élevé",
+  "status.lods_made": "LOD inférieurs créés.",
+  "status.lod_shown": "LOD {0} affiché.",
+  "status.lod_highest": "Le LOD le plus élevé de chaque bâtiment est affiché.",
+  "error.lod_nothing": "créer des LOD inférieurs d'un bâtiment LOD 1",
+  "error.lod_missing": "afficher un LOD que ce bâtiment n'a pas",
+  "error.lod_open": "créer des LOD d'autre chose qu'un seul solide fermé",
+  "error.lod_openings": "combler des renfoncements qui feraient que le solide se croise",
+  "error.lod_footprint": "un LOD 1 dont le contour est en plusieurs parties, se croise ou se touche",
+  "error.lod_height": "un LOD 1 sans toit assez haut au-dessus de la base",
+  "error.part_lower_lod": "ajouter un composant pendant qu'un LOD inférieur est affiché"
 }

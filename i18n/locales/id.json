@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Tebal parapet",
   "part.diameter": "Diameter",
   "part.round": "Bulat",
-  "part.square": "Persegi"
+  "part.square": "Persegi",
+  "info.lod": "LOD",
+  "info.make_lods": "Buat LOD lebih rendah",
+  "menu.show_lod1": "Tampilkan LOD 1",
+  "menu.show_lod2": "Tampilkan LOD 2",
+  "menu.show_lod3": "Tampilkan LOD 3",
+  "menu.show_lod_highest": "Tampilkan LOD tertinggi",
+  "status.lods_made": "LOD lebih rendah sudah dibuat.",
+  "status.lod_shown": "Menampilkan LOD {0}.",
+  "status.lod_highest": "Menampilkan LOD tertinggi tiap bangunan.",
+  "error.lod_nothing": "membuat LOD lebih rendah dari bangunan LOD 1",
+  "error.lod_missing": "menampilkan LOD yang tidak dimiliki bangunan ini",
+  "error.lod_open": "LOD dari selain satu solid tertutup",
+  "error.lod_openings": "mengisi ceruk yang membuat solid memotong dirinya",
+  "error.lod_footprint": "LOD 1 bila garis luarnya terpisah, menyilang, atau menyentuh dirinya",
+  "error.lod_height": "LOD 1 tanpa atap yang cukup tinggi di atas dasar",
+  "error.part_lower_lod": "menambah komponen saat LOD yang lebih rendah ditampilkan"
 }

@@ -598,5 +598,21 @@
   "part.parapet_thickness": "سماكة الدروة",
   "part.diameter": "القطر",
   "part.round": "دائري",
-  "part.square": "مربع"
+  "part.square": "مربع",
+  "info.lod": "LOD",
+  "info.make_lods": "إنشاء مستويات LOD أدنى",
+  "menu.show_lod1": "عرض LOD 1",
+  "menu.show_lod2": "عرض LOD 2",
+  "menu.show_lod3": "عرض LOD 3",
+  "menu.show_lod_highest": "عرض أعلى LOD",
+  "status.lods_made": "تم إنشاء مستويات LOD الأدنى.",
+  "status.lod_shown": "يتم عرض LOD {0}.",
+  "status.lod_highest": "يتم عرض أعلى LOD لكل مبنى.",
+  "error.lod_nothing": "إنشاء مستويات أدنى لمبنى LOD 1",
+  "error.lod_missing": "عرض مستوى LOD غير موجود في هذا المبنى",
+  "error.lod_open": "إنشاء LOD لغير مجسم مغلق واحد",
+  "error.lod_openings": "ملء تجاويف يجعل المجسم يتقاطع مع نفسه",
+  "error.lod_footprint": "إنشاء LOD 1 عندما يكون المخطط مجزأً أو متقاطعًا أو ملامسًا لنفسه",
+  "error.lod_height": "إنشاء LOD 1 بلا سقف أعلى من القاعدة بما يكفي",
+  "error.part_lower_lod": "إضافة مكوّن أثناء عرض LOD أدنى"
 }

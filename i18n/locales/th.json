@@ -598,5 +598,21 @@
   "part.parapet_thickness": "ความหนากันตก",
   "part.diameter": "เส้นผ่านศูนย์กลาง",
   "part.round": "กลม",
-  "part.square": "สี่เหลี่ยม"
+  "part.square": "สี่เหลี่ยม",
+  "info.lod": "LOD",
+  "info.make_lods": "สร้าง LOD ระดับต่ำกว่า",
+  "menu.show_lod1": "แสดง LOD 1",
+  "menu.show_lod2": "แสดง LOD 2",
+  "menu.show_lod3": "แสดง LOD 3",
+  "menu.show_lod_highest": "แสดง LOD สูงสุด",
+  "status.lods_made": "สร้าง LOD ระดับต่ำกว่าแล้ว",
+  "status.lod_shown": "กำลังแสดง LOD {0}",
+  "status.lod_highest": "กำลังแสดง LOD สูงสุดของทุกอาคาร",
+  "error.lod_nothing": "การสร้าง LOD ที่ต่ำกว่าของอาคาร LOD 1",
+  "error.lod_missing": "การแสดง LOD ที่อาคารนี้ไม่มี",
+  "error.lod_open": "การสร้าง LOD จากสิ่งที่ไม่ใช่ของแข็งปิดชิ้นเดียว",
+  "error.lod_openings": "การเติมช่องเว้าที่จะทำให้ของแข็งตัดตัวเอง",
+  "error.lod_footprint": "LOD 1 ที่เส้นรอบนอกแยกเป็นชิ้น ตัดกัน หรือแตะกันเอง",
+  "error.lod_height": "LOD 1 ที่ไม่มีหลังคาสูงจากฐานเพียงพอ",
+  "error.part_lower_lod": "การเพิ่มคอมโพเนนต์ขณะแสดง LOD ที่ต่ำกว่า"
 }

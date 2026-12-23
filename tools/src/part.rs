@@ -194,6 +194,26 @@ pub(crate) fn repaint(
     faces: &[FaceId],
     from: &[FaceId],
 ) -> Result<(), EditError> {
+    paint_like(doc, old, made, faces, from)?;
+    let fail = |_| EditError::Unsupported("error.move_failed");
+    for sketch in doc.object_owned_sketches(old) {
+        // ponytail: a drawing whose face is gone becomes a drawing of its own
+        // where it was, outside the open group if there is one.
+        if doc.set_sketch_object_owner(sketch, Some(made)).is_err() {
+            doc.set_sketch_object_owner(sketch, None).map_err(fail)?;
+        }
+    }
+    Ok(())
+}
+
+/// The paint of [`repaint`] alone, for a copy that leaves `old` its drawings.
+pub(crate) fn paint_like(
+    doc: &mut Document,
+    old: ObjectId,
+    made: ObjectId,
+    faces: &[FaceId],
+    from: &[FaceId],
+) -> Result<(), EditError> {
     let fail = |_| EditError::Unsupported("error.move_failed");
     let Some(object) = doc.object(old) else {
         return Err(EditError::OutOfScope);
@@ -215,13 +235,6 @@ pub(crate) fn repaint(
         }
         if frame.is_some() {
             doc.set_face_uv_frame(made, face, frame).map_err(fail)?;
-        }
-    }
-    for sketch in doc.object_owned_sketches(old) {
-        // ponytail: a drawing whose face is gone becomes a drawing of its own
-        // where it was, outside the open group if there is one.
-        if doc.set_sketch_object_owner(sketch, Some(made)).is_err() {
-            doc.set_sketch_object_owner(sketch, None).map_err(fail)?;
         }
     }
     Ok(())

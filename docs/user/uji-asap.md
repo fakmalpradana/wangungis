@@ -142,6 +142,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 
 65. **Pustaka komponen.** Pada kotak dengan jendela dan pintu, tekan **Pustaka komponen**. **Kusen jendela**: arahkan ke kaca jendela, klik; di dinding polos petunjuk menulis alasannya. Centang **Semua bukaan sejenis di bangunan ini**, klik satu jendela: semua jendela berkusen. **Daun pintu** pada pintu. **Balkon**, **Kanopi**, **Balok ambang**, **Kornis** (selebar dinding) pada dinding; **Kolom** di tanah dan di atas atap datar. Tiap klik satu Cmd+Z. Outliner menulis nama jenisnya. Sekarang tekan **Atap** dan klik bangunan itu: ditolak dengan saran urungkan atau **Pecah**. Geser satu jendela (**Spasi**, **M**): kusennya ikut.
 
+66. **LOD.** Buat kotak 10 x 6 x 3 m, pilih (**Spasi**): Info entitas menampilkan baris LOD, hanya **1** yang aktif; **Buat LOD lebih rendah** ditolak dengan alasan. Beri atap pelana, lalu **Fasad** dengan pintu, pilih bangunannya, tekan **Buat LOD lebih rendah**: tombol 1, 2, 3 aktif. **1** menampilkan balok setinggi rata-rata atap, **2** rumah tanpa jendela dan pintu, **3** kembali lengkap dengan komponennya. Menu **Tampilan > Tampilkan LOD 1 / tertinggi** berlaku untuk semua bangunan. Satu Cmd+Z setelah membuat menghapus LOD 2 dan 1, dan bangunan tetap terlihat.
+
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.
 

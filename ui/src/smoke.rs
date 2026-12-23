@@ -2757,6 +2757,90 @@ fn a_facade_and_components_through_the_app() {
     assert_eq!(d.counts(), fronted);
 }
 
+/// Entity Info's LOD row and button, and the View menu (smoke step for LODs).
+#[test]
+fn lower_lods_through_the_app() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("8;4");
+    d.letter(K::P, "p");
+    d.click([5.0, 4.0, 0.0]);
+    d.value("3");
+    d.letter(K::Space, " ");
+    d.click([5.0, 2.0, 3.0]);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.text.contains(t("info.lod")), "{}", d.text);
+    let lods = |d: &Driver| {
+        let (tile, nodes) = d.app.tool.picked_nodes().expect("a building picked");
+        d.app.scene.building_lods(tile, nodes[0]).expect("levels")
+    };
+    assert_eq!(lods(&d).present, [true, false, false], "a box is LOD 1");
+
+    // Nothing below LOD 1: a message, and no change.
+    let button = shown_button(&mut d, t("info.make_lods"));
+    d.click_at(button);
+    assert_eq!(
+        d.app.error,
+        Some(tf("error.unsupported", &[&t("error.lod_nothing")]))
+    );
+    assert_eq!(d.counts(), (1, 12));
+
+    let button = d.button(t("toolbar.facade")).center();
+    d.click_at(button);
+    d.click([4.0, 2.0, 1.0]);
+    assert_eq!(d.app.error, None);
+    let detailed = d.counts();
+    d.letter(K::Space, " ");
+    d.click([5.0, 2.0, 3.0]);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let button = shown_button(&mut d, t("info.make_lods"));
+    d.click_at(button);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.notice, Some(t("status.lods_made").to_owned()));
+    assert_eq!(lods(&d).present, [true; 3]);
+    assert_eq!(lods(&d).shown, 3);
+    assert_eq!(d.counts(), detailed, "one building in sight");
+    d.frame(vec![]);
+    d.dump("lods");
+
+    let one = shown_button(&mut d, "1");
+    d.click_at(one);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.notice, Some(tf("status.lod_shown", &[&1])));
+    assert_eq!(lods(&d).shown, 1);
+    assert_eq!(d.counts(), (1, 12), "the block");
+
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::ShowLod(2));
+    d.frame(vec![]);
+    assert_eq!(d.counts(), (1, 12));
+    assert_eq!(d.app.notice, Some(tf("status.lod_shown", &[&2])));
+    d.app.apply(&ctx, Action::ShowLod(0));
+    d.frame(vec![]);
+    assert_eq!(d.counts(), detailed);
+    assert_eq!(d.app.notice, Some(t("status.lod_highest").to_owned()));
+
+    // One step: the box with its windows is left, also from LOD 1.
+    d.app.apply(&ctx, Action::ShowLod(1));
+    d.app.undo();
+    d.frame(vec![]);
+    assert_eq!(d.counts(), detailed);
+}
+
+/// Where the button named `label` is now: the window it is in moves as its
+/// rows change.
+fn shown_button(d: &mut Driver, label: &str) -> egui::Pos2 {
+    d.buttons.clear();
+    d.frame(vec![]);
+    d.button(label).center()
+}
+
 #[test]
 fn delete_a_window_through_the_app() {
     use egui::Key as K;

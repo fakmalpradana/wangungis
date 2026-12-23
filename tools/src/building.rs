@@ -87,7 +87,7 @@ pub(crate) enum PartOp {
     Put(Source, Transform, Vec<Vec<String>>),
 }
 
-fn attr<'a>(doc: &'a Document, on: EntityRef, key: &str) -> Option<&'a AttrValue> {
+pub(crate) fn attr<'a>(doc: &'a Document, on: EntityRef, key: &str) -> Option<&'a AttrValue> {
     doc.attr_get(&AttrTarget::Entity(on))
         .ok()??
         .get(NS)?
@@ -101,13 +101,13 @@ pub(crate) fn part_name(doc: &Document, on: EntityRef) -> Option<&str> {
     }
 }
 
-fn is_building(doc: &Document, group: GroupId) -> bool {
+pub(crate) fn is_building(doc: &Document, group: GroupId) -> bool {
     attr(doc, EntityRef::Group(group), BUILDING) == Some(&AttrValue::Int(1))
 }
 
 /// Whether a building group is what is open, or around it. Hew hides an open
 /// group, and its attributes with it, so they are read from a closed copy.
-fn session_in_building(doc: &Document) -> bool {
+pub(crate) fn session_in_building(doc: &Document) -> bool {
     let stack = doc.session_stack();
     if stack.is_empty() {
         return false;
@@ -137,7 +137,11 @@ pub(crate) fn see_through(doc: &Document, node: NodeId) -> bool {
 
 /// Puts the parts `new`, just made at the top level, with the solid `solid`:
 /// into the building it is in, or into a new one that takes its place.
-fn join_building(doc: &mut Document, solid: ObjectId, new: &[NodeId]) -> Result<(), EditError> {
+pub(crate) fn join_building(
+    doc: &mut Document,
+    solid: ObjectId,
+    new: &[NodeId],
+) -> Result<(), EditError> {
     let node = NodeId::Object(solid);
     if let Some(group) = doc.node_parent(node) {
         doc.reparent_nodes(new, Some(group)).map_err(kernel_err)?;
@@ -770,6 +774,7 @@ impl Scene {
         match place.object {
             Some(id) => {
                 self.part_solid_at(place.tile, id)?;
+                self.check_highest_lod(place.tile, id)?;
             }
             None => {
                 if !matches!(part, Part::Column { .. }) {
@@ -830,6 +835,7 @@ impl Scene {
         let now = self
             .opening_now(o)
             .ok_or(EditError::Unsupported("error.opening_changed"))?;
+        self.check_highest_lod(now.tile, now.object)?;
         let targets = if all {
             self.openings_of(now.tile, now.object, now.spec.kind)
         } else {

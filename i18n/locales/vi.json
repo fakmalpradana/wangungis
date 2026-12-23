@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Độ dày lan can",
   "part.diameter": "Đường kính",
   "part.round": "Tròn",
-  "part.square": "Vuông"
+  "part.square": "Vuông",
+  "info.lod": "LOD",
+  "info.make_lods": "Tạo các LOD thấp hơn",
+  "menu.show_lod1": "Hiện LOD 1",
+  "menu.show_lod2": "Hiện LOD 2",
+  "menu.show_lod3": "Hiện LOD 3",
+  "menu.show_lod_highest": "Hiện LOD cao nhất",
+  "status.lods_made": "Đã tạo các LOD thấp hơn.",
+  "status.lod_shown": "Đang hiện LOD {0}.",
+  "status.lod_highest": "Đang hiện LOD cao nhất của mỗi công trình.",
+  "error.lod_nothing": "tạo LOD thấp hơn của công trình LOD 1",
+  "error.lod_missing": "hiện LOD mà công trình này không có",
+  "error.lod_open": "tạo LOD của thứ không phải một khối đặc kín",
+  "error.lod_openings": "lấp các hốc làm khối đặc tự cắt chính nó",
+  "error.lod_footprint": "LOD 1 có đường bao bị tách rời, tự cắt hoặc tự chạm",
+  "error.lod_height": "LOD 1 không có mái đủ cao so với đáy",
+  "error.part_lower_lod": "thêm thành phần khi đang hiện LOD thấp hơn"
 }

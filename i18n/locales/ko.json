@@ -598,5 +598,21 @@
   "part.parapet_thickness": "난간벽 두께",
   "part.diameter": "지름",
   "part.round": "원형",
-  "part.square": "사각형"
+  "part.square": "사각형",
+  "info.lod": "LOD",
+  "info.make_lods": "낮은 LOD 만들기",
+  "menu.show_lod1": "LOD 1 표시",
+  "menu.show_lod2": "LOD 2 표시",
+  "menu.show_lod3": "LOD 3 표시",
+  "menu.show_lod_highest": "가장 높은 LOD 표시",
+  "status.lods_made": "낮은 LOD를 만들었습니다.",
+  "status.lod_shown": "LOD {0}을(를) 표시 중입니다.",
+  "status.lod_highest": "각 건물의 가장 높은 LOD를 표시 중입니다.",
+  "error.lod_nothing": "LOD 1 건물의 낮은 LOD 만들기",
+  "error.lod_missing": "이 건물에 없는 LOD 표시",
+  "error.lod_open": "닫힌 솔리드 하나가 아닌 대상의 LOD 만들기",
+  "error.lod_openings": "채우면 솔리드가 스스로 교차하게 되는 홈 채우기",
+  "error.lod_footprint": "외곽선이 나뉘거나 교차하거나 맞닿을 때의 LOD 1 만들기",
+  "error.lod_height": "지붕이 바닥보다 충분히 높지 않을 때의 LOD 1 만들기",
+  "error.part_lower_lod": "낮은 LOD가 표시된 상태에서 컴포넌트 추가"
 }

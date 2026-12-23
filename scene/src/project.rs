@@ -149,12 +149,56 @@ pub fn node_points(doc: &Document, node: NodeId) -> Vec<Point3> {
     points
 }
 
+/// The LOD `object` stands for in its building group (`wangungis.lod_rep`).
+pub fn lod_rep(doc: &Document, object: kernel::ObjectId) -> Option<u8> {
+    let on = AttrTarget::Entity(EntityRef::Object(object));
+    match doc.attr_get(&on).ok()??.get(NS)?.get("lod_rep")? {
+        AttrValue::Int(n @ 1..=3) => Some(*n as u8),
+        _ => None,
+    }
+}
+
+/// A part (`wangungis.part`) of a building whose highest LOD is hidden: the
+/// parts belong to that one. Read, not stored, so that a part the user hid
+/// stays hidden and the others come back with the highest LOD.
+fn part_of_hidden_lod(doc: &Document, node: NodeId) -> bool {
+    let NodeId::Instance(i) = node else {
+        return false;
+    };
+    let on = AttrTarget::Entity(EntityRef::Instance(i));
+    let part = matches!(doc.attr_get(&on), Ok(Some(d))
+        if d.get(NS).is_some_and(|ns| ns.contains_key("part")));
+    part && doc
+        .node_parent(node)
+        .and_then(|g| doc.group_members(g))
+        .is_some_and(|members| {
+            let reps: Vec<(u8, NodeId)> = members
+                .into_iter()
+                .filter_map(|m| match m {
+                    NodeId::Object(o) => Some((lod_rep(doc, o)?, m)),
+                    _ => None,
+                })
+                .collect();
+            // Several of the highest level: gone only when all of them are.
+            let highest = reps.iter().map(|r| r.0).max();
+            highest.is_some()
+                && reps
+                    .iter()
+                    .filter(|r| Some(r.0) == highest)
+                    .all(|r| doc.node_user_hidden(r.1))
+        })
+}
+
 /// Whether `node` can be seen: neither it nor a group around it is user-hidden
-/// or on a hidden tag. Rendering and snapping share this, so what cannot be seen
-/// cannot be snapped to.
+/// or on a hidden tag, and it is no part of a building shown at a lower LOD.
+/// Rendering and snapping share this, so what cannot be seen cannot be snapped
+/// to.
 pub fn node_visible(doc: &Document, node: NodeId) -> bool {
     let shown =
         |n: NodeId| !doc.node_user_hidden(n) && !doc.node_tags(n).iter().any(|t| doc.tag_hidden(t));
+    if part_of_hidden_lod(doc, node) {
+        return false;
+    }
     let mut cursor = Some(node);
     while let Some(n) = cursor {
         if !shown(n) {

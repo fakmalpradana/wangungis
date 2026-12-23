@@ -598,5 +598,21 @@
   "part.parapet_thickness": "Espessura do guarda-corpo",
   "part.diameter": "Diâmetro",
   "part.round": "Redonda",
-  "part.square": "Quadrada"
+  "part.square": "Quadrada",
+  "info.lod": "LOD",
+  "info.make_lods": "Criar LOD inferiores",
+  "menu.show_lod1": "Mostrar LOD 1",
+  "menu.show_lod2": "Mostrar LOD 2",
+  "menu.show_lod3": "Mostrar LOD 3",
+  "menu.show_lod_highest": "Mostrar o LOD mais alto",
+  "status.lods_made": "LOD inferiores criados.",
+  "status.lod_shown": "Mostrando LOD {0}.",
+  "status.lod_highest": "Mostrando o LOD mais alto de cada edifício.",
+  "error.lod_nothing": "criar LOD inferiores de um edifício LOD 1",
+  "error.lod_missing": "mostrar um LOD que este edifício não tem",
+  "error.lod_open": "criar LOD de algo que não é um único sólido fechado",
+  "error.lod_openings": "preencher recuos que fariam o sólido cruzar a si mesmo",
+  "error.lod_footprint": "um LOD 1 cujo contorno está em partes, se cruza ou se toca",
+  "error.lod_height": "um LOD 1 sem um telhado alto o bastante acima da base",
+  "error.part_lower_lod": "adicionar um componente enquanto um LOD inferior é mostrado"
 }
