@@ -6484,3 +6484,99 @@ fn a_long_error_is_not_cut_off_at_the_right_edge() {
     d.app.error = None;
     assert!(d.texts().iter().any(|(text, _)| *text == hint));
 }
+
+/// Smoke steps 62 and 65: a window copied into a row with a typed count, one
+/// undo for the row, a canopy and a sill, and all of it after save and reopen.
+#[test]
+fn a_row_of_windows_a_canopy_and_a_sill_survive_reopening() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    // From far away the copy snaps to a corner instead of where it is clicked.
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    d.app.switch_tool(Tool::window);
+    d.click([2.8, 2.0, 1.5]);
+    d.value("0,6;0,6;0,9");
+    assert_eq!(d.app.error, None);
+    let one = d.counts();
+
+    d.letter(K::Space, " ");
+    d.click([2.8, 2.0, 1.2]);
+    d.letter(K::M, "m");
+    d.letter(K::C, "c");
+    assert!(d.app.tool.copying());
+    d.click([2.8, 2.0, 1.2]);
+    d.click([3.9, 2.0, 1.2]);
+    assert_eq!(d.app.error, None);
+    let two = d.counts();
+    let each = two.1 - one.1;
+    assert!(each > 0);
+    d.value("3x");
+    assert_eq!(d.app.error, None);
+    let row = d.counts();
+    assert_eq!(row.1, one.1 + 3 * each, "three copies");
+    d.dump("window-row");
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(d.counts(), one, "one undo takes the whole row");
+    d.key_with(K::Z, COMMAND | egui::Modifiers::SHIFT);
+    assert_eq!(d.counts(), row);
+
+    d.app.switch_tool(facade::parts_tool);
+    // The row of settings moves the view down.
+    d.frame(vec![]);
+    for (kind, at) in [(3, [4.5, 2.0, 2.5]), (4, [4.5, 2.0, 0.6])] {
+        d.app.parts.picked = kind;
+        d.app.settings_changed();
+        let before = d.counts().1;
+        d.click(at);
+        assert_eq!(d.app.error, None, "part {kind}");
+        assert_eq!(d.counts().1, before + 12, "part {kind} is one box");
+    }
+    // Each window where it belongs, and which parts the building has.
+    let check = |d: &mut Driver| {
+        d.letter(K::Space, " ");
+        d.frame(vec![]);
+        let mut xs = Vec::new();
+        for x in [2.8, 3.9, 5.0, 6.1] {
+            // Not a double click on the last one.
+            d.time += 1.0;
+            d.click([x, 2.0, 1.2]);
+            let o = d.app.tool.selected_opening().expect("a window");
+            let off = |got: f64, want: f64, by: f64| (got - want).abs() > by;
+            // The typed sizes are exact; a click is good to a pixel, 2 cm here,
+            // and the third copy is off by three.
+            assert!(!off(o.at.x, x, 0.1), "{o:?} at {x}");
+            assert!(!off(o.spec.width, 0.6, 1e-6), "{o:?}");
+            assert!(!off(o.spec.height, 0.6, 1e-6), "{o:?}");
+            assert!(!off(o.spec.sill, 0.9, 1e-6), "{o:?}");
+            xs.push(o.at.x);
+        }
+        for w in xs.windows(3) {
+            assert!((w[2] - 2.0 * w[1] + w[0]).abs() < 1e-6, "even row: {xs:?}");
+        }
+        let top = d.app.outline_rows[0].node;
+        d.app.outline_toggle(TileKey::ORIGIN, top);
+        let mut names: Vec<_> = d.app.outline_rows.iter().map(|r| r.name.clone()).collect();
+        names.retain(|n| [t("part.canopy"), t("part.sill")].contains(&n.as_str()));
+        names.sort();
+        let mut want = [t("part.sill"), t("part.canopy")];
+        want.sort_unstable();
+        assert_eq!(names, want);
+    };
+    check(&mut d);
+    let full = d.counts();
+
+    let path = temp_dir("deret-jendela").join("m.hew");
+    d.app.save_to(&path);
+    assert_eq!(d.app.error, None);
+    d.app.adopt(Scene::new(Project::new(None).unwrap()));
+    assert_eq!(d.counts().1, 0, "an empty project in between");
+    d.app.open_path(&path);
+    d.frame(vec![]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts(), full);
+    check(&mut d);
+}
