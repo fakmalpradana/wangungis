@@ -1809,6 +1809,41 @@ fn a_las_from_import_to_reopen() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A LAZ goes the whole way like a LAS: the menu's route, the same points, the cache,
+/// and the project opened again.
+#[test]
+fn a_laz_from_import_to_reopen() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("laz");
+    d.app.cache_dir = Some(dir.join("cache"));
+    let source = dir.join("atap.LAZ");
+    write_roof_las(&source, Some(32748));
+    let header = std::fs::read(&source).unwrap();
+    assert!(header[104] & 0x80 != 0, "really compressed");
+
+    d.app.dialog = Some(Dialog::ImportCloud);
+    d.answer_dialog(Some(&source));
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    let cloud = &d.app.scene.clouds.clouds()[0];
+    assert_eq!(cloud.info.points, 1600);
+    assert_eq!(cloud.info.classes[&6], 400);
+    assert!(green_pixels(&d) > 500, "the roof shows");
+
+    let project = dir.join("kota.hew");
+    d.app.save_to(&project);
+    d.app.new_project();
+    d.frame(vec![]);
+    d.app.open_path(&project);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.clouds.clouds()[0].info.points, 1600);
+    let caches = std::fs::read_dir(dir.join("cache")).unwrap().count();
+    assert_eq!(caches, 1, "the cache is used again");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What cannot be imported says so and leaves the app running: garbage, a missing
 /// file, a CRS that is not the project's, a cancel. A project with work in it keeps
 /// its coordinates.

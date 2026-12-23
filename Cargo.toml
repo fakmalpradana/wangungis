@@ -27,8 +27,10 @@ mesh-export = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce37
 wgpu = "30"
 # OS file windows (ADR-008).
 rfd = "0.17"
-# LAS reading (ADR-009).
-las = "0.11"
+# LAS and LAZ reading (ADR-009). `laz` is pure Rust; no `laz-parallel`.
+las = { version = "0.11", features = ["laz"] }
+# The crate under `las/laz`, named only to check a LAZ before it is read.
+laz = "0.13"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 bytemuck = { version = "1", features = ["derive"] }
 # Native menu bar on macOS and Windows only; Linux uses the egui menu (ADR-013).

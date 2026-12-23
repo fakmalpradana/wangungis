@@ -1,5 +1,6 @@
-//! LAS point clouds cached as shuffled spatial chunks. No GPU code here.
+//! LAS and LAZ point clouds cached as shuffled spatial chunks. No GPU code here.
 
+mod laz;
 mod set;
 
 pub use set::{
@@ -27,6 +28,9 @@ const MAGIC: &[u8; 8] = b"WPCLOUD3";
 const HEADER_SIZE: u64 = 16;
 const POINT_SIZE: u64 = std::mem::size_of::<CloudPoint>() as u64;
 const BATCH: u64 = 65_536;
+/// A batch is also at most this many bytes: the header names the record length, and
+/// the reader allocates a whole batch before it reads.
+const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 const TARGET_CHUNK: u64 = 100_000;
 // Vec growth can double capacity, so flush data at half the allocation ceiling.
 const BUFFER_FLUSH: usize = 32 * 1024 * 1024;
@@ -79,7 +83,7 @@ pub struct CloudInfo {
 
 #[derive(Debug)]
 pub enum ImportError {
-    /// Not a LAS file this reader understands, or a damaged one.
+    /// Not a LAS or LAZ file this reader understands, or a damaged one.
     Las(String),
     NoPoints,
     /// Fewer points than the header promises.
@@ -256,6 +260,18 @@ fn las_error(e: las::Error) -> ImportError {
     ImportError::Las(e.to_string())
 }
 
+/// The one way in to a LAS or LAZ: every pass goes through the LAZ check.
+fn open_source(source: &Path) -> Result<Reader, ImportError> {
+    laz::check(source)?;
+    Reader::from_path(source).map_err(las_error)
+}
+
+/// Points to read at a time.
+fn batch_len(reader: &Reader) -> u64 {
+    let record = u64::from(reader.header().point_format().len()).max(1);
+    (BATCH_BYTES / record).clamp(1, BATCH)
+}
+
 fn cell_index(x: f64, y: f64, scan: &Scan) -> u32 {
     fn axis(v: f64, min: f64, max: f64, side: u32) -> u32 {
         if max <= min {
@@ -364,7 +380,7 @@ fn header_of(reader: &Reader) -> Result<LasHeader, ImportError> {
 /// The CRS and bounds the LAS header gives, and its point count. Reads no points.
 pub fn read_header(source: &Path) -> Result<LasHeader, ImportError> {
     std::panic::catch_unwind(|| {
-        let reader = Reader::from_path(source).map_err(las_error)?;
+        let reader = open_source(source)?;
         header_of(&reader)
     })
     .unwrap_or(Err(ImportError::Panicked))
@@ -434,7 +450,7 @@ fn scan_source(source: &Path, target: Option<&Crs>, p: &Progress) -> Result<Scan
             "the target CRS has no EPSG code".to_string(),
         ));
     }
-    let mut reader = Reader::from_path(source).map_err(las_error)?;
+    let mut reader = open_source(source)?;
     let expected = reader.header().number_of_points();
     set_progress(p, PHASE_SCAN, expected);
     let las = header_of(&reader)?;
@@ -471,10 +487,11 @@ fn scan_source(source: &Path, target: Option<&Crs>, p: &Progress) -> Result<Scan
         classes: BTreeMap::new(),
     };
     let mut data = PointDataBuilder::new().for_header(reader.header()).build();
+    let batch = batch_len(&reader);
     let mut xy = Vec::new();
     loop {
         cancelled(p)?;
-        let count = match reader.fill_points(BATCH, &mut data) {
+        let count = match reader.fill_points(batch, &mut data) {
             Ok(n) => n,
             Err(_) if scan.points < expected => {
                 return Err(ImportError::Truncated {
@@ -582,8 +599,9 @@ fn write_points(
     p: &Progress,
 ) -> Result<(), ImportError> {
     set_progress(p, PHASE_WRITE, scan.points);
-    let mut reader = Reader::from_path(source).map_err(las_error)?;
+    let mut reader = open_source(source)?;
     let mut data = PointDataBuilder::new().for_header(reader.header()).build();
+    let batch = batch_len(&reader);
     let lookup: HashMap<u32, usize> = scan
         .cells
         .keys()
@@ -597,7 +615,7 @@ fn write_points(
     let mut xy = Vec::new();
     loop {
         cancelled(p)?;
-        let count = reader.fill_points(BATCH, &mut data).map_err(las_error)?;
+        let count = reader.fill_points(batch, &mut data).map_err(las_error)?;
         if count == 0 {
             break;
         }
@@ -749,7 +767,7 @@ fn import_inner(
     Ok(())
 }
 
-/// Builds the cache at `cache` from the LAS at `source`. With a `target`, X and Y of a
+/// Builds the cache at `cache` from the LAS or LAZ at `source`. With a `target`, X and Y of a
 /// LAS whose CRS differs (see [`needs_reprojection`]) are moved to it, in the grid,
 /// the bounds and the stored positions alike; Z is not touched (v0.2 rule). A LAS
 /// without a CRS is never moved. The cache name should carry the target's EPSG
@@ -933,5 +951,23 @@ impl CloudFile {
         self.file
             .read_exact(bytemuck::cast_slice_mut(&mut points))?;
         Ok(points)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_record_shortens_the_batch() {
+        for (extra, want) in [(0, BATCH), (60_000, BATCH_BYTES / 60_020)] {
+            let mut builder = las::Builder::from((1, 2));
+            builder.point_format.extra_bytes = extra;
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            builder.into_header().unwrap().write_to(&mut bytes).unwrap();
+            bytes.set_position(0);
+            let reader = Reader::new(bytes).unwrap();
+            assert_eq!(batch_len(&reader), want);
+        }
     }
 }

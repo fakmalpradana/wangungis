@@ -50,7 +50,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Select an opening to move, copy (`3x` for a row) or delete it on its wall
 
 **Point clouds**
-- Import `.las` with a progress window, cached for fast re-import
+- Import `.las` and `.laz` with a progress window, cached for fast re-import
 - Snap to points while drawing, per-cloud point size, translate the cloud to align it
 - Slice box (clip to an area) to isolate one building
 - Show or hide each LAS class (ground, building, vegetation, ...) per cloud
@@ -119,7 +119,7 @@ cargo build --release -p wangungis --locked
 - File dialogs on Windows and Linux have not been tested by a human yet.
 - Footprints: GeoJSON, Shapefile and DXF polygons only (no points or lines). In DXF only closed polylines and circles in model space count; blocks (`INSERT`), hatches and open lines are skipped, a polygon with a hole must be drawn as separate shapes, and the file carries no CRS, so you choose the EPSG. Blocks always start at z = 0: heights in the file are not read as elevation. A polygon whose rings touch itself, or that is too small, is skipped and counted in the status bar. The project CRS cannot be set after work exists, so a project with drawings but no CRS refuses the import; import into an empty project. Entity Info is read-only.
 - DEM: single-band GeoTIFF only, at most 100 million pixels and 500,000 triangles after thinning. Heights are used as they are (no vertical datum change), buildings are not placed on the terrain, and the file is read on the UI thread. Like footprints, it needs a project without work or with a CRS.
-- Point clouds: `.las` only (no `.laz`), X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
+- Point clouds: X and Y are reprojected to the project CRS on import (heights are not changed, and there is no datum grid such as RDNAPTRANS), and the slice box is axis-aligned. Moving a cloud is translation only. The cache in `~/.wangungis/cache/` is trimmed to 5 GB at startup, deleting the least recently opened caches first.
 - 14 of the 16 UI languages are unreviewed machine drafts. Arabic is not laid out right-to-left.
 - Roofs: the mansard roof works on rectangular boxes only, with fixed proportions. A solid that already has a roof, a stepped top or a sloped side is refused by the Roof tool. Boolean results must be one closed solid, and both solids must be outside groups and in the same tile.
 - 3D Tiles: heights are ellipsoidal with no geoid correction, and there are no textures, feature attributes or levels of detail yet.

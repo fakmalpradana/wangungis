@@ -78,9 +78,9 @@ Bagian ini belum pernah diuji manusia di Windows. CI hanya membuktikan aplikasi 
 
 ### B. Tugas nyata: gedung dari point cloud (perkiraan 45 menit)
 
-Pakai file LAS dari pekerjaan Anda, sebaiknya besar. Catat waktu dan bagian yang membuat Anda berhenti atau bingung.
+Pakai file LAS atau LAZ dari pekerjaan Anda, sebaiknya besar. Catat waktu dan bagian yang membuat Anda berhenti atau bingung.
 
-1. **Berkas > Impor point cloud**, pilih `.las`. Catat lama impor pertama dan impor kedua. Catat juga angka `ms/frame` di kanan bawah saat orbit terus-menerus. Pada monitor 60 Hz, 16,7 ms berarti aplikasi mengikuti monitor dan itu wajar.
+1. **Berkas > Impor point cloud**, pilih `.las` atau `.laz`. Catat lama impor pertama dan impor kedua. Catat juga angka `ms/frame` di kanan bawah saat orbit terus-menerus. Pada monitor 60 Hz, 16,7 ms berarti aplikasi mengikuti monitor dan itu wajar.
 2. Pilih satu gedung. Tekan **K** dan potong awan di sekitarnya. Atur ukuran titik di panel.
 3. Dari tampilan **Atas**, gambar tapak gedung dengan snap ke titik awan. Lalu pakai **P** untuk menaikkannya sampai titik atap.
 4. Tambahkan detail yang biasa Anda buat: atap, bukaan, cat, grup, dan tag.

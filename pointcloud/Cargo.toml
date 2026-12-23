@@ -8,6 +8,7 @@ license.workspace = true
 wangungis-i18n.workspace = true
 wangungis-geo.workspace = true
 las.workspace = true
+laz.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
 serde_json.workspace = true
