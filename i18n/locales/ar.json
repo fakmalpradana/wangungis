@@ -628,7 +628,7 @@
   "error.lod_openings": "ملء تجاويف يجعل المجسم يتقاطع مع نفسه",
   "error.lod_footprint": "إنشاء LOD 1 عندما يكون المخطط مجزأً أو متقاطعًا أو ملامسًا لنفسه",
   "error.lod_height": "إنشاء LOD 1 بلا سقف أعلى من القاعدة بما يكفي",
-  "error.part_lower_lod": "إضافة مكوّن أثناء عرض LOD أدنى",
+  "error.part_lower_lod": "إضافة مكوّن أو فتحة أثناء عرض LOD أدنى",
   "error.texture_format": "هذا الملف ليس صورة PNG أو JPEG.",
   "error.texture_file_too_big": "حجم ملف الصورة أكبر من 64 MB.",
   "error.texture_too_big": "أحد أضلاع الصورة أكبر من 8192 بكسل.",

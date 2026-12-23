@@ -14,7 +14,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
 use wangungis_pointcloud::{CLASS_COLORS, ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice};
-use wangungis_scene::project::node_visible;
+use wangungis_scene::project::{def_placements_shown, node_visible};
 use wgpu::util::DeviceExt;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -208,7 +208,7 @@ impl TileMesh {
                 if !node_visible(doc, kernel::NodeId::Instance(inst)) {
                     continue;
                 }
-                let shown = doc.expanded_def_placements_shown(def);
+                let shown = def_placements_shown(doc, def);
                 for ((member, local), shown) in
                     doc.expanded_def_placements(def).into_iter().zip(shown)
                 {

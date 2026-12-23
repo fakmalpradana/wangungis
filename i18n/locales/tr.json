@@ -628,7 +628,7 @@
   "error.lod_openings": "katının kendini kesmesine yol açacak nişleri doldurma",
   "error.lod_footprint": "dış hattı parçalı olan, kendini kesen veya kendine değen bir LOD 1",
   "error.lod_height": "çatısı tabandan yeterince yüksek olmayan bir LOD 1",
-  "error.part_lower_lod": "düşük bir LOD gösterilirken bileşen ekleme",
+  "error.part_lower_lod": "düşük bir LOD gösterilirken bileşen veya açıklık ekleme",
   "error.texture_format": "Bu dosya PNG veya JPEG görüntüsü değil.",
   "error.texture_file_too_big": "Görüntü dosyası 64 MB sınırını aşıyor.",
   "error.texture_too_big": "Görüntünün bir kenarı 8192 pikseli aşıyor.",

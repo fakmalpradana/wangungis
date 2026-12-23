@@ -628,7 +628,7 @@
   "error.lod_openings": "埋めるとソリッドが自己交差するくぼみの充填",
   "error.lod_footprint": "外形が分かれる、交差する、または接する場合の LOD 1 の作成",
   "error.lod_height": "屋根が底面より十分に高くない場合の LOD 1 の作成",
-  "error.part_lower_lod": "低い LOD の表示中のコンポーネント追加",
+  "error.part_lower_lod": "低い LOD の表示中のコンポーネントや開口の追加",
   "error.texture_format": "このファイルは PNG でも JPEG でもありません。",
   "error.texture_file_too_big": "画像ファイルが 64 MB を超えています。",
   "error.texture_too_big": "画像の一辺が 8192 ピクセルを超えています。",

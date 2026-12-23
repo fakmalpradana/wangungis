@@ -628,7 +628,7 @@
   "error.lod_openings": "Nischen füllen, wodurch sich der Volumenkörper selbst schneiden würde",
   "error.lod_footprint": "ein LOD 1, dessen Umriss geteilt ist, sich kreuzt oder berührt",
   "error.lod_height": "ein LOD 1 ohne ein Dach, das hoch genug über der Basis liegt",
-  "error.part_lower_lod": "eine Komponente hinzufügen, während ein niedrigeres LOD angezeigt wird",
+  "error.part_lower_lod": "eine Komponente oder eine Öffnung hinzufügen, während ein niedrigeres LOD angezeigt wird",
   "error.texture_format": "Diese Datei ist kein PNG- oder JPEG-Bild.",
   "error.texture_file_too_big": "Die Bilddatei ist größer als 64 MB.",
   "error.texture_too_big": "Das Bild ist an einer Seite größer als 8192 Pixel.",

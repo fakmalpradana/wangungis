@@ -23,7 +23,7 @@ pub(crate) struct Picker {
     /// The picked image, small; uploaded to egui when first drawn.
     thumb: Option<(egui::ColorImage, Option<egui::TextureHandle>)>,
     /// A field of the position row being dragged: not yet an edit.
-    held: Option<(Target, TexturePosition)>,
+    pub(crate) held: Option<(Target, TexturePosition)>,
 }
 
 /// At most one byte more than the largest image, so that a huge file is
@@ -158,7 +158,6 @@ impl App {
     /// edit, when it is let go.
     pub(crate) fn texture_row(&mut self, ui: &mut egui::Ui) {
         let Some((target, now)) = self.placed() else {
-            self.texture.held = None;
             return;
         };
         let held = self.texture.held.filter(|h| h.0 == target);

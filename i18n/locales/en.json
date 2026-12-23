@@ -628,7 +628,7 @@
   "error.lod_openings": "filling recesses that would make the solid cross itself",
   "error.lod_footprint": "a LOD 1 whose outline is in pieces, or crosses or touches itself",
   "error.lod_height": "a LOD 1 without a roof high enough over the base",
-  "error.part_lower_lod": "adding a component while a lower LOD is shown",
+  "error.part_lower_lod": "adding a component or an opening while a lower LOD is shown",
   "error.texture_format": "This file is not a PNG or JPEG image.",
   "error.texture_file_too_big": "The image file is over 64 MB.",
   "error.texture_too_big": "The image is over 8192 pixels on one side.",

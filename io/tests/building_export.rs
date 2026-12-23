@@ -374,7 +374,28 @@ fn a_part_that_is_not_a_solid_is_counted_and_not_a_child() {
 
 #[test]
 fn a_window_in_a_lower_level_is_wall_there() {
-    let House { mut s, group } = lod_house();
+    let House { s, group } = lod_house();
+    // `Scene` refuses a window on a lower level, so such a model is made past it:
+    // LOD 3 is called 1 while the window is cut.
+    // Ids are those of the reopened project, the group's apart.
+    let renumber = |s: &Scene, changes: &dyn Fn(&kernel::Document, ObjectId) -> Option<i64>| {
+        let mut p = Project::open(&s.project().save()).unwrap();
+        let doc = &p.tiles[&KEY];
+        let changes: Vec<(ObjectId, i64)> = doc
+            .group_members(group)
+            .unwrap()
+            .into_iter()
+            .filter_map(|n| match n {
+                NodeId::Object(o) => Some((o, changes(doc, o)?)),
+                _ => None,
+            })
+            .collect();
+        for (o, rep) in changes {
+            set(&mut p, EntityRef::Object(o), "lod_rep", AttrValue::Int(rep));
+        }
+        Scene::new(p)
+    };
+    let mut s = renumber(&s, &|doc, o| (lod_rep(doc, o) == Some(3)).then_some(1));
     s.show_lod(KEY, NodeId::Group(group), 2).unwrap();
     let two = of_lod(&s, KEY, group, 2);
     let (wall, start, along, len) = front_wall(&s, KEY, two);
@@ -386,6 +407,13 @@ fn a_window_in_a_lower_level_is_wall_there() {
         wangungis_tools::OpeningSpec::new(wangungis_tools::OpeningKind::Window),
     )
     .unwrap();
+    // Back: the cut solid, which the window raised to 3, is LOD 2 again. Of the
+    // two called 1 the source is the one with more than the six faces of a block.
+    let s = renumber(&s, &|doc, o| match lod_rep(doc, o) {
+        Some(3) => Some(2),
+        Some(1) if doc.object(o).unwrap().faces().len() > 6 => Some(3),
+        _ => None,
+    });
     let v = json(&s);
     let b = &v["CityObjects"]["h"];
     assert_eq!(lods(b), ["1", "2", "3"]);
@@ -524,4 +552,44 @@ fn the_fitted_plane_is_for_building_groups_only() {
         .reparent_nodes(&[part], None)
         .unwrap();
     assert_eq!(skipped(&Scene::new(p)).1.len(), 1);
+}
+
+/// A window on a LOD 2 building makes its top level LOD 3, so that it is
+/// written as a window; one undo takes both back.
+#[test]
+fn a_window_on_a_lod_two_building_is_exported_in_lod_three() {
+    let (mut s, group) = lod_two_house();
+    let node = NodeId::Group(group);
+    let two = of_lod(&s, KEY, group, 2);
+    let before = json(&s);
+    assert_eq!(lods(&before["CityObjects"]["h"]), ["1", "2"]);
+    let (wall, start, along, len) = front_wall(&s, KEY, two);
+    s.add_opening(
+        KEY,
+        two,
+        wall,
+        start + along * (0.5 * len) + Vec3::new(0.0, 0.0, 1.5),
+        wangungis_tools::OpeningSpec::new(wangungis_tools::OpeningKind::Window),
+    )
+    .unwrap();
+    let v = json(&s);
+    let b = &v["CityObjects"]["h"];
+    assert_eq!(lods(b), ["1", "3"]);
+    assert_eq!(surfaces(b, 1, "Window"), 1);
+    s.undo().unwrap();
+    assert_eq!(json(&s), before);
+    assert_eq!(s.building_lods(KEY, node).unwrap().shown, 2);
+}
+
+/// The parts of a building in a component go with its highest level there too.
+#[test]
+fn a_component_at_a_lower_level_is_written_without_the_parts() {
+    let count = |lod| {
+        let House { mut s, group } = lod_house();
+        s.show_lod(KEY, NodeId::Group(group), lod).unwrap();
+        s.make_component(KEY, &[NodeId::Group(group)]).unwrap();
+        json(&s)["CityObjects"].as_object().unwrap().len()
+    };
+    assert_eq!((count(1), count(2)), (1, 1));
+    assert!(count(3) > 1);
 }

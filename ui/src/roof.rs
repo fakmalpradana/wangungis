@@ -10,6 +10,7 @@ use wangungis_geo::{Crs, Transformer};
 use wangungis_i18n::{t, tf};
 use wangungis_pointcloud::Area;
 use wangungis_scene::ProjectOrigin;
+use wangungis_scene::project::node_visible;
 use wangungis_tools::{EditError, RoofFit, RoofKind, RoofPrism};
 
 use super::{App, Dialog};
@@ -210,6 +211,22 @@ impl App {
         }
     }
 
+    /// Drops a fit, running or done, once the tool is no longer on its solid:
+    /// another one picked, none, or it was hidden.
+    fn check_roof_aim(&mut self) {
+        let Some(State::Running(prism, ..) | State::Done(prism, _)) = &self.roof_fit else {
+            return;
+        };
+        let (tile, object) = prism.target();
+        let node = kernel::NodeId::Object(object);
+        let seen = self.scene.project().tiles.get(&tile);
+        if self.tool.roof_target() != Some((tile, node))
+            || !seen.is_some_and(|doc| node_visible(doc, node))
+        {
+            self.drop_roof_fit();
+        }
+    }
+
     /// Reads and fits in the background for the solid the Roof tool has.
     fn start_roof_fit(&mut self, source: impl FnOnce(&Self, &RoofPrism) -> Source, name: String) {
         self.drop_roof_fit();
@@ -317,6 +334,8 @@ impl App {
 
     /// The row under the toolbar while the Roof tool is on.
     pub(crate) fn roof_fit_row(&mut self, ui: &mut egui::Ui) {
+        // First, so that a fit nobody waits for any more says nothing.
+        self.check_roof_aim();
         self.poll_roof_fit();
         if self.tool.roof_kind().is_none() {
             return;

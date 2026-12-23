@@ -628,7 +628,7 @@
   "error.lod_openings": "ऐसे खाँचे भरना जिनसे ठोस खुद को काटे",
   "error.lod_footprint": "ऐसा LOD 1 जिसकी बाहरी रेखा टुकड़ों में हो, खुद को काटे या छुए",
   "error.lod_height": "ऐसा LOD 1 जिसकी छत आधार से पर्याप्त ऊँची न हो",
-  "error.part_lower_lod": "निचला LOD दिखाते समय घटक जोड़ना",
+  "error.part_lower_lod": "निचला LOD दिखाते समय घटक या ओपनिंग जोड़ना",
   "error.texture_format": "यह फ़ाइल PNG या JPEG चित्र नहीं है।",
   "error.texture_file_too_big": "चित्र फ़ाइल 64 MB से बड़ी है।",
   "error.texture_too_big": "चित्र की एक भुजा 8192 पिक्सेल से बड़ी है।",

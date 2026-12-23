@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use kernel::{
-    AttrTarget, AttrValue, Document, EntityRef, InsertOptions, NodeId, Point3, Transform, Vec3,
+    AttrTarget, AttrValue, ComponentId, Document, EntityRef, InsertOptions, NodeId, Point3,
+    Transform, Vec3,
 };
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +124,47 @@ struct TileEntry {
     file: String,
 }
 
+/// Which of `def`'s placements are seen, parallel to
+/// `Document::expanded_def_placements`: Hew's answer, less the parts of a
+/// building inside the definition whose highest LOD is hidden. What shows a
+/// component asks this, as [`node_visible`] does not look inside one.
+pub fn def_placements_shown(doc: &Document, def: ComponentId) -> Vec<bool> {
+    let mut shown = doc.expanded_def_placements_shown(def);
+    let mut gone = Vec::new();
+    parts_gone(doc, def, false, &mut gone);
+    // Not lined up: a definition open for editing, whose parts Hew keeps out.
+    if gone.len() == shown.len() {
+        for (shown, gone) in shown.iter_mut().zip(gone) {
+            *shown &= !gone;
+        }
+    }
+    shown
+}
+
+/// For each placement, in Hew's order, whether it is under such a part.
+fn parts_gone(doc: &Document, def: ComponentId, gone: bool, out: &mut Vec<bool>) {
+    let mut stack = doc.def_member_nodes(def).unwrap_or_default();
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        match node {
+            NodeId::Object(o) => {
+                if doc.object(o).is_some() {
+                    out.push(gone);
+                }
+            }
+            NodeId::Group(g) => {
+                stack.extend(doc.group_members(g).unwrap_or_default().into_iter().rev());
+            }
+            // Hew bounds the depth of definitions.
+            NodeId::Instance(i) => {
+                if let Some(inner) = doc.instance_def(i) {
+                    parts_gone(doc, inner, gone || part_of_hidden_lod(doc, node), out);
+                }
+            }
+        }
+    }
+}
+
 /// Every world-space vertex under `node`: its world objects, plus every
 /// instance's definition geometry through the instance pose (the same walk
 /// Hew uses for its own placement anchor).
@@ -158,6 +200,11 @@ pub fn lod_rep(doc: &Document, object: kernel::ObjectId) -> Option<u8> {
     }
 }
 
+/// By the user, or by a tag.
+fn hidden(doc: &Document, node: NodeId) -> bool {
+    doc.node_user_hidden(node) || doc.node_tags(node).iter().any(|t| doc.tag_hidden(t))
+}
+
 /// A part (`wangungis.part`) of a building whose highest LOD is hidden: the
 /// parts belong to that one. Read, not stored, so that a part the user hid
 /// stays hidden and the others come back with the highest LOD.
@@ -168,25 +215,38 @@ fn part_of_hidden_lod(doc: &Document, node: NodeId) -> bool {
     let on = AttrTarget::Entity(EntityRef::Instance(i));
     let part = matches!(doc.attr_get(&on), Ok(Some(d))
         if d.get(NS).is_some_and(|ns| ns.contains_key("part")));
-    part && doc
-        .node_parent(node)
-        .and_then(|g| doc.group_members(g))
-        .is_some_and(|members| {
-            let reps: Vec<(u8, NodeId)> = members
-                .into_iter()
-                .filter_map(|m| match m {
-                    NodeId::Object(o) => Some((lod_rep(doc, o)?, m)),
-                    _ => None,
-                })
-                .collect();
-            // Several of the highest level: gone only when all of them are.
-            let highest = reps.iter().map(|r| r.0).max();
-            highest.is_some()
-                && reps
-                    .iter()
-                    .filter(|r| Some(r.0) == highest)
-                    .all(|r| doc.node_user_hidden(r.1))
-        })
+    // The levels are members of the building group; a part may be grouped
+    // further down in it. Hew hides an open group, whose members are then those
+    // of the session: only a building has any with a `lod_rep`.
+    let around = || {
+        let mut top = node;
+        while let Some(g) = doc.node_parent(top) {
+            let on = AttrTarget::Entity(EntityRef::Group(g));
+            if matches!(doc.attr_get(&on), Ok(Some(d))
+                if d.get(NS).and_then(|ns| ns.get("building")) == Some(&AttrValue::Int(1)))
+            {
+                return doc.group_members(g);
+            }
+            top = NodeId::Group(g);
+        }
+        doc.session_direct_members().filter(|m| m.contains(&top))
+    };
+    part && around().is_some_and(|members| {
+        let reps: Vec<(u8, NodeId)> = members
+            .into_iter()
+            .filter_map(|m| match m {
+                NodeId::Object(o) => Some((lod_rep(doc, o)?, m)),
+                _ => None,
+            })
+            .collect();
+        // Several of the highest level: gone only when all of them are.
+        let highest = reps.iter().map(|r| r.0).max();
+        highest.is_some()
+            && reps
+                .iter()
+                .filter(|r| Some(r.0) == highest)
+                .all(|r| hidden(doc, r.1))
+    })
 }
 
 /// Whether `node` can be seen: neither it nor a group around it is user-hidden
@@ -194,14 +254,12 @@ fn part_of_hidden_lod(doc: &Document, node: NodeId) -> bool {
 /// Rendering and snapping share this, so what cannot be seen cannot be snapped
 /// to.
 pub fn node_visible(doc: &Document, node: NodeId) -> bool {
-    let shown =
-        |n: NodeId| !doc.node_user_hidden(n) && !doc.node_tags(n).iter().any(|t| doc.tag_hidden(t));
     if part_of_hidden_lod(doc, node) {
         return false;
     }
     let mut cursor = Some(node);
     while let Some(n) = cursor {
-        if !shown(n) {
+        if hidden(doc, n) {
             return false;
         }
         cursor = doc.node_parent(n).map(NodeId::Group);

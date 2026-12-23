@@ -628,7 +628,7 @@
   "error.lod_openings": "rellenar huecos que harían que el sólido se cruce consigo mismo",
   "error.lod_footprint": "un LOD 1 cuyo contorno está en partes, se cruza o se toca",
   "error.lod_height": "un LOD 1 sin un techo suficientemente alto sobre la base",
-  "error.part_lower_lod": "añadir un componente mientras se muestra un LOD inferior",
+  "error.part_lower_lod": "añadir un componente o una abertura mientras se muestra un LOD inferior",
   "error.texture_format": "Este archivo no es una imagen PNG ni JPEG.",
   "error.texture_file_too_big": "El archivo de imagen supera los 64 MB.",
   "error.texture_too_big": "La imagen supera los 8192 píxeles en un lado.",

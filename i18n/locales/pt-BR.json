@@ -628,7 +628,7 @@
   "error.lod_openings": "preencher recuos que fariam o sólido cruzar a si mesmo",
   "error.lod_footprint": "um LOD 1 cujo contorno está em partes, se cruza ou se toca",
   "error.lod_height": "um LOD 1 sem um telhado alto o bastante acima da base",
-  "error.part_lower_lod": "adicionar um componente enquanto um LOD inferior é mostrado",
+  "error.part_lower_lod": "adicionar um componente ou uma abertura enquanto um LOD inferior é mostrado",
   "error.texture_format": "Este arquivo não é uma imagem PNG nem JPEG.",
   "error.texture_file_too_big": "O arquivo de imagem passa de 64 MB.",
   "error.texture_too_big": "A imagem passa de 8192 pixels em um lado.",

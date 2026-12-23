@@ -8,6 +8,7 @@ use wangungis_lod::{MIN_SIDE_M, Surface};
 use wangungis_scene::project::TileKey;
 
 use crate::deform::{Mesh, mesh_from};
+use crate::lods::raise_to_lod3;
 use crate::opening::{
     Cutter, Recess, RecessError, Wall, corners, curved, find, lowest, recess_faces, wall,
 };
@@ -188,6 +189,7 @@ impl Scene {
         let scene = move_scene(doc, object, solid, &BTreeSet::new(), still, mesh, false);
         self.replace_solid(tile, object, scene, |doc, made, faces| {
             repaint(doc, object, made, faces, &from)?;
+            raise_to_lod3(doc, made)?;
             let paint = |doc: &mut Document, f: usize, m| {
                 paint_new(doc, made, faces[f], m, None).map_err(|_| BROKEN)
             };
@@ -217,6 +219,7 @@ impl Scene {
         all_walls: bool,
     ) -> Result<(Mesh, Vec<Flat>), EditError> {
         let solid = self.openable(tile, object)?;
+        self.check_highest_lod(tile, object)?;
         let doc = self.project.tiles.get(&tile).ok_or(NOT_A_WALL)?;
         if solid.faces().get(clicked).is_none() {
             return Err(EditError::Unsupported("error.opening_changed"));
