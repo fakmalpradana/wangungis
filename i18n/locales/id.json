@@ -632,5 +632,22 @@
   "error.texture_size": "Ukuran tekstur harus antara 0,0001 m dan 1500 m.",
   "error.texture_position": "Posisi tekstur di luar batas.",
   "error.texture_none": "Face ini tidak bertekstur.",
-  "error.texture_read": "Gambar tidak bisa dibaca: {0}"
+  "error.texture_read": "Gambar tidak bisa dibaca: {0}",
+  "dialog.dsm_title": "Pilih DSM (GeoTIFF)",
+  "rooffit.title": "Dari titik:",
+  "rooffit.cloud": "Point cloud",
+  "rooffit.dsm": "File DSM…",
+  "rooffit.reading": "Membaca dan mencocokkan titik…",
+  "rooffit.result": "Atap {0}: tepi atap pada z {1}, bubungan {2} di atasnya",
+  "rooffit.quality": "RMSE {0}, median {1}, {2} titik, cakupan {3}%",
+  "rooffit.read": "dibaca {0} dari {1} titik",
+  "rooffit.assumed_crs": "DSM tanpa CRS: dianggap EPSG:{0}",
+  "rooffit.apply": "Terapkan",
+  "rooffit.applied": "Atap dipasang dari titik.",
+  "rooffit.pick_first": "Pilih dulu satu prisma dengan alat Pilih lalu buka alat Atap, atau klik sisi atasnya.",
+  "rooffit.read_failed": "Titik tidak bisa dibaca: {0}",
+  "error.roof_few_points": "Titik di atas bangunan ini terlalu sedikit untuk mencocokkan atap.",
+  "error.roof_low_coverage": "Titik hanya menutupi sebagian kecil bangunan ini, jadi atap tidak bisa dicocokkan.",
+  "error.roof_no_fit": "Tidak ada jenis atap yang cocok dengan titik-titik ini.",
+  "error.roof_fit_stale": "Solid atau pilihan berubah setelah atap dicocokkan. Cocokkan lagi."
 }

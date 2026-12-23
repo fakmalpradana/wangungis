@@ -632,5 +632,22 @@
   "error.texture_size": "O tamanho da textura deve ficar entre 0,0001 m e 1500 m.",
   "error.texture_position": "A posição da textura está fora do intervalo.",
   "error.texture_none": "Esta face não tem textura.",
-  "error.texture_read": "Não foi possível ler a imagem: {0}"
+  "error.texture_read": "Não foi possível ler a imagem: {0}",
+  "dialog.dsm_title": "Escolher um DSM (GeoTIFF)",
+  "rooffit.title": "A partir de pontos:",
+  "rooffit.cloud": "Nuvem de pontos",
+  "rooffit.dsm": "Arquivo DSM…",
+  "rooffit.reading": "Lendo e ajustando os pontos…",
+  "rooffit.result": "{0}: beiral em z {1}, cumeeira {2} acima",
+  "rooffit.quality": "RMSE {0}, mediana {1}, {2} pontos, cobertura {3}%",
+  "rooffit.read": "{0} de {1} pontos lidos",
+  "rooffit.assumed_crs": "O DSM não informa CRS: considerado EPSG:{0}",
+  "rooffit.apply": "Aplicar",
+  "rooffit.applied": "Telhado ajustado aos pontos.",
+  "rooffit.pick_first": "Selecione um prisma com Selecionar e depois use a ferramenta Telhado, ou clique na face superior.",
+  "rooffit.read_failed": "Não foi possível ler os pontos: {0}",
+  "error.roof_few_points": "Há pontos de menos sobre este edifício para ajustar um telhado.",
+  "error.roof_low_coverage": "Os pontos cobrem muito pouco deste edifício para ajustar um telhado.",
+  "error.roof_no_fit": "Nenhum tipo de telhado se ajusta a estes pontos.",
+  "error.roof_fit_stale": "O sólido ou a seleção mudou depois do ajuste. Ajuste novamente."
 }

@@ -632,5 +632,22 @@
   "error.texture_size": "Kích thước vân phải từ 0,0001 m đến 1500 m.",
   "error.texture_position": "Vị trí vân nằm ngoài phạm vi.",
   "error.texture_none": "Mặt này không có vân.",
-  "error.texture_read": "Không đọc được ảnh: {0}"
+  "error.texture_read": "Không đọc được ảnh: {0}",
+  "dialog.dsm_title": "Chọn DSM (GeoTIFF)",
+  "rooffit.title": "Từ điểm:",
+  "rooffit.cloud": "Đám mây điểm",
+  "rooffit.dsm": "Tệp DSM…",
+  "rooffit.reading": "Đang đọc và khớp điểm…",
+  "rooffit.result": "{0}: mép mái ở z {1}, đỉnh mái cao hơn {2}",
+  "rooffit.quality": "RMSE {0}, trung vị {1}, {2} điểm, độ phủ {3}%",
+  "rooffit.read": "đã đọc {0} trên {1} điểm",
+  "rooffit.assumed_crs": "DSM không ghi hệ tọa độ: coi là EPSG:{0}",
+  "rooffit.apply": "Áp dụng",
+  "rooffit.applied": "Đã đặt mái theo các điểm.",
+  "rooffit.pick_first": "Chọn một lăng trụ bằng công cụ Chọn rồi dùng công cụ Mái, hoặc nhấp vào mặt trên của nó.",
+  "rooffit.read_failed": "Không đọc được điểm: {0}",
+  "error.roof_few_points": "Quá ít điểm phía trên công trình này để khớp mái.",
+  "error.roof_low_coverage": "Các điểm chỉ phủ một phần rất nhỏ công trình này nên không khớp được mái.",
+  "error.roof_no_fit": "Không có loại mái nào khớp với các điểm này.",
+  "error.roof_fit_stale": "Khối đặc hoặc lựa chọn đã đổi sau khi khớp mái. Hãy khớp lại."
 }

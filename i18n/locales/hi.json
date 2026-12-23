@@ -632,5 +632,22 @@
   "error.texture_size": "टेक्सचर का आकार 0.0001 m और 1500 m के बीच होना चाहिए।",
   "error.texture_position": "टेक्सचर की स्थिति सीमा से बाहर है।",
   "error.texture_none": "इस फलक पर टेक्सचर नहीं है।",
-  "error.texture_read": "चित्र पढ़ा नहीं जा सका: {0}"
+  "error.texture_read": "चित्र पढ़ा नहीं जा सका: {0}",
+  "dialog.dsm_title": "DSM (GeoTIFF) चुनें",
+  "rooffit.title": "बिंदुओं से:",
+  "rooffit.cloud": "पॉइंट क्लाउड",
+  "rooffit.dsm": "DSM फ़ाइल…",
+  "rooffit.reading": "बिंदु पढ़े और मिलाए जा रहे हैं…",
+  "rooffit.result": "{0}: छज्जा z {1} पर, रिज उससे {2} ऊपर",
+  "rooffit.quality": "RMSE {0}, माध्यिका {1}, {2} बिंदु, कवरेज {3}%",
+  "rooffit.read": "{1} में से {0} बिंदु पढ़े गए",
+  "rooffit.assumed_crs": "DSM में निर्देशांक संदर्भ प्रणाली नहीं है: EPSG:{0} माना गया",
+  "rooffit.apply": "लागू करें",
+  "rooffit.applied": "बिंदुओं के अनुसार छत लगाई गई।",
+  "rooffit.pick_first": "चुनें टूल से एक प्रिज़्म चुनें और फिर छत टूल लें, या उसके ऊपरी फलक पर क्लिक करें।",
+  "rooffit.read_failed": "बिंदु पढ़े नहीं जा सके: {0}",
+  "error.roof_few_points": "इस इमारत के ऊपर छत मिलाने के लिए बहुत कम बिंदु हैं।",
+  "error.roof_low_coverage": "बिंदु इस इमारत का बहुत कम भाग ढकते हैं, इसलिए छत नहीं मिलाई जा सकती।",
+  "error.roof_no_fit": "कोई भी छत प्रकार इन बिंदुओं से मेल नहीं खाता।",
+  "error.roof_fit_stale": "छत मिलाने के बाद ठोस या चयन बदल गया। दोबारा मिलाएँ।"
 }

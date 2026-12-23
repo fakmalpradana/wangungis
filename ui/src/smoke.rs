@@ -5963,3 +5963,327 @@ fn a_texture_is_picked_painted_placed_saved_and_exported() {
     d.shot("tekstur-posisi", SCREEN);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ------------------------------------------------------------ roof from points
+
+/// Height of a gable roof (eave 6 m, ridge 2 m above it) over a 12 x 8 m
+/// footprint, `y` across it from 0 to 8.
+fn gable(y: f64) -> f64 {
+    6.0 + 2.0 * (1.0 - (y - 4.0).abs() / 4.0)
+}
+
+/// The south-west corner of the building, UTM 48S.
+const HOUSE: [f64; 2] = [710_010.0, 9_316_010.0];
+
+/// Ground all around and the gable roof over the house, points 0.25 m apart.
+fn write_house_las(path: &std::path::Path) {
+    use las::{Builder, Point, Writer, point::Format};
+    let mut b = Builder::from((1, 4));
+    b.point_format = Format::new(6).unwrap();
+    for t in [
+        &mut b.transforms.x,
+        &mut b.transforms.y,
+        &mut b.transforms.z,
+    ] {
+        t.scale = 0.001;
+    }
+    b.transforms.x.offset = HOUSE[0];
+    b.transforms.y.offset = HOUSE[1];
+    let mut header = b.into_header().unwrap();
+    header
+        .set_wkt_crs(b"PROJCS[\"uji\",AUTHORITY[\"EPSG\",\"32748\"]]".to_vec())
+        .unwrap();
+    let mut w = Writer::from_path(path, header).unwrap();
+    for j in -16..48 {
+        for i in -16..64 {
+            let (x, y) = (f64::from(i) * 0.25 + 0.1, f64::from(j) * 0.25 + 0.1);
+            let roof = (0.0..12.0).contains(&x) && (0.0..8.0).contains(&y);
+            w.write_point(Point {
+                x: HOUSE[0] + x,
+                y: HOUSE[1] + y,
+                z: if roof { gable(y) } else { 0.0 },
+                gps_time: Some(0.0),
+                classification: las::point::Classification::new(if roof { 6 } else { 2 }).unwrap(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+    }
+    w.close().unwrap();
+}
+
+/// Frames until the fit under way has answered.
+fn settle_roof_fit(d: &mut Driver) {
+    let start = std::time::Instant::now();
+    while matches!(d.app.roof_fit, Some(roof::State::Running(..))) {
+        assert!(start.elapsed().as_secs() < 60, "the fit never ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        d.frame(vec![]);
+    }
+    d.frame(vec![]);
+}
+
+/// Lowest and highest corner of every solid in the project.
+fn z_span(d: &Driver) -> (f64, f64) {
+    d.app
+        .scene
+        .project()
+        .tiles
+        .values()
+        .flat_map(|doc| {
+            doc.visible_object_ids()
+                .into_iter()
+                .filter_map(|o| doc.object(o))
+        })
+        .flat_map(|o| {
+            o.faces()
+                .values()
+                .flat_map(|f| o.loop_positions(f.outer_loop))
+        })
+        .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.z), b.max(p.z)))
+}
+
+fn press(d: &mut Driver, key: &str) {
+    let at = d.button(t(key)).center();
+    d.click_at(at);
+}
+
+/// The Roof tool's "From points" row, from the panel to the solid: a cloud,
+/// then a DSM; a fit that is stale by Apply is refused.
+#[test]
+fn a_roof_from_points_through_the_panel() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("roof-fit");
+    d.app.cache_dir = Some(dir.join("cache"));
+    let las = dir.join("rumah.las");
+    write_house_las(&las);
+    d.app.import_cloud(las);
+    settle_clouds(&mut d);
+    let origin = d.app.scene.project().origin.expect("taken from the cloud");
+    let at = |x: f64, y: f64| {
+        [
+            HOUSE[0] - origin.origin[0] + x,
+            HOUSE[1] - origin.origin[1] + y,
+        ]
+    };
+    d.app
+        .scene
+        .add_footprints(&[wangungis_tools::Prism {
+            outer: vec![at(0.0, 0.0), at(12.0, 0.0), at(12.0, 8.0), at(0.0, 8.0)],
+            holes: vec![],
+            height: 4.0,
+            attrs: vec![],
+        }])
+        .unwrap();
+    d.app.sync_edits();
+
+    // The Roof tool with nothing picked says what to do.
+    d.app.switch_tool(Tool::roof);
+    d.frame(vec![]);
+    press(&mut d, "rooffit.cloud");
+    assert_eq!(d.app.error.as_deref(), Some(t("rooffit.pick_first")));
+    assert!(d.app.roof_fit.is_none());
+
+    // Pick the box with Select, without points to snap to, then fit.
+    d.app.switch_tool(Tool::select);
+    d.app.scene.clouds.snap = false;
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    // A point on the top away from its centre and corners.
+    let top = at(8.0, 3.0);
+    d.app.scene.clouds.set_visible(0, false);
+    d.click([top[0], top[1], 4.0]);
+    d.app.scene.clouds.set_visible(0, true);
+    d.app.switch_tool(Tool::roof);
+    d.frame(vec![]);
+    assert!(d.app.tool.roof_target().is_some(), "carried from Select");
+    let flat = d.counts();
+    press(&mut d, "rooffit.cloud");
+    assert_eq!(d.app.error, None);
+    settle_roof_fit(&mut d);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts(), flat, "nothing changes before Apply");
+    assert!(!d.app.roof_ghost().is_empty());
+    assert!(d.text.contains(t("roof.gable")), "{}", d.text);
+    press(&mut d, "rooffit.apply");
+    assert_eq!(d.app.error, None);
+    assert!(d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty());
+    let (lo, hi) = z_span(&d);
+    assert!(lo.abs() < 1e-9 && (hi - 8.0).abs() < 0.05, "{lo} {hi}");
+
+    // One undo, and the box is back.
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(z_span(&d), (0.0, 4.0));
+    assert_eq!(d.counts(), flat);
+
+    // A DSM, with holes of nodata; then the solid is moved before Apply.
+    let dsm = dir.join("dsm.tif");
+    write_dem(
+        &dsm,
+        (64, 48),
+        0.25,
+        [HOUSE[0] - 2.0, HOUSE[1] + 10.0],
+        Some((3072, 32748)),
+        |c, r| {
+            let (x, y) = (
+                f64::from(c) * 0.25 - 1.875,
+                10.0 - (f64::from(r) + 0.5) * 0.25,
+            );
+            if (c + r) % 7 == 0 {
+                f32::NAN
+            } else if (0.0..12.0).contains(&x) && (0.0..8.0).contains(&y) {
+                gable(y) as f32
+            } else {
+                0.0
+            }
+        },
+    );
+    d.app.switch_tool(Tool::select);
+    d.app.scene.clouds.set_visible(0, false);
+    d.frame(vec![]);
+    d.click([top[0], top[1], 4.0]);
+    d.app.switch_tool(Tool::roof);
+    d.frame(vec![]);
+    press(&mut d, "rooffit.dsm");
+    d.answer_dialog(Some(&dsm));
+    settle_roof_fit(&mut d);
+    assert_eq!(d.app.error, None);
+    let Some(roof::State::Done(_, found)) = &d.app.roof_fit else {
+        panic!("no fit");
+    };
+    assert_eq!(found.read, found.total, "nothing thinned, nodata read too");
+    let target = d.app.tool.roof_target().expect("still the box");
+    d.app
+        .scene
+        .transform_nodes(
+            target.0,
+            &[target.1],
+            &kernel::Transform::translation(kernel::Vec3::new(0.0, 0.0, 1.0)),
+        )
+        .unwrap();
+    // Unseen by the app until it takes the edit in: Apply checks by itself.
+    d.app.apply_roof_fit();
+    assert_eq!(d.app.error.as_deref(), Some(t("error.roof_fit_stale")));
+    d.app.sync_edits();
+    assert_eq!(z_span(&d), (1.0, 5.0));
+
+    // An edit drops the fit and its lines at once, done or still running.
+    for done in [true, false] {
+        d.app.fit_roof_from_dsm(&dsm);
+        if done {
+            settle_roof_fit(&mut d);
+            assert!(!d.app.roof_ghost().is_empty());
+        }
+        assert!(d.app.roof_fit.is_some());
+        d.app
+            .scene
+            .transform_nodes(
+                target.0,
+                &[target.1],
+                &kernel::Transform::translation(kernel::Vec3::new(0.0, 0.0, 1.0)),
+            )
+            .unwrap();
+        d.app.sync_edits();
+        assert!(d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty());
+        assert_eq!(d.app.notice.as_deref(), Some(t("error.roof_fit_stale")));
+        d.key_with(K::Z, COMMAND);
+        d.app.tool.set_roof_target(target);
+    }
+
+    // Another solid taken after the fit: Apply refuses.
+    d.app.fit_roof_from_dsm(&dsm);
+    settle_roof_fit(&mut d);
+    let box_as_is = z_span(&d);
+    d.app
+        .tool
+        .set_roof_target((target.0, kernel::NodeId::Group(Default::default())));
+    d.app.apply_roof_fit();
+    assert_eq!(d.app.error.as_deref(), Some(t("error.roof_fit_stale")));
+    assert_eq!(z_span(&d), box_as_is);
+
+    // Fitted again on the box as it stands. Undo drops the pick, as in any tool.
+    d.key_with(K::Z, COMMAND);
+    assert!(d.app.tool.roof_target().is_none());
+    d.app.tool.set_roof_target(target);
+    d.app.fit_roof_from_dsm(&dsm);
+    settle_roof_fit(&mut d);
+    d.frame(vec![]);
+    press(&mut d, "rooffit.apply");
+    assert_eq!(d.app.error, None);
+    let (lo, hi) = z_span(&d);
+    assert!(lo.abs() < 1e-9 && (hi - 8.0).abs() < 0.05, "{lo} {hi}");
+
+    // Leaving the tool drops a fit and its lines.
+    d.key_with(K::Z, COMMAND);
+    d.app.tool.set_roof_target(target);
+    d.app.fit_roof_from_dsm(&dsm);
+    settle_roof_fit(&mut d);
+    assert!(d.app.roof_fit.is_some() && !d.app.roof_ghost().is_empty());
+    d.app.switch_tool(Tool::select);
+    assert!(d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_dsm_is_read_over_the_footprint_only_in_the_projects_crs() {
+    let dir = temp_dir("dsm-points");
+    let origin = ProjectOrigin {
+        epsg: 32749,
+        origin: [430_000.0, 9_137_000.0, 10.0],
+    };
+    let path = dir.join("d.tif");
+    write_utm_dem(&path, Some((3072, 32749)));
+    let read = |min, max, cap| roof::dsm_points(&path, &origin, min, max, cap).unwrap();
+    // Pixel centres at 1, 3, ... m: 3 columns by 2 rows inside.
+    let got = read([10.0, 10.0], [16.0, 14.0], 1_000_000);
+    assert_eq!(got.points.len(), 6, "{:?}", got.points);
+    assert!(got.total < 60, "not the whole raster: {}", got.total);
+    assert_eq!(got.read, got.total, "nothing thinned");
+    assert_eq!(got.assumed, None);
+    // z is the value less the origin's.
+    assert!(
+        got.points
+            .iter()
+            .all(|p| (p[2] - (0.5 * (p[0] - 1.0) / 2.0 - 10.0)).abs() < 1e-9)
+    );
+    // Thinned to the cap, and nothing outside the raster.
+    let thin = read([0.0, 0.0], [80.0, 60.0], 100);
+    assert!(thin.points.len() <= 100);
+    assert!(thin.read <= 100 && thin.read < thin.total, "{}", thin.read);
+    assert!(read([500.0, 500.0], [510.0, 510.0], 100).points.is_empty());
+
+    // No CRS in the file: taken as the project's, and told.
+    write_utm_dem(&path, None);
+    let got = read([10.0, 10.0], [16.0, 14.0], 1_000_000);
+    assert_eq!((got.points.len(), got.assumed), (6, Some(32749)));
+
+    // Another zone: moved to the project's as the DEM import does.
+    let mut corner = [[430_000.0, 9_137_060.0]];
+    wangungis_geo::Transformer::new(&Crs::from_epsg(32749).unwrap(), &Crs::wgs84())
+        .transform(&mut corner)
+        .unwrap();
+    write_dem(
+        &path,
+        (80, 80),
+        1e-5,
+        corner[0],
+        Some((2048, 4326)),
+        |_, _| 25.0,
+    );
+    let got = read([20.0, 20.0], [30.0, 30.0], 1_000_000);
+    // About 1.1 m pixels over 10 x 10 m.
+    assert!(
+        (60..100).contains(&got.points.len()),
+        "{}",
+        got.points.len()
+    );
+    assert!(
+        got.points
+            .iter()
+            .all(|p| p[2] == 15.0 && (0..2).all(|k| p[k] >= 20.0 && p[k] <= 30.0))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -632,5 +632,22 @@
   "error.texture_size": "The texture size must be between 0.0001 m and 1500 m.",
   "error.texture_position": "The texture position is out of range.",
   "error.texture_none": "This face has no texture.",
-  "error.texture_read": "The image cannot be read: {0}"
+  "error.texture_read": "The image cannot be read: {0}",
+  "dialog.dsm_title": "Choose a DSM (GeoTIFF)",
+  "rooffit.title": "From points:",
+  "rooffit.cloud": "Point cloud",
+  "rooffit.dsm": "DSM file…",
+  "rooffit.reading": "Reading and fitting points…",
+  "rooffit.result": "{0} roof: eave at z {1}, ridge {2} above it",
+  "rooffit.quality": "RMSE {0}, median {1}, {2} points, coverage {3}%",
+  "rooffit.read": "{0} of {1} points read",
+  "rooffit.assumed_crs": "The DSM names no CRS: taken as EPSG:{0}",
+  "rooffit.apply": "Apply",
+  "rooffit.applied": "Roof fitted to the points.",
+  "rooffit.pick_first": "Select one prism with Select and then take the Roof tool, or click its top face.",
+  "rooffit.read_failed": "The points could not be read: {0}",
+  "error.roof_few_points": "There are too few points over this building to fit a roof.",
+  "error.roof_low_coverage": "The points cover too little of this building to fit a roof.",
+  "error.roof_no_fit": "No kind of roof fits these points.",
+  "error.roof_fit_stale": "The solid or the selection changed after the roof was fitted. Fit it again."
 }

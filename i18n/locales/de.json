@@ -632,5 +632,22 @@
   "error.texture_size": "Die Texturgröße muss zwischen 0,0001 m und 1500 m liegen.",
   "error.texture_position": "Die Texturposition liegt außerhalb des Bereichs.",
   "error.texture_none": "Diese Fläche hat keine Textur.",
-  "error.texture_read": "Das Bild kann nicht gelesen werden: {0}"
+  "error.texture_read": "Das Bild kann nicht gelesen werden: {0}",
+  "dialog.dsm_title": "DSM (GeoTIFF) wählen",
+  "rooffit.title": "Aus Punkten:",
+  "rooffit.cloud": "Punktwolke",
+  "rooffit.dsm": "DSM-Datei…",
+  "rooffit.reading": "Punkte werden gelesen und angepasst…",
+  "rooffit.result": "{0}: Traufe bei z {1}, First {2} darüber",
+  "rooffit.quality": "RMSE {0}, Median {1}, {2} Punkte, Abdeckung {3}%",
+  "rooffit.read": "{0} von {1} Punkten gelesen",
+  "rooffit.assumed_crs": "Das DSM nennt kein KBS: als EPSG:{0} angenommen",
+  "rooffit.apply": "Anwenden",
+  "rooffit.applied": "Dach an die Punkte angepasst.",
+  "rooffit.pick_first": "Wählen Sie mit Auswählen ein Prisma und nehmen Sie dann das Werkzeug Dach, oder klicken Sie seine obere Fläche an.",
+  "rooffit.read_failed": "Die Punkte konnten nicht gelesen werden: {0}",
+  "error.roof_few_points": "Über diesem Gebäude liegen zu wenige Punkte, um ein Dach anzupassen.",
+  "error.roof_low_coverage": "Die Punkte decken zu wenig von diesem Gebäude ab, um ein Dach anzupassen.",
+  "error.roof_no_fit": "Keine Dachform passt zu diesen Punkten.",
+  "error.roof_fit_stale": "Volumenkörper oder Auswahl haben sich nach der Anpassung geändert. Bitte neu anpassen."
 }

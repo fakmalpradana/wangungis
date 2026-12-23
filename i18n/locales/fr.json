@@ -632,5 +632,22 @@
   "error.texture_size": "La taille de la texture doit être comprise entre 0,0001 m et 1500 m.",
   "error.texture_position": "La position de la texture est hors limites.",
   "error.texture_none": "Cette face n’a pas de texture.",
-  "error.texture_read": "Impossible de lire l’image : {0}"
+  "error.texture_read": "Impossible de lire l’image : {0}",
+  "dialog.dsm_title": "Choisir un DSM (GeoTIFF)",
+  "rooffit.title": "D'après les points :",
+  "rooffit.cloud": "Nuage de points",
+  "rooffit.dsm": "Fichier DSM…",
+  "rooffit.reading": "Lecture et ajustement des points…",
+  "rooffit.result": "{0} : égout à z {1}, faîtage {2} au-dessus",
+  "rooffit.quality": "RMSE {0}, médiane {1}, {2} points, couverture {3} %",
+  "rooffit.read": "{0} points lus sur {1}",
+  "rooffit.assumed_crs": "Le DSM n'indique pas de SCR : pris comme EPSG:{0}",
+  "rooffit.apply": "Appliquer",
+  "rooffit.applied": "Toit ajusté aux points.",
+  "rooffit.pick_first": "Sélectionnez un prisme avec Sélectionner puis prenez l'outil Toit, ou cliquez sur sa face supérieure.",
+  "rooffit.read_failed": "Impossible de lire les points : {0}",
+  "error.roof_few_points": "Trop peu de points sur ce bâtiment pour ajuster un toit.",
+  "error.roof_low_coverage": "Les points couvrent trop peu de ce bâtiment pour ajuster un toit.",
+  "error.roof_no_fit": "Aucun type de toit ne correspond à ces points.",
+  "error.roof_fit_stale": "Le solide ou la sélection a changé depuis l'ajustement. Ajustez de nouveau."
 }

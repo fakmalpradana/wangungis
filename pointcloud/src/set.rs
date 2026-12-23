@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::{ChunkInfo, CloudFile, CloudInfo, CloudPoint};
+use crate::{ChunkInfo, CloudFile, CloudInfo, CloudPoint, ImportError};
 
 /// Points on screen per square of the point's size. Above 1, as points overlap.
 const DENSITY: f64 = 4.0;
@@ -18,6 +18,8 @@ pub const MAX_DRAW_BUDGET: u64 = 5_000_000;
 /// Fewest points worth asking the disk for.
 const MIN_READ: u64 = 8_192;
 const MAX_IN_FLIGHT: usize = 16;
+/// Points per read of [`Area::read`].
+const AREA_BATCH: u64 = 65_536;
 /// Points taken in per frame, so that uploading never stalls one.
 const POINTS_PER_POLL: usize = 1_000_000;
 /// Among points in the cone, those this far behind the nearest count as the same
@@ -80,6 +82,7 @@ pub struct Cloud {
     pub offset: [f64; 3],
     /// Bit `c % 32` of word `c / 32` set: LAS class `c` is hidden.
     pub hidden_classes: [u32; 8],
+    cache: PathBuf,
     chunks: Vec<Chunk>,
 }
 
@@ -313,6 +316,7 @@ impl CloudSet {
                 failed: false,
             })
             .collect();
+        let cache = file.path.clone();
         self.send(Job::Add(id, Box::new(file)));
         self.clouds.push(Cloud {
             id,
@@ -322,6 +326,7 @@ impl CloudSet {
             point_size: self.point_size,
             offset: [0.0; 3],
             hidden_classes: [0; 8],
+            cache,
             chunks,
         });
         id
@@ -466,6 +471,44 @@ impl CloudSet {
             });
         }
         out
+    }
+
+    /// The visible points over a project-local rectangle, as they stand now:
+    /// offsets, hidden classes and the slice box. The [`Area`] owns what it
+    /// needs, so another thread can read it.
+    pub fn area(&self, min: [f64; 2], max: [f64; 2]) -> Area {
+        let clouds = self
+            .clouds
+            .iter()
+            .filter(|c| c.visible)
+            .map(|c| {
+                let shift: [f64; 3] = std::array::from_fn(|k| c.offset[k] - self.frame[k]);
+                let chunks = c
+                    .chunks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, chunk)| {
+                        (0..2).all(|k| {
+                            let lo = chunk.info.min[k] + shift[k];
+                            lo <= max[k] && lo + chunk.info.size[k] >= min[k]
+                        })
+                    })
+                    .map(|(j, chunk)| (j, chunk.info))
+                    .collect();
+                AreaCloud {
+                    cache: c.cache.clone(),
+                    shift,
+                    hidden: c.hidden_classes,
+                    chunks,
+                }
+            })
+            .collect();
+        Area {
+            clouds,
+            slice: self.active_slice(),
+            min,
+            max,
+        }
     }
 
     /// Takes in what the reader has finished, within what one frame should do.
@@ -728,6 +771,80 @@ impl CloudSet {
             .filter(|h| h.0 <= nearest * (1.0 + SAME_SURFACE))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|h| (h.3, h.2))
+    }
+}
+
+#[derive(Debug)]
+struct AreaCloud {
+    cache: PathBuf,
+    /// From stored coordinates to project-local ones.
+    shift: [f64; 3],
+    hidden: [u32; 8],
+    chunks: Vec<(usize, ChunkInfo)>,
+}
+
+/// What [`CloudSet::area`] picked, to be read off the UI thread.
+#[derive(Debug)]
+pub struct Area {
+    clouds: Vec<AreaCloud>,
+    slice: Option<Slice>,
+    min: [f64; 2],
+    max: [f64; 2],
+}
+
+#[derive(Debug, Default)]
+pub struct AreaPoints {
+    /// Project-local position and LAS class.
+    pub points: Vec<([f64; 3], u8)>,
+    /// Points read from the caches, and how many the chunks over the rectangle
+    /// hold. Fewer read: the sample was thinned.
+    pub read: u64,
+    pub total: u64,
+}
+
+impl Area {
+    /// Reads at most about `cap` points: the same share of every chunk over the
+    /// rectangle, as a chunk's prefix is an even sample of it. Keeps those in
+    /// the rectangle that show.
+    pub fn read(&self, cap: u64) -> Result<AreaPoints, ImportError> {
+        let total: u64 = self
+            .clouds
+            .iter()
+            .flat_map(|c| &c.chunks)
+            .map(|(_, i)| i.count)
+            .sum();
+        let share = (cap as f64 / total.max(1) as f64).min(1.0);
+        let mut out = AreaPoints {
+            total,
+            ..Default::default()
+        };
+        for cloud in self.clouds.iter().filter(|c| !c.chunks.is_empty()) {
+            let mut file = CloudFile::open(&cloud.cache)?;
+            for &(j, info) in &cloud.chunks {
+                let want = ((info.count as f64 * share).ceil() as u64).min(info.count);
+                let mut start = 0;
+                while start < want {
+                    let points = file.read(j, start, (want - start).min(AREA_BATCH))?;
+                    if points.is_empty() {
+                        break;
+                    }
+                    start += points.len() as u64;
+                    for p in &points {
+                        let world = info.world(p);
+                        let local: [f64; 3] = std::array::from_fn(|k| world[k] + cloud.shift[k]);
+                        if (0..2).all(|k| local[k] >= self.min[k] && local[k] <= self.max[k])
+                            && !class_hidden(&cloud.hidden, p.pos[3])
+                            && self.slice.is_none_or(|s| s.contains(local))
+                        {
+                            // The cache holds LAS classes, 0..=255.
+                            out.points.push((local, p.pos[3] as u8));
+                        }
+                    }
+                }
+                out.read += start;
+            }
+        }
+        Ok(out)
     }
 }
 

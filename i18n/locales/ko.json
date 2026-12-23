@@ -632,5 +632,22 @@
   "error.texture_size": "텍스처 크기는 0.0001 m에서 1500 m 사이여야 합니다.",
   "error.texture_position": "텍스처 위치가 범위를 벗어났습니다.",
   "error.texture_none": "이 면에는 텍스처가 없습니다.",
-  "error.texture_read": "이미지를 읽을 수 없습니다: {0}"
+  "error.texture_read": "이미지를 읽을 수 없습니다: {0}",
+  "dialog.dsm_title": "DSM(GeoTIFF) 선택",
+  "rooffit.title": "점에서:",
+  "rooffit.cloud": "포인트 클라우드",
+  "rooffit.dsm": "DSM 파일…",
+  "rooffit.reading": "점을 읽고 맞추는 중…",
+  "rooffit.result": "{0}: 처마 높이 z {1}, 용마루는 그 위 {2}",
+  "rooffit.quality": "RMSE {0}, 중앙값 {1}, 점 {2}개, 커버리지 {3}%",
+  "rooffit.read": "점 {1}개 중 {0}개 읽음",
+  "rooffit.assumed_crs": "DSM에 좌표 참조 시스템이 없습니다: EPSG:{0}(으)로 간주합니다",
+  "rooffit.apply": "적용",
+  "rooffit.applied": "점에 맞춰 지붕을 만들었습니다.",
+  "rooffit.pick_first": "선택 도구로 각기둥 하나를 선택한 뒤 지붕 도구를 사용하거나, 윗면을 클릭하세요.",
+  "rooffit.read_failed": "점을 읽을 수 없습니다: {0}",
+  "error.roof_few_points": "이 건물 위의 점이 너무 적어 지붕을 맞출 수 없습니다.",
+  "error.roof_low_coverage": "점이 이 건물의 일부만 덮고 있어 지붕을 맞출 수 없습니다.",
+  "error.roof_no_fit": "이 점들에 맞는 지붕 종류가 없습니다.",
+  "error.roof_fit_stale": "지붕을 맞춘 뒤 솔리드나 선택이 바뀌었습니다. 다시 맞추세요."
 }

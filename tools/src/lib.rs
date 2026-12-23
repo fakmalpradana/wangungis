@@ -19,13 +19,15 @@ mod opening;
 pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
+mod rooffit;
+pub use rooffit::RoofPrism;
 mod texture;
 pub use texture::TexturePosition;
 pub mod tool;
 pub mod vcb;
 
 pub use kernel::BooleanOp;
-pub use wangungis_lod::{Leaf, Panes, Part, RoofKind, Section};
+pub use wangungis_lod::{Leaf, Panes, Part, RoofFit, RoofKind, Section};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -3290,6 +3292,12 @@ impl Scene {
         if kind != RoofKind::Flat && !(ridge_h.is_finite() && ridge_h > 0.0) {
             return Err(EditError::Unsupported("error.roof_height"));
         }
+        let prism = self.roofable(key, object)?;
+        self.roof_on(key, object, prism, kind, ridge_h, overhang)
+    }
+
+    /// The rings, bottom and top of `object`, if [`Scene::apply_roof`] may roof it.
+    fn roofable(&self, key: TileKey, object: ObjectId) -> Result<PrismRings, EditError> {
         let node = NodeId::Object(object);
         if self.in_building(key, object) {
             return Err(EditError::Unsupported("error.roof_in_building"));
@@ -3302,7 +3310,7 @@ impl Scene {
         if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
             return Err(EditError::OutOfScope);
         }
-        let (rings, z_bottom, z_top) = prism_of(doc, object).ok_or_else(|| {
+        prism_of(doc, object).ok_or_else(|| {
             let open = |f| {
                 matches!(
                     face_label(doc, object, f),
@@ -3317,7 +3325,21 @@ impl Scene {
             } else {
                 "error.roof_not_box"
             })
-        })?;
+        })
+    }
+
+    /// Puts the roofed solid over `rings`, walls from `z_bottom` to `z_top`, in
+    /// the place of `object`: ONE undo step.
+    fn roof_on(
+        &mut self,
+        key: TileKey,
+        object: ObjectId,
+        (rings, z_bottom, z_top): PrismRings,
+        kind: RoofKind,
+        ridge_h: f64,
+        overhang: f64,
+    ) -> Result<ObjectId, EditError> {
+        let node = NodeId::Object(object);
         let poly =
             wangungis_lod::roof_solid_polygon(&rings, z_bottom, z_top, kind, ridge_h, overhang)
                 .map_err(|e| {
@@ -3335,6 +3357,7 @@ impl Scene {
             .map(|p| Point3::new(p[0], p[1], p[2]))
             .collect();
         check_reach_3d(key, &points)?;
+        let doc = self.project.tiles.get(&key).ok_or(EditError::OutOfScope)?;
         let attrs = doc
             .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(
                 object,

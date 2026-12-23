@@ -3,8 +3,9 @@
 mod set;
 
 pub use set::{
-    ChangedChunk, Cloud, CloudSet, DrawChunk, MAX_CHUNK_POINTS, MAX_DRAW_BUDGET, MAX_POINT_SIZE,
-    MIN_DRAW_BUDGET, MIN_POINT_SIZE, SavedCloud, SavedClouds, Slice, View, saved_clouds_path,
+    Area, AreaPoints, ChangedChunk, Cloud, CloudSet, DrawChunk, MAX_CHUNK_POINTS, MAX_DRAW_BUDGET,
+    MAX_POINT_SIZE, MIN_DRAW_BUDGET, MIN_POINT_SIZE, SavedCloud, SavedClouds, Slice, View,
+    saved_clouds_path,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -789,6 +790,8 @@ pub fn import_las(
 #[derive(Debug)]
 pub struct CloudFile {
     pub info: CloudInfo,
+    /// The cache it was opened from, for a second reader of the same points.
+    path: PathBuf,
     file: File,
 }
 fn bad_cache(message: impl Into<String>) -> ImportError {
@@ -888,7 +891,11 @@ impl CloudFile {
         if sum != info.points {
             return Err(bad_cache("Jumlah titik chunk tidak cocok."));
         }
-        Ok(Self { info, file })
+        Ok(Self {
+            info,
+            path: cache.to_owned(),
+            file,
+        })
     }
 
     /// Points `start..start + count` of a chunk, cut off at its end.
