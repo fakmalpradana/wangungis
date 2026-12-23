@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "İçeriği düzenle",
   "toolbar.leave": "Çık (Esc)",
   "toolbar.zoom_extents": "Tümüne yakınlaştır",
+  "menu.zoom_selection": "Seçime yakınlaştır (Shift+Z)",
   "toolbar.group_select": "Seç",
   "toolbar.group_draw": "Çizim",
   "toolbar.group_modify": "Değiştir",

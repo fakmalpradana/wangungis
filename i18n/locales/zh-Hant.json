@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "編輯內容",
   "toolbar.leave": "離開 (Esc)",
   "toolbar.zoom_extents": "縮放至全部",
+  "menu.zoom_selection": "縮放至所選 (Shift+Z)",
   "toolbar.group_select": "選取",
   "toolbar.group_draw": "繪圖",
   "toolbar.group_modify": "修改",

@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "Sửa nội dung",
   "toolbar.leave": "Thoát (Esc)",
   "toolbar.zoom_extents": "Thu phóng vừa toàn bộ",
+  "menu.zoom_selection": "Thu phóng tới vùng chọn (Shift+Z)",
   "toolbar.group_select": "Chọn",
   "toolbar.group_draw": "Vẽ",
   "toolbar.group_modify": "Chỉnh sửa",

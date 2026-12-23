@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "Edit isi",
   "toolbar.leave": "Keluar (Esc)",
   "toolbar.zoom_extents": "Zoom extents",
+  "menu.zoom_selection": "Zoom ke pilihan (Shift+Z)",
   "toolbar.group_select": "Pilih",
   "toolbar.group_draw": "Gambar",
   "toolbar.group_modify": "Ubah",

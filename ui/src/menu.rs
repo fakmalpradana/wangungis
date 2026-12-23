@@ -39,6 +39,8 @@ pub enum Action {
     SelectAll,
     Tool(usize),
     ZoomExtents,
+    /// Frames what is picked; Shift+Z, which is no Cmd/Ctrl accelerator.
+    ZoomSelection,
     View(usize),
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
@@ -88,6 +90,7 @@ impl Action {
             Paste,
             SelectAll,
             ZoomExtents,
+            ZoomSelection,
             ResetToolbar,
             Account,
             About,
@@ -228,6 +231,7 @@ pub fn tree(mac: bool) -> Vec<Menu> {
     ];
     let mut view = vec![
         I(Item::new(Action::ZoomExtents, "toolbar.zoom_extents")),
+        I(Item::new(Action::ZoomSelection, "menu.zoom_selection")),
         Sep,
     ];
     view.extend(
@@ -315,6 +319,7 @@ pub struct Enabled {
     pub delete: bool,
     /// Group and Component: also on for a drawing, which gets told why not.
     pub group: bool,
+    pub zoom_selection: bool,
 }
 
 impl Enabled {
@@ -325,6 +330,7 @@ impl Enabled {
             Action::Redo => self.redo,
             Action::Delete | Action::Dissolve => self.delete,
             Action::Group | Action::MakeComponent => self.group,
+            Action::ZoomSelection => self.zoom_selection,
             _ => true,
         }
     }

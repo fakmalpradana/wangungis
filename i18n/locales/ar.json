@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "تحرير المحتويات",
   "toolbar.leave": "خروج (Esc)",
   "toolbar.zoom_extents": "تكبير لتناسب الكل",
+  "menu.zoom_selection": "تكبير إلى التحديد (Shift+Z)",
   "toolbar.group_select": "تحديد",
   "toolbar.group_draw": "رسم",
   "toolbar.group_modify": "تعديل",

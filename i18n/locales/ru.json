@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "Редактировать содержимое",
   "toolbar.leave": "Выход (Esc)",
   "toolbar.zoom_extents": "Показать всё",
+  "menu.zoom_selection": "Приблизить к выбранному (Shift+Z)",
   "toolbar.group_select": "Выбор",
   "toolbar.group_draw": "Рисование",
   "toolbar.group_modify": "Изменение",
