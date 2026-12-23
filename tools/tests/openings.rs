@@ -321,6 +321,7 @@ fn looks_and_attributes_survive() {
     s.apply_roof(key, o, RoofKind::Gable, 2.0, 0.0).unwrap();
     let (key, o) = solids(&s)[0];
     let red = Paint {
+        texture: None,
         name: "red".into(),
         color: Rgba8::rgb(200, 0, 0),
     };
@@ -378,6 +379,7 @@ fn looks_and_attributes_survive() {
     // back keeps its own.
     let (key, o) = solids(&s)[0];
     let green = Paint {
+        texture: None,
         name: "green".into(),
         color: Rgba8::rgb(0, 200, 0),
     };
@@ -587,6 +589,7 @@ fn a_recess_without_a_label_is_no_opening() {
     let source = hit_on(key, added.object, added.back).source;
     // Painting keeps the label.
     let red = Paint {
+        texture: None,
         name: "red".into(),
         color: Rgba8::rgb(200, 0, 0),
     };
@@ -615,6 +618,7 @@ fn a_recess_without_a_label_is_no_opening() {
     assert_eq!(s.opening_at(&hit_on(key, o, back)), None);
     // Labelled, it is one: only the label was missing.
     let glass = Paint {
+        texture: None,
         name: "wangungis:window".into(),
         color: Rgba8::rgb(0, 0, 200),
     };

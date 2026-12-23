@@ -19,6 +19,8 @@ mod opening;
 pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
+mod texture;
+pub use texture::TexturePosition;
 pub mod tool;
 pub mod vcb;
 
@@ -123,6 +125,8 @@ pub enum EditError {
     /// Not supported yet (e.g. editing inside a component). Holds the catalog key
     /// of what is not supported, so that it reads in the language of the moment.
     Unsupported(&'static str),
+    /// Input that is not usable. Holds the catalog key of the whole sentence.
+    Refused(&'static str),
     /// Geometry outside what is open for editing.
     OutOfScope,
 }
@@ -143,6 +147,7 @@ impl fmt::Display for EditError {
             )),
             EditError::Kernel(e) => f.write_str(&tf("error.kernel", &[e])),
             EditError::Unsupported(key) => f.write_str(&tf("error.unsupported", &[&t(key)])),
+            EditError::Refused(key) => f.write_str(t(key)),
             EditError::OutOfScope => f.write_str(t("error.out_of_scope")),
         }
     }
@@ -859,11 +864,12 @@ pub struct OutlineRow {
     pub expanded: bool,
 }
 
-/// A flat color for the Paint Bucket.
+/// What the Paint Bucket puts on: a flat color, or an image ([`Paint::texture`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paint {
     pub name: String,
     pub color: Rgba8,
+    pub texture: Option<kernel::Texture>,
 }
 
 /// The color a labelled face has when no paint is on it.
@@ -891,27 +897,73 @@ fn material_color(doc: &Document, object: ObjectId, face: kernel::FaceId) -> Rgb
         .map_or(tessellate::DEFAULT_MATERIAL_RGBA, |m| m.color)
 }
 
-/// The palette material of `color` with the label of `label`, or with none: a
-/// color alone never gives or takes one. Added as `name` if there is none yet.
+/// How a face looks, for one that has to be painted the same.
+struct Look {
+    color: Rgba8,
+    texture: Option<kernel::Texture>,
+    /// Where the image sits, for a face of the same direction.
+    frame: Option<kernel::UvFrame>,
+}
+
+fn look(doc: &Document, object: ObjectId, face: kernel::FaceId) -> Look {
+    let base = doc.object(object).and_then(|o| o.default_material());
+    let texture = doc
+        .face_material(object, face)
+        .or(base)
+        .and_then(|m| doc.material(m))
+        .and_then(|m| m.texture.clone());
+    Look {
+        color: material_color(doc, object, face),
+        frame: texture
+            .as_ref()
+            .and_then(|_| doc.face_uv_frame(object, face).flatten()),
+        texture,
+    }
+}
+
+/// The palette material of `color` and `texture` with the label of `label`, or
+/// with none: a color alone never gives or takes one. Added as `name` if there
+/// is none yet.
 fn palette(
     doc: &mut Document,
     name: &str,
     color: Rgba8,
+    texture: Option<&kernel::Texture>,
     label: Option<Surface>,
 ) -> kernel::MaterialId {
     let same = doc
         .materials()
         .iter()
         .find(|(_, m)| {
-            m.color == color && !m.has_texture() && Surface::from_label(&m.name) == label
+            m.color == color
+                && m.texture.as_ref() == texture
+                && Surface::from_label(&m.name) == label
         })
         .map(|(id, _)| id);
-    same.unwrap_or_else(|| doc.add_material(Material::solid(name.to_owned(), color)))
+    same.unwrap_or_else(|| {
+        doc.add_material(Material {
+            name: name.to_owned(),
+            color,
+            texture: texture.cloned(),
+        })
+    })
 }
 
 /// [`palette`] for the label of `kind`.
 fn material_for(doc: &mut Document, kind: Surface, color: Rgba8) -> kernel::MaterialId {
-    palette(doc, kind.label().unwrap_or_default(), color, Some(kind))
+    palette(
+        doc,
+        kind.label().unwrap_or_default(),
+        color,
+        None,
+        Some(kind),
+    )
+}
+
+/// [`material_for`] keeping the image of `look`.
+fn material_like(doc: &mut Document, kind: Surface, look: &Look) -> kernel::MaterialId {
+    let name = kind.label().unwrap_or_default();
+    palette(doc, name, look.color, look.texture.as_ref(), Some(kind))
 }
 
 /// A face under a ray: `source` is valid in `tile`, `depth` is the distance
@@ -3603,6 +3655,12 @@ impl Scene {
             return Err(EditError::Unsupported("error.paint_face_only"));
         };
         self.check_tile(key)?;
+        let texture = paint.and_then(|p| p.texture.as_ref());
+        if let Some(image) = texture
+            && !image.world_size.into_iter().all(texture::fits)
+        {
+            return Err(EditError::Refused("error.texture_size"));
+        }
         let doc = self.project.tile_mut(key)?;
         let label = face_label(doc, source.object, face);
         let wanted = match label {
@@ -3612,13 +3670,30 @@ impl Scene {
             }),
             None => paint.map(|p| (p.name.clone(), p.color)),
         };
-        let material = wanted.map(|(name, color)| palette(doc, &name, color, label));
-        if doc.face_material(source.object, face) == material {
+        let material = wanted.map(|(name, color)| palette(doc, &name, color, texture, label));
+        let mut steps = 0;
+        if doc.face_material(source.object, face) != material {
+            doc.paint_face(source.object, face, material)
+                .map_err(kernel_err)?;
+            steps += 1;
+        } else if texture.is_none()
+            || doc
+                .face_uv_frame(source.object, face)
+                .is_some_and(|f| f.is_some())
+        {
             return Ok(());
         }
-        doc.paint_face(source.object, face, material)
-            .map_err(kernel_err)?;
-        self.record(key);
+        // A new image starts upright: a held position is measured in the old one's size.
+        if let Some(texture) = texture
+            && let Some(normal) = texture::normal_of(doc, source.object, face)
+        {
+            let frame = texture::upright(normal, texture.world_size);
+            // The size is checked above, so the frame is a sound one.
+            doc.set_face_uv_frame(source.object, face, Some(frame))
+                .map_err(kernel_err)?;
+            steps += 1;
+        }
+        self.record_steps(key, steps);
         Ok(())
     }
 

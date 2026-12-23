@@ -323,6 +323,7 @@ fn apply(s: &mut Scene, op: &Op) {
                 && let Some(source) = hit.snap.source
             {
                 let paint = (color > 0).then(|| Paint {
+                    texture: None,
                     name: format!("Warna {color}"),
                     color: Rgba8::rgb(color * 60, 40, 200 - color * 40),
                 });

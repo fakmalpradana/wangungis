@@ -16,6 +16,7 @@ wangungis-geo.workspace = true
 wangungis-lod.workspace = true
 wangungis-account.workspace = true
 serde_json.workspace = true
+image.workspace = true
 inference.workspace = true
 eframe.workspace = true
 wgpu.workspace = true

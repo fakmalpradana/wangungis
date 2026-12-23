@@ -8,7 +8,11 @@
 //! does not depend on how far the project sits from any origin.
 //! Port of spike `wangungis-spikes/s6-native-render`.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bytemuck::{Pod, Zeroable};
+use image::RgbaImage;
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, DrawChunk, Slice};
 use wangungis_scene::project::node_visible;
 use wgpu::util::DeviceExt;
@@ -68,6 +72,25 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
 @fragment fn fs_cloud(i: O) -> @location(0) vec4<f32> { return vec4<f32>(i.color, 1.0); }
 "#;
 
+/// Faces with an image: the plain faces' shading, times the image, which is
+/// laid over the material color by its own alpha.
+const TEXTURE_SHADER: &str = r#"
+struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(1) @binding(0) var image: texture_2d<f32>;
+@group(1) @binding(1) var wrap: sampler;
+struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32> };
+@vertex fn vs_tex(@location(0) pos: vec3<f32>, @location(1) n: vec3<f32>, @location(2) color: vec4<f32>, @location(3) uv: vec2<f32>) -> O {
+  var o: O; o.p = u.view_proj * vec4<f32>(pos + u.offset.xyz, 1.0); o.n = n; o.color = color; o.uv = uv; return o;
+}
+@fragment fn fs_tex(i: O) -> @location(0) vec4<f32> {
+  let t = textureSample(image, wrap, i.uv);
+  let l = 0.35 + 0.65 * max(dot(normalize(i.n), u.light.xyz), 0.0);
+  let rgb = mix(i.color.rgb, i.color.rgb * t.rgb, t.a);
+  return vec4<f32>(mix(vec3<f32>(0.93, 0.94, 0.95), rgb * l, i.color.a), 1.0);
+}
+"#;
+
 /// How solid geometry outside an open group looks, in a vertex's alpha.
 // ponytail: its edges stay dark, the edge pipeline has no color.
 const FADED: u8 = 90;
@@ -101,12 +124,27 @@ struct CloudUniform {
     hidden: [u32; 8],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct TexVertex {
+    base: Vertex,
+    uv: [f32; 2],
+}
+
+/// The triangles of one tile that show one image.
+struct TexBatch {
+    image: Vec<u8>,
+    verts: Vec<TexVertex>,
+}
+
 /// CPU-side merged geometry of one tile, in the tile's own frame.
 #[derive(Default)]
 pub struct TileMesh {
     verts: Vec<Vertex>,
     indices: Vec<u32>,
     edges: Vec<[f32; 3]>,
+    /// Faces with an image: not in `indices`.
+    textured: Vec<TexBatch>,
 }
 
 /// A region as a sheet object: its outer ring, with each hole imprinted so that
@@ -143,7 +181,7 @@ impl TileMesh {
                     continue;
                 }
                 if let Some(obj) = doc.object(oid) {
-                    m.push(&tessellate::tessellate(obj, palette)?, None, faded);
+                    m.push(&tessellate::tessellate(obj, palette)?, None, faded, palette);
                 }
             }
             for inst in doc.leaf_instances_under(node) {
@@ -160,7 +198,7 @@ impl TileMesh {
                 {
                     if shown && let Some(obj) = doc.object(member) {
                         let t = tessellate::tessellate(obj, palette)?;
-                        m.push(&t, Some(local.then(&pose)), faded);
+                        m.push(&t, Some(local.then(&pose)), faded, palette);
                     }
                 }
             }
@@ -229,7 +267,13 @@ impl TileMesh {
     }
 
     /// Appends a tessellated Object, baked through `pose` when it has one.
-    fn push(&mut self, t: &tessellate::RenderMesh, pose: Option<kernel::Transform>, faded: bool) {
+    fn push(
+        &mut self,
+        t: &tessellate::RenderMesh,
+        pose: Option<kernel::Transform>,
+        faded: bool,
+        palette: &kernel::MaterialPalette,
+    ) {
         let at = |p: &[f32]| match &pose {
             None => [p[0], p[1], p[2]],
             Some(x) => {
@@ -267,15 +311,52 @@ impl TileMesh {
         // A mirroring pose reverses winding, so swap two corners to keep faces outward.
         let mirrored = pose.as_ref().is_some_and(|x| x.determinant() < 0.0);
         let (b, c) = if mirrored { (2, 1) } else { (1, 2) };
-        for tri in t.indices.chunks(3) {
-            self.indices
-                .extend([tri[0] + base, tri[b] + base, tri[c] + base]);
+        for group in &t.groups {
+            if group.count == 0 {
+                continue;
+            }
+            let run = group.start as usize..(group.start + group.count) as usize;
+            let image = group
+                .material
+                .and_then(|id| palette.get(id))
+                .and_then(|m| m.texture.as_ref());
+            let Some(texture) = image else {
+                for tri in t.indices[run].chunks(3) {
+                    self.indices
+                        .extend([tri[0] + base, tri[b] + base, tri[c] + base]);
+                }
+                continue;
+            };
+            // Painted on several materials, or at several sizes: still one image.
+            let at = self
+                .textured
+                .iter()
+                .position(|x| x.image == texture.image)
+                .unwrap_or_else(|| {
+                    self.textured.push(TexBatch {
+                        image: texture.image.clone(),
+                        verts: Vec::new(),
+                    });
+                    self.textured.len() - 1
+                });
+            for tri in t.indices[run].chunks(3) {
+                for i in [tri[0], tri[b], tri[c]].map(|i| i as usize) {
+                    // A damaged file may map a face by any numbers.
+                    let uv = [t.uvs[i * 2], t.uvs[i * 2 + 1]]
+                        .map(|v| if v.is_finite() { v } else { 0.0 });
+                    self.textured[at].verts.push(TexVertex {
+                        base: self.verts[base as usize + i],
+                        uv,
+                    });
+                }
+            }
         }
         self.edges.extend(t.edge_positions.chunks(3).map(at));
     }
 
     pub fn triangle_count(&self) -> usize {
-        self.indices.len() / 3
+        let textured: usize = self.textured.iter().map(|b| b.verts.len()).sum();
+        (self.indices.len() + textured) / 3
     }
 
     /// Axis-aligned bounds in the tile frame, sketch lines included. `None`
@@ -405,6 +486,52 @@ struct Tile {
     n_edge: u32,
     ub: wgpu::Buffer,
     bg: wgpu::BindGroup,
+    textured: Vec<TileImage>,
+}
+
+/// One image's triangles on the GPU. The image is shared by all that show it,
+/// and dropped from the cache when none does.
+struct TileImage {
+    image: Arc<wgpu::BindGroup>,
+    vb: wgpu::Buffer,
+    n: u32,
+}
+
+/// Uploaded images by their file bytes. One that cannot be read is held as
+/// plain white, so its faces show their color and it is not tried again.
+// ponytail: whole files as keys, hashed per tile rebuild; a digest if big images drag.
+#[derive(Default)]
+struct Images {
+    held: HashMap<Vec<u8>, Arc<wgpu::BindGroup>>,
+    decoded: usize,
+}
+
+impl Images {
+    fn evict(&mut self) {
+        self.held.retain(|_, bg| Arc::strong_count(bg) > 1);
+    }
+}
+
+/// `image` and its mip levels, no side over `limit`.
+fn mips(image: RgbaImage, limit: u32) -> Vec<RgbaImage> {
+    let (w, h) = image.dimensions();
+    let first = if w.max(h) > limit {
+        let fit = |v: u32| (u64::from(v) * u64::from(limit) / u64::from(w.max(h))).max(1) as u32;
+        image::imageops::thumbnail(&image, fit(w), fit(h))
+    } else {
+        image
+    };
+    let mut levels = vec![first];
+    loop {
+        let last = &levels[levels.len() - 1];
+        let (w, h) = last.dimensions();
+        if w == 1 && h == 1 {
+            return levels;
+        }
+        // ponytail: box filter on the stored (sRGB) values, slightly dark far away.
+        let next = image::imageops::thumbnail(last, (w / 2).max(1), (h / 2).max(1));
+        levels.push(next);
+    }
 }
 
 /// Tool feedback drawn over the model: one flat color, project-local.
@@ -443,6 +570,13 @@ pub struct Renderer {
     edge: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
+    textured: wgpu::RenderPipeline,
+    image_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// Images are stored as the target stores colors, so a texel comes out as
+    /// the same face color would.
+    image_format: wgpu::TextureFormat,
+    images: Images,
     tiles: Vec<Tile>,
     overlays: Vec<Overlay>,
 }
@@ -599,7 +733,87 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let image_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("image"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let tex_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("textured"),
+            source: wgpu::ShaderSource::Wgsl(TEXTURE_SHADER.into()),
+        });
+        let tex_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bgl), Some(&image_bgl)],
+            ..Default::default()
+        });
+        let tex_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Float32x2
+        ];
+        let textured = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("textured"),
+            layout: Some(&tex_layout),
+            vertex: wgpu::VertexState {
+                module: &tex_module,
+                entry_point: Some("vs_tex"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<TexVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &tex_attrs,
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &tex_module,
+                entry_point: Some("fs_tex"),
+                compilation_options: Default::default(),
+                targets: &target,
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: depth(true, face_bias),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let image_format = if format.is_srgb() {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         Renderer {
+            textured,
+            image_bgl,
+            sampler,
+            image_format,
+            images: Images::default(),
             cloud,
             cloud_chunks: Default::default(),
             cloud_draws: Vec::new(),
@@ -662,7 +876,27 @@ impl Renderer {
     /// Uploads the tile whose frame sits at `origin` (project-local `f64`),
     /// replacing the one already there. Origins are computed, never typed, so
     /// the same tile has the same bits.
-    pub fn add_tile(&mut self, device: &wgpu::Device, origin: [f64; 3], mesh: &TileMesh) {
+    pub fn add_tile(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        origin: [f64; 3],
+        mesh: &TileMesh,
+    ) {
+        // Looked up while the old tile still holds them, so they are not read again.
+        let textured: Vec<TileImage> = mesh
+            .textured
+            .iter()
+            .map(|b| TileImage {
+                image: self.image(device, queue, &b.image),
+                vb: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("textured"),
+                    contents: bytemuck::cast_slice(&b.verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+                n: b.verts.len() as u32,
+            })
+            .collect();
         self.tiles
             .retain(|t| t.origin.map(f64::to_bits) != origin.map(f64::to_bits));
         let buf = |contents: &[u8], usage| {
@@ -691,11 +925,95 @@ impl Renderer {
             n_edge: mesh.edges.len() as u32,
             ub,
             bg,
+            textured,
         });
+        self.images.evict();
     }
 
     pub fn clear_tiles(&mut self) {
         self.tiles.clear();
+        self.images.evict();
+    }
+
+    /// Images held for the tiles now uploaded.
+    pub fn image_count(&self) -> usize {
+        self.images.held.len()
+    }
+
+    /// Images read since the start, the unreadable ones included.
+    pub fn images_decoded(&self) -> usize {
+        self.images.decoded
+    }
+
+    /// The bind group of the image in `bytes`, uploading it the first time.
+    fn image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bytes: &[u8],
+    ) -> Arc<wgpu::BindGroup> {
+        if let Some(held) = self.images.held.get(bytes) {
+            return held.clone();
+        }
+        self.images.decoded += 1;
+        let limit = device.limits().max_texture_dimension_2d;
+        let levels = mips(
+            wangungis_scene::texture::decode(bytes)
+                .unwrap_or_else(|_| RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))),
+            limit,
+        );
+        let (width, height) = levels[0].dimensions();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.image_format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, pixels) in levels.iter().enumerate() {
+            let (width, height) = pixels.dimensions();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: level as u32,
+                    ..texture.as_image_copy()
+                },
+                pixels.as_raw(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let view = texture.create_view(&Default::default());
+        let bg = Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image"),
+            layout: &self.image_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        }));
+        self.images.held.insert(bytes.to_vec(), bg.clone());
+        bg
     }
 
     /// Replaces one chunk of a cloud's points. None left: drops it.
@@ -850,7 +1168,7 @@ impl Renderer {
         }
     }
 
-    /// Records the draws: up to 2 per tile (faces, edges), then one per overlay
+    /// Records the draws: per tile the faces, one per image, and the edges; then one per overlay
     /// group; empty buffers are skipped. Returns the number of draw calls issued.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
         let mut calls = 0;
@@ -861,6 +1179,13 @@ impl Renderer {
                 pass.set_vertex_buffer(0, t.vb.slice(..));
                 pass.set_index_buffer(t.ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..t.n_idx, 0, 0..1);
+                calls += 1;
+            }
+            for i in &t.textured {
+                pass.set_pipeline(&self.textured);
+                pass.set_bind_group(1, &*i.image, &[]);
+                pass.set_vertex_buffer(0, i.vb.slice(..));
+                pass.draw(0..i.n, 0..1);
                 calls += 1;
             }
             if t.n_edge > 0 {

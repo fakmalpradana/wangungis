@@ -49,6 +49,8 @@ zip = { version = "9", default-features = false }
 proj4rs = "0.3.1"
 crs-definitions = "0.6.0"
 proj4wkt = "0.2.0"
+# Texture images (ADR-018). Already in the tree through eframe; PNG and JPEG only.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Footprint import (ADR-012, "dependensi impor"). Only the `io` crate uses these.
 geojson = { version = "1.0.0", default-features = false }
 shapefile = "0.9.0"

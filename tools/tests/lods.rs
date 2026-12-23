@@ -678,6 +678,7 @@ fn name_tags_and_paint_are_kept() {
     s.tag_nodes(key, &[node], "desa").unwrap();
     let back = facing(&s, key, o, [0.0, 1.0, 0.0]);
     let red = Paint {
+        texture: None,
         name: "red".into(),
         color: kernel::Rgba8::rgb(200, 0, 0),
     };

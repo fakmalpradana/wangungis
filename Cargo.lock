@@ -1402,6 +1402,8 @@ dependencies = [
  "num-traits 0.2.19",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3507,6 +3509,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "eframe",
+ "image",
  "inference",
  "kernel",
  "las",
@@ -3612,6 +3615,7 @@ name = "wangungis-render"
 version = "0.3.0"
 dependencies = [
  "bytemuck",
+ "image",
  "kernel",
  "pollster 1.0.1",
  "tessellate",
@@ -3624,6 +3628,7 @@ dependencies = [
 name = "wangungis-scene"
 version = "0.3.0"
 dependencies = [
+ "image",
  "kernel",
  "proptest",
  "serde",
@@ -3636,6 +3641,7 @@ name = "wangungis-tools"
 version = "0.3.0"
 dependencies = [
  "i_overlay",
+ "image",
  "inference",
  "kernel",
  "las",

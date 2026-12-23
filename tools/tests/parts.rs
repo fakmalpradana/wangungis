@@ -1222,6 +1222,7 @@ fn paint(s: &mut Scene, key: TileKey, o: ObjectId, face: kernel::FaceId, color: 
         instance: None,
     };
     let paint = Paint {
+        texture: None,
         name: "c".into(),
         color,
     };

@@ -2216,6 +2216,7 @@ proptest! {
 
 fn paint_of(r: u8, g: u8, b: u8) -> Paint {
     Paint {
+        texture: None,
         name: format!("{r}-{g}-{b}"),
         color: Rgba8::rgb(r, g, b),
     }

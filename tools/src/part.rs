@@ -185,8 +185,7 @@ pub(crate) fn move_scene(
 
 /// Paints `made` as `old` was: each of its `faces` as the face of `old` it came
 /// `from`, and the object itself. The drawings `old` owns go to `made`.
-// ponytail: a texture stays put in space rather than moving with its face; the
-// app has none yet.
+// ponytail: a texture stays put in space rather than moving with its face.
 pub(crate) fn repaint(
     doc: &mut Document,
     old: ObjectId,

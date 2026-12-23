@@ -9,6 +9,7 @@
 use kernel::{AttrTarget, AttrValue, Document, Point3};
 
 pub mod project;
+pub mod texture;
 
 /// Attribute namespace for all WangunGIS data in a Hew document.
 pub const NS: &str = "wangungis";

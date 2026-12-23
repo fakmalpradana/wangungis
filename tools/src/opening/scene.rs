@@ -13,8 +13,8 @@ use crate::deform::{Mesh, mesh_from};
 use crate::part::{move_scene, repaint};
 use crate::tool::MIN_LEN;
 use crate::{
-    EditError, FaceHit, IN_PLANE, Scene, check_reach_3d, face_label, label_color, material_color,
-    material_for,
+    EditError, FaceHit, IN_PLANE, Look, Scene, check_reach_3d, face_label, label_color, look,
+    material_like, texture::paint_new,
 };
 
 #[cfg(test)]
@@ -181,7 +181,7 @@ fn opening_ref(doc: &Document, tile: TileKey, id: ObjectId, back: FaceId) -> Opt
     let at = mesh.from.iter().position(|&f| f == back)?;
     let (face, r) = find(&mesh, at)?;
     let frame = wall(&mesh, face).ok()?;
-    let color = material_color(doc, id, back);
+    let Look { color, texture, .. } = look(doc, id, back);
     Some(OpeningRef {
         tile,
         object: id,
@@ -194,7 +194,8 @@ fn opening_ref(doc: &Document, tile: TileKey, id: ObjectId, back: FaceId) -> Opt
             height: r.z1 - r.z0,
             sill: r.z0 - lowest(&mesh, face),
             depth: r.depth,
-            color: (color != label_color(kind.surface())).then_some(color),
+            // The spec holds no image: a textured back keeps its own on a move.
+            color: (texture.is_none() && color != label_color(kind.surface())).then_some(color),
         },
     })
 }
@@ -256,8 +257,8 @@ struct Fresh {
     /// Index of each back face, and how many sides follow it: 3 for a notch.
     backs: Vec<(usize, usize)>,
     kind: Surface,
-    color: Rgba8,
-    side_color: Rgba8,
+    back: Look,
+    side: Look,
 }
 
 impl Scene {
@@ -346,7 +347,10 @@ impl Scene {
             .position(|&f| f == now.back)
             .ok_or(CHANGED)?;
         let top = opening(&mesh, back).ok_or(CHANGED)?.faces[2];
-        let side_color = material_color(doc, o.object, mesh.from[top]);
+        let side = Look {
+            frame: None,
+            ..look(doc, o.object, mesh.from[top])
+        };
         let filled = fill(&mesh, back).map_err(refusal)?;
         let face = filled
             .from
@@ -365,8 +369,8 @@ impl Scene {
         let fresh = Fresh {
             backs: vec![(first, moved.faces.len() - first - 1)],
             kind: now.spec.kind.surface(),
-            color: material_color(doc, o.object, now.back),
-            side_color,
+            back: look(doc, o.object, now.back),
+            side,
         };
         self.reshape(o.tile, o.object, moved, Some(fresh), ops)?
             .pop()
@@ -646,8 +650,15 @@ impl Scene {
         let mut fresh = Fresh {
             backs: Vec::new(),
             kind,
-            color: spec.color.unwrap_or_else(|| label_color(kind)),
-            side_color: material_color(doc, id, wall),
+            back: Look {
+                color: spec.color.unwrap_or_else(|| label_color(kind)),
+                texture: None,
+                frame: None,
+            },
+            side: Look {
+                frame: None,
+                ..look(doc, id, wall)
+            },
         };
         let mut outlines = Vec::new();
         for &p in at {
@@ -773,16 +784,15 @@ impl Scene {
                 return Ok(());
             };
             // Looked up here, so that a refusal leaves the palette alone.
-            let back = material_for(doc, fresh.kind, fresh.color);
-            let side = material_for(doc, Surface::Wall, fresh.side_color);
-            let paint = |doc: &mut Document, f: usize, m| {
-                doc.paint_face(made, faces[f], Some(m))
-                    .map_err(|_| refusal(RecessError::Failed))
+            let back = material_like(doc, fresh.kind, &fresh.back);
+            let side = material_like(doc, Surface::Wall, &fresh.side);
+            let paint = |doc: &mut Document, f: usize, m, frame| {
+                paint_new(doc, made, faces[f], m, frame).map_err(|_| refusal(RecessError::Failed))
             };
             for &(b, sides) in &fresh.backs {
-                paint(doc, b, back)?;
+                paint(doc, b, back, fresh.back.frame)?;
                 for f in b + 1..=b + sides {
-                    paint(doc, f, side)?;
+                    paint(doc, f, side, None)?;
                 }
             }
             for &(b, _) in &fresh.backs {

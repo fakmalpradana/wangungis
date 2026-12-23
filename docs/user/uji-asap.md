@@ -74,6 +74,7 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 23. **Tooltip dan sejajar.** Tekan **L** dan gerakkan kursor ke sudut kotak: dekat kursor tertulis "Titik ujung". Gambar satu garis miring di tanah, lalu Esc. Mulai garis baru di tempat lain. Lewatkan kursor di atas garis miring tadi, lalu arahkan kursor searah dengannya: garis pratinjau menjadi merah muda dan tertulis "Sejajar tepi". Klik. Segmen berikutnya bisa dibuat "Tegak lurus tepi" terhadap segmen itu. Panjang yang diketik mengikuti arah itu. Periksa apakah inferensi ini membantu atau justru mengganggu saat Anda menggambar bebas.
 24. **Solid baru dari face.** Tekan **P**, tap **Ctrl** (status bar: "Solid baru"), klik atap kotak, ketik `2` lalu Enter. Terbentuk solid kedua di atas kotak, dan kotak asal tidak berubah; keduanya bisa dipindah sendiri-sendiri (**Spasi**, klik salah satu, lalu **M**). Ini berbeda dari SketchUp, yang menambah face pada satu benda. Cmd+Z membatalkannya sekali jalan.
 25. **Cat.** Tekan **B**. Baris warna muncul di bawah toolbar. Pilih Bata, klik atap: atap berwarna, tetapi sisi lain tidak. Pilih warna lain lewat pemilih warna, klik dinding. **Hapus cat**, klik atap: warnanya hilang. Cmd+Z, simpan, buka lagi: warna tetap ada. Ekspor `.glb`, buka di Blender: warnanya ikut. Model tanpa cat kini abu-abu, bukan krem: nilai apakah tampilan ini nyaman.
+    - **Tekstur.** Masih di Cat (**B**), isi lebar dan tinggi gambar, klik **Tekstur…**, pilih PNG atau JPEG, klik dinding: gambar tegak dan berulang. Pilih dinding itu dengan Spasi: ubah geser, putar, dan skala, lalu Cmd+Z. Simpan, buka lagi: tekstur dan posisinya tetap.
 26. **Edit isi grup.**
     1. Buat dua kotak berjauhan. Tekan **Spasi**, klik kotak pertama, tekan **Grup**.
     2. Tekan **P** dan klik atap kotak yang digrup: tidak ada yang terjadi, karena isinya tertutup.
@@ -160,6 +161,6 @@ Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpa
 - Bahasa UI: selain Indonesia dan Inggris, 14 bahasa masih draf terjemahan mesin (bertanda `*` di menu Bahasa). Arab tampil dengan huruf tersambung, tetapi tata letak tetap kiri-ke-kanan dan kalimat yang mencampur angka atau huruf Latin bisa tertukar urutannya. Dokumen pengguna hanya dalam bahasa Indonesia.
 - Selama komponen dibuka, salinan lainnya hilang dari layar sampai ditutup.
 - Tidak bisa menggambar pada bidang yang berisi gambar di sisi lain batas grup. Misalnya, garis bebas di dalam grup yang menempel di tanah menghalangi garis baru di tanah di luar grup. Aplikasi menolak dengan pesan.
-- Cat hanya warna solid, tanpa tekstur dan transparansi. Tag belum punya warna. Tinggal satu presisi per satuan, dan ft hanya desimal.
+- Cat tanpa transparansi. Tekstur ikut di ekspor `.glb`, tidak di `.obj`, CityJSON, dan CityGML. Tag belum punya warna. Tinggal satu presisi per satuan, dan ft hanya desimal.
 - Pada proyek banyak tile, saat grup dibuka, tile lain tidak memudar.
 - Status bar menulis "Grup" untuk grup yang sedang dibuka, walau grup itu punya nama.
