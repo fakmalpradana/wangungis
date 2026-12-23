@@ -544,6 +544,26 @@ pub fn lod_house() -> House {
     House { s, group }
 }
 
+/// A gable house `h` with LOD 1 and 2, and no opening.
+pub fn lod_two_house() -> (Scene, kernel::GroupId) {
+    let mut s = Scene::new(project());
+    let key = TileKey::ORIGIN;
+    s.add_footprints(&[building(
+        rect(0.0, 0.0, 10.0, 8.0),
+        vec![],
+        6.0,
+        &[("id", AttrValue::Text("h".into()))],
+    )])
+    .unwrap();
+    let o = last_object(&s);
+    let o = s.apply_roof(key, o, RoofKind::Gable, RIDGE, 0.0).unwrap();
+    s.make_lower_lods(key, NodeId::Object(o)).unwrap();
+    let group = s.project().tiles[&key]
+        .node_parent(NodeId::Object(o))
+        .unwrap();
+    (s, group)
+}
+
 /// The solid of `lod` among `solids`.
 pub fn of_lod(s: &Scene, key: TileKey, group: kernel::GroupId, lod: u8) -> ObjectId {
     group_solids(s, key, group)

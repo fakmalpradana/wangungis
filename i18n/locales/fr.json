@@ -628,7 +628,7 @@
   "error.lod_openings": "combler des renfoncements qui feraient que le solide se croise",
   "error.lod_footprint": "un LOD 1 dont le contour est en plusieurs parties, se croise ou se touche",
   "error.lod_height": "un LOD 1 sans toit assez haut au-dessus de la base",
-  "error.part_lower_lod": "ajouter un composant pendant qu'un LOD inférieur est affiché",
+  "error.part_lower_lod": "ajouter un composant ou une ouverture pendant qu'un LOD inférieur est affiché",
   "error.texture_format": "Ce fichier n’est pas une image PNG ni JPEG.",
   "error.texture_file_too_big": "Le fichier image dépasse 64 Mo.",
   "error.texture_too_big": "L’image dépasse 8192 pixels sur un côté.",

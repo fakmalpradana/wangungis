@@ -12,6 +12,7 @@ use wangungis_lod::{Leaf, Panes, Part, PartError, Section, Surface};
 use wangungis_scene::NS;
 use wangungis_scene::project::TileKey;
 
+use crate::lods;
 use crate::{
     EditError, FaceHit, IN_PLANE, OpeningKind, OpeningRef, Scene, check_reach_3d, face_label,
     in_scope, kernel_err,
@@ -160,7 +161,7 @@ pub(crate) fn join_building(
 }
 
 /// What is in the same building as `node`, `node` among it.
-fn building_members(doc: &Document, node: NodeId) -> Vec<NodeId> {
+pub(crate) fn building_members(doc: &Document, node: NodeId) -> Vec<NodeId> {
     match doc.node_parent(node) {
         Some(group) => doc.group_members(group).unwrap_or_default(),
         None if session_in_building(doc) => doc.session_direct_members().unwrap_or_default(),
@@ -325,6 +326,15 @@ fn decode_filling(doc: &Document, def: ComponentId) -> Option<Part> {
 /// deeper than it.
 fn sized(part: Part, o: &OpeningRef) -> Result<Part, EditError> {
     let spec = o.spec;
+    // `min` below would drop a NaN or infinity unseen.
+    if let Part::WindowFrame { depth: deep, .. }
+    | Part::DoorLeaf {
+        thickness: deep, ..
+    } = part
+        && !deep.is_finite()
+    {
+        return Err(EditError::Unsupported("error.part_small"));
+    }
     match (part, spec.kind) {
         (
             Part::WindowFrame {
@@ -528,8 +538,23 @@ pub(crate) fn apply(
     if !new.is_empty() {
         let nodes: Vec<NodeId> = new.iter().copied().map(NodeId::Instance).collect();
         join_building(doc, solid, &nodes)?;
+        lods::raise_to_lod3(doc, solid)?;
     }
     Ok(new)
+}
+
+/// The op that puts the definition `def` in `o` as it sits at `pose` in another
+/// opening of the same wall: moved over, so that a scaled frame stays scaled.
+pub(crate) fn move_in(
+    def: ComponentId,
+    pose: Transform,
+    o: &OpeningRef,
+    inward: Vec3,
+    tags: Vec<Vec<String>>,
+) -> PartOp {
+    let by = back_of(o, inward) - pose.apply_point(Point3::ORIGIN);
+    let pose = pose.then(&Transform::translation(by));
+    PartOp::Put(Source::Same(def), pose, tags)
 }
 
 /// The op that puts `source` in `o`, whose wall has the inward normal `inward`.
@@ -549,17 +574,18 @@ pub(crate) fn put_in(
 }
 
 /// What the parts in `o` are, to put their like in another opening: the same
-/// definition and tags.
+/// definition, pose (with its scale) and tags.
 pub(crate) fn copies_of(
     doc: &Document,
     o: &OpeningRef,
     inward: Vec3,
-) -> Vec<(ComponentId, Vec<Vec<String>>)> {
+) -> Vec<(ComponentId, Transform, Vec<Vec<String>>)> {
     parts_in(doc, o, inward)
         .into_iter()
         .filter_map(|i| {
             Some((
                 doc.instance_def(i)?,
+                doc.instance_pose(i)?,
                 doc.node_tags(NodeId::Instance(i)).to_vec(),
             ))
         })
@@ -574,7 +600,7 @@ pub(crate) fn builds_in(
 ) -> Vec<(Part, Vec<Vec<String>>)> {
     copies_of(doc, o, inward)
         .into_iter()
-        .filter_map(|(def, tags)| Some((decode_filling(doc, def)?, tags)))
+        .filter_map(|(def, _, tags)| Some((decode_filling(doc, def)?, tags)))
         .collect()
 }
 

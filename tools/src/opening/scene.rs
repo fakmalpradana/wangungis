@@ -10,6 +10,7 @@ use wangungis_scene::project::TileKey;
 use super::{Recess, RecessError, Wall, corners, cut, fill, find, lowest, opening, wall};
 use crate::building::{self, PartOp, Source};
 use crate::deform::{Mesh, mesh_from};
+use crate::lods;
 use crate::part::{move_scene, repaint};
 use crate::tool::MIN_LEN;
 use crate::{
@@ -200,6 +201,21 @@ fn opening_ref(doc: &Document, tile: TileKey, id: ObjectId, back: FaceId) -> Opt
     })
 }
 
+/// The paint of the back and of the sides.
+type Paints = (Look, Look);
+
+/// What `o` is painted with, to go on a copy: its images start upright there.
+fn paint_on(object: &Object, doc: &Document, o: &OpeningRef) -> Result<Paints, EditError> {
+    let mesh = mesh_from(object).map_err(|_| CHANGED)?;
+    let back = mesh.from.iter().position(|&f| f == o.back).ok_or(CHANGED)?;
+    let top = opening(&mesh, back).ok_or(CHANGED)?.faces[2];
+    let upright = |face| Look {
+        frame: None,
+        ..look(doc, o.object, face)
+    };
+    Ok((upright(o.back), upright(mesh.from[top])))
+}
+
 /// The middle of the sideways span of a wall.
 fn middle(mesh: &Mesh, face: usize, frame: &Wall) -> f64 {
     let (low, high) = corners(mesh, face)
@@ -252,6 +268,10 @@ fn beside(r: &Recess, width: f64) -> [f64; 3] {
     [0.5 * (r.u0 + r.u1), r.u0 + 0.5 * width, r.u1 - 0.5 * width]
 }
 
+/// A frame or leaf for the openings being made: its source, the pose it has in
+/// the opening it is copied from, and its tags.
+type NewPart = (Source, Option<kernel::Transform>, Vec<Vec<String>>);
+
 /// What to paint the recesses just cut: they are the last faces of the mesh.
 struct Fresh {
     /// Index of each back face, and how many sides follow it: 3 for a notch.
@@ -278,6 +298,7 @@ impl Scene {
             spec,
             Some(spec.sill),
             Vec::new(),
+            None,
         )?
         .pop()
         .ok_or(CHANGED)
@@ -295,7 +316,7 @@ impl Scene {
         at: &[Point3],
         spec: OpeningSpec,
     ) -> Result<Vec<OpeningRef>, EditError> {
-        self.insert((tile, object, wall), at, spec, None, Vec::new())
+        self.insert((tile, object, wall), at, spec, None, Vec::new(), None)
     }
 
     /// Copies of `from` in its wall, their middles at `at` and their sills from
@@ -307,17 +328,19 @@ impl Scene {
         at: &[Point3],
         sill: Option<f64>,
     ) -> Result<Vec<OpeningRef>, EditError> {
-        let (_, doc, now) = self.recognised(from)?;
+        let (object, doc, now) = self.recognised(from)?;
         let inward = self.wall_inward(&now).ok_or(CHANGED)?;
+        let paint = paint_on(object, doc, &now)?;
         let parts = building::copies_of(doc, &now, inward)
             .into_iter()
-            .map(|(def, tags)| (Source::Same(def), tags))
+            .map(|(def, pose, tags)| (Source::Same(def), Some(pose), tags))
             .collect();
         let spec = OpeningSpec {
             sill: sill.unwrap_or(from.spec.sill),
             ..from.spec
         };
-        self.insert((now.tile, now.object, now.wall), at, spec, sill, parts)
+        let target = (now.tile, now.object, now.wall);
+        self.insert(target, at, spec, sill, parts, Some(paint))
     }
 
     /// Moves `o` within its wall, its middle to `at`. One undo step.
@@ -597,9 +620,13 @@ impl Scene {
         at: &[Point3],
         spec: OpeningSpec,
         sill: Option<f64>,
-        parts: Vec<(Source, Vec<Vec<String>>)>,
+        parts: Vec<NewPart>,
+        paint: Option<Paints>,
     ) -> Result<Vec<OpeningRef>, EditError> {
-        let (mesh, fresh, outlines) = self.planned(tile, id, wall, at, spec, sill)?;
+        let (mesh, mut fresh, outlines) = self.planned(tile, id, wall, at, spec, sill)?;
+        if let Some((back, side)) = paint {
+            (fresh.back, fresh.side) = (back, side);
+        }
         if fresh.backs.is_empty() {
             return Ok(Vec::new());
         }
@@ -616,12 +643,19 @@ impl Scene {
                     at: middle_of(outline),
                     spec,
                 };
-                for (source, tags) in &parts {
-                    let source = match source {
-                        Source::Same(def) => Source::Same(*def),
-                        Source::New(part) => building::refit(*part, &o)?,
-                    };
-                    ops.push(building::put_in(source, &o, inward, tags.clone())?);
+                for (source, pose, tags) in &parts {
+                    let tags = tags.clone();
+                    ops.push(match (source, pose) {
+                        (Source::Same(def), Some(pose)) => {
+                            building::move_in(*def, *pose, &o, inward, tags)
+                        }
+                        (Source::Same(def), None) => {
+                            building::put_in(Source::Same(*def), &o, inward, tags)?
+                        }
+                        (Source::New(part), _) => {
+                            building::put_in(building::refit(*part, &o)?, &o, inward, tags)?
+                        }
+                    });
                 }
             }
         }
@@ -640,6 +674,7 @@ impl Scene {
         sill: Option<f64>,
     ) -> Result<(Mesh, Fresh, Vec<[Point3; 4]>), EditError> {
         let object = self.openable(tile, id)?;
+        self.check_highest_lod(tile, id)?;
         let doc = self.project.tiles.get(&tile).ok_or(CHANGED)?;
         // The back or a side of another opening is no wall.
         if face_label(doc, id, wall).is_some() {
@@ -739,15 +774,28 @@ impl Scene {
         spec: OpeningSpec,
     ) -> Result<OpeningRef, EditError> {
         // A frame or leaf in it is built again to the new size.
-        let (_, doc, now) = self.recognised(old)?;
+        let (solid, doc, now) = self.recognised(old)?;
         let inward = self.wall_inward(&now).ok_or(CHANGED)?;
+        // Read before the undo takes it away. Another color asked for wins.
+        let paint = if spec.color == now.spec.color {
+            Some(paint_on(solid, doc, &now)?)
+        } else {
+            None
+        };
         let parts = building::builds_in(doc, &now, inward)
             .into_iter()
-            .map(|(part, tags)| (Source::New(part), tags))
+            .map(|(part, tags)| (Source::New(part), None, tags))
             .collect();
         self.undo()?;
         let made = self
-            .insert((tile, object, wall), &[at], spec, Some(spec.sill), parts)
+            .insert(
+                (tile, object, wall),
+                &[at],
+                spec,
+                Some(spec.sill),
+                parts,
+                paint,
+            )
             .and_then(|mut made| made.pop().ok_or(CHANGED));
         if made.is_err() {
             self.redo()?;
@@ -783,6 +831,7 @@ impl Scene {
             let Some(fresh) = fresh else {
                 return Ok(());
             };
+            lods::raise_to_lod3(doc, made)?;
             // Looked up here, so that a refusal leaves the palette alone.
             let back = material_like(doc, fresh.kind, &fresh.back);
             let side = material_like(doc, Surface::Wall, &fresh.side);

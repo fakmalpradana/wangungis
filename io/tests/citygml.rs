@@ -948,3 +948,25 @@ fn the_envelope_holds_the_installations() {
     let high = json["metadata"]["geographicalExtent"][4].as_f64().unwrap();
     assert!((high - want).abs() < 1e-3, "{high}");
 }
+
+/// The CityGML twin of the CityJSON test of the same name.
+#[test]
+fn a_window_on_a_lod_two_building_is_exported_in_lod_three() {
+    let (mut s, group) = lod_two_house();
+    let two = of_lod(&s, TileKey::ORIGIN, group, 2);
+    let (wall, start, along, len) = front_wall(&s, TileKey::ORIGIN, two);
+    s.add_opening(
+        TileKey::ORIGIN,
+        two,
+        wall,
+        start + along * (0.5 * len) + kernel::Vec3::new(0.0, 0.0, 1.5),
+        wangungis_tools::OpeningSpec::new(wangungis_tools::OpeningKind::Window),
+    )
+    .unwrap();
+    let root = gml(&s);
+    let b = members(&root)[0];
+    let kids = names(b);
+    assert!(kids.contains(&"bldg:lod3Solid"), "{kids:?}");
+    assert!(!kids.contains(&"bldg:lod2Solid"), "{kids:?}");
+    assert_eq!(b.descendants("bldg:Window").len(), 1);
+}

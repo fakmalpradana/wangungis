@@ -628,7 +628,7 @@
   "error.lod_openings": "mengisi ceruk yang membuat solid memotong dirinya",
   "error.lod_footprint": "LOD 1 bila garis luarnya terpisah, menyilang, atau menyentuh dirinya",
   "error.lod_height": "LOD 1 tanpa atap yang cukup tinggi di atas dasar",
-  "error.part_lower_lod": "menambah komponen saat LOD yang lebih rendah ditampilkan",
+  "error.part_lower_lod": "menambah komponen atau bukaan saat LOD yang lebih rendah ditampilkan",
   "error.texture_format": "Berkas ini bukan gambar PNG atau JPEG.",
   "error.texture_file_too_big": "Berkas gambar lebih dari 64 MB.",
   "error.texture_too_big": "Gambar lebih dari 8192 piksel pada salah satu sisi.",

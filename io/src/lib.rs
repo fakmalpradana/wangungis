@@ -33,7 +33,7 @@ use std::fmt::Write;
 
 use kernel::{Document, InsertOptions, MaterialPalette, NodeId, Transform, Vec3};
 use tessellate::{RenderMesh, TessellateError, tessellate};
-use wangungis_scene::project::{Project, node_visible};
+use wangungis_scene::project::{Project, def_placements_shown, node_visible};
 
 /// Facets per full turn for a true curve, in the formats that re-facet.
 pub(crate) const SEGMENTS_PER_TURN: u32 = 48;
@@ -170,7 +170,7 @@ fn tile_meshes(doc: &Document) -> Result<Vec<(RenderMesh, Option<Transform>)>, T
             if !node_visible(doc, NodeId::Instance(inst)) {
                 continue;
             }
-            let shown = doc.expanded_def_placements_shown(def);
+            let shown = def_placements_shown(doc, def);
             for ((member, local), shown) in doc.expanded_def_placements(def).into_iter().zip(shown)
             {
                 if shown && let Some(obj) = doc.object(member) {

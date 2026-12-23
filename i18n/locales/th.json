@@ -628,7 +628,7 @@
   "error.lod_openings": "การเติมช่องเว้าที่จะทำให้ของแข็งตัดตัวเอง",
   "error.lod_footprint": "LOD 1 ที่เส้นรอบนอกแยกเป็นชิ้น ตัดกัน หรือแตะกันเอง",
   "error.lod_height": "LOD 1 ที่ไม่มีหลังคาสูงจากฐานเพียงพอ",
-  "error.part_lower_lod": "การเพิ่มคอมโพเนนต์ขณะแสดง LOD ที่ต่ำกว่า",
+  "error.part_lower_lod": "การเพิ่มคอมโพเนนต์หรือช่องเปิดขณะแสดง LOD ที่ต่ำกว่า",
   "error.texture_format": "ไฟล์นี้ไม่ใช่รูป PNG หรือ JPEG",
   "error.texture_file_too_big": "ไฟล์รูปใหญ่เกิน 64 MB",
   "error.texture_too_big": "รูปมีด้านหนึ่งเกิน 8192 พิกเซล",

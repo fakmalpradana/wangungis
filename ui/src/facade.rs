@@ -83,7 +83,12 @@ fn length(ui: &mut egui::Ui, key: &str, value: &mut f64) {
             .speed(0.01)
             .range(0.0..=1000.0)
             .max_decimals(3)
-            .suffix(" m"),
+            .suffix(" m")
+            // A typed "nan" or "inf" would become the end of the range.
+            .custom_parser(|text| {
+                let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                text.parse().ok().filter(|v: &f64| v.is_finite())
+            }),
     );
 }
 

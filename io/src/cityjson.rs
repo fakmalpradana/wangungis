@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use wangungis_geo::{Crs, Transformer};
 use wangungis_lod::{RoofKind, Surface, classify, classify_at, lod_of};
 use wangungis_scene::NS;
-use wangungis_scene::project::{Project, TileKey, lod_rep, node_visible};
+use wangungis_scene::project::{Project, TileKey, def_placements_shown, lod_rep, node_visible};
 
 use crate::ExportError;
 use crate::val3d::{self, Issue, normal, sub, volume6};
@@ -202,7 +202,7 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                 } else {
                     Place::Free
                 };
-                let shown = doc.expanded_def_placements_shown(def);
+                let shown = def_placements_shown(doc, def);
                 for ((member, local), shown) in
                     doc.expanded_def_placements(def).into_iter().zip(shown)
                 {

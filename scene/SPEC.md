@@ -50,7 +50,8 @@ Satu kota = `Project { origin, tiles }`. Satu tile = satu `Document` Hew, beruku
 - `Project::new(origin)`: proyek kosong berisi tile (0, 0).
 - `Project::tile_mut(key)`: dokumen tile, dibuat kosong bila belum ada. Pusat tile wajib di dalam batas proyek.
 - `lod_rep(doc, object)`: atribut `wangungis.lod_rep` (1 sampai 3) sebuah solid.
-- `node_visible(doc, node)`: node dan grup di sekitarnya tidak user-hidden dan tidak pada tag tersembunyi; instans `wangungis.part` juga tidak terlihat selama semua solid ber-`lod_rep` tertinggi di grupnya user-hidden. Dipakai `render` dan `tools`, sehingga yang tidak terlihat tidak bisa di-snap.
+- `node_visible(doc, node)`: node dan grup di sekitarnya tidak user-hidden dan tidak pada tag tersembunyi; instans `wangungis.part` juga tidak terlihat selama semua solid ber-`lod_rep` tertinggi di grup bangunannya (`wangungis.building` = 1 terdekat di atasnya, juga bila komponen itu di subgrup) disembunyikan pengguna atau tag. Dipakai `render` dan `tools`, sehingga yang tidak terlihat tidak bisa di-snap.
+- `def_placements_shown(doc, def)`: sejajar dengan `expanded_def_placements`; jawaban Hew dikurangi komponen bangunan di dalam definisi yang LOD tertingginya disembunyikan. Dipakai semua yang menampilkan isi komponen (`render`, semua ekspor, snap dan pick, garis pratinjau).
 - `Project::occupied()`: tile yang berisi. Tile kosong sisa undo tetap di memori untuk redo, tetapi tidak disimpan dan tidak dihitung `single()`.
 - `node_points(doc, node)`: semua vertex world di bawah node, termasuk geometri definisi instance.
 - `Project::is_container(bytes)`: `true` bila bytes berupa wadah proyek, bukan `.hew` biasa.

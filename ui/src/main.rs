@@ -463,6 +463,7 @@ impl App {
         self.footprint_dialog = None;
         self.dem_dialog = None;
         self.drop_roof_fit();
+        self.texture.held = None;
         self.stats.clear();
         self.tool.reset();
         self.typed.clear();
@@ -2780,6 +2781,8 @@ impl App {
         }
         if self.placed().is_some() {
             egui::Panel::top("texture").show(ui, |ui| self.texture_row(ui));
+        } else {
+            self.texture.held = None;
         }
         self.part_rows(ui);
         self.roof_fit_row(ui);

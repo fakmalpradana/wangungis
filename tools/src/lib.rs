@@ -46,7 +46,8 @@ use wangungis_i18n::{t, tf};
 use wangungis_lod::Surface;
 use wangungis_pointcloud::CloudSet;
 use wangungis_scene::project::{
-    Project, ProjectError, TileKey, horizontal_reach, node_points, node_visible,
+    Project, ProjectError, TileKey, def_placements_shown, horizontal_reach, node_points,
+    node_visible,
 };
 use wangungis_scene::{KERNEL_FRAME_BOUND_M, PROJECT_BOUND_M, check_local};
 
@@ -105,7 +106,7 @@ fn shown_edges(doc: &Document, node: NodeId) -> Vec<(Point3, Point3)> {
         if !node_visible(doc, NodeId::Instance(inst)) {
             continue;
         }
-        let shown = doc.expanded_def_placements_shown(def);
+        let shown = def_placements_shown(doc, def);
         for ((member, local), shown) in doc.expanded_def_placements(def).into_iter().zip(shown) {
             if shown {
                 push(member, local.then(&pose));
@@ -1332,7 +1333,7 @@ fn build_cell(doc: &Document, cell: &Cell) -> InferenceScene {
             if !node_visible(doc, NodeId::Instance(inst)) {
                 continue;
             }
-            let shown = doc.expanded_def_placements_shown(def);
+            let shown = def_placements_shown(doc, def);
             for ((m, local), shown) in doc.expanded_def_placements(def).into_iter().zip(shown) {
                 if shown && let Some(obj) = doc.object(m) {
                     if !s.has_def_member(m) {
@@ -2491,8 +2492,13 @@ impl Scene {
                     else {
                         continue;
                     };
-                    for (member, local) in doc.expanded_def_placements(def) {
-                        push(member, local.then(&pose));
+                    let shown = def_placements_shown(doc, def);
+                    for ((member, local), shown) in
+                        doc.expanded_def_placements(def).into_iter().zip(shown)
+                    {
+                        if all || shown {
+                            push(member, local.then(&pose));
+                        }
                     }
                 }
             }
@@ -3694,11 +3700,29 @@ impl Scene {
             None => paint.map(|p| (p.name.clone(), p.color)),
         };
         let material = wanted.map(|(name, color)| palette(doc, &name, color, texture, label));
+        let shown = doc
+            .face_material(source.object, face)
+            .or_else(|| doc.object(source.object).and_then(|o| o.default_material()));
+        let had_image = shown
+            .and_then(|m| doc.material(m))
+            .is_some_and(|m| m.texture.is_some());
         let mut steps = 0;
         if doc.face_material(source.object, face) != material {
             doc.paint_face(source.object, face, material)
                 .map_err(kernel_err)?;
             steps += 1;
+            // A frame left over would misplace the object's own image, which a
+            // face with no paint falls back to.
+            if had_image
+                && texture.is_none()
+                && doc
+                    .face_uv_frame(source.object, face)
+                    .is_some_and(|f| f.is_some())
+            {
+                doc.set_face_uv_frame(source.object, face, None)
+                    .map_err(kernel_err)?;
+                steps += 1;
+            }
         } else if texture.is_none()
             || doc
                 .face_uv_frame(source.object, face)

@@ -10,7 +10,9 @@ use wangungis_lod::{RoofKind, Surface};
 use wangungis_scene::NS;
 use wangungis_scene::project::{TileKey, lod_rep, node_visible};
 
-use crate::building::{attr, is_building, join_building, part_name, session_in_building};
+use crate::building::{
+    attr, building_members, is_building, join_building, part_name, session_in_building,
+};
 use crate::deform::mesh_from;
 use crate::generalize::{to_lod1, to_lod2};
 use crate::part::{move_scene, paint_like};
@@ -98,14 +100,18 @@ fn level(doc: &Document, group: Option<GroupId>, object: ObjectId) -> u8 {
     let lod = wangungis_lod::lod_of(explicit, roof.filter(|r| RoofKind::parse(r).is_some()));
     // A solid from anywhere, with nothing said about it: a top that is not one
     // level is a roof.
-    let unsaid = ["lod", "roof"]
-        .iter()
-        .all(|key| attr(doc, EntityRef::Object(object), key).is_none());
-    if lod == 1 && unsaid && uneven_top(doc, object) {
+    if lod == 1 && unsaid(doc, object) && uneven_top(doc, object) {
         2
     } else {
         lod
     }
+}
+
+/// Neither a level nor a roof is written on `object`.
+fn unsaid(doc: &Document, object: ObjectId) -> bool {
+    ["lod", "roof"]
+        .iter()
+        .all(|key| attr(doc, EntityRef::Object(object), key).is_none())
 }
 
 /// Whether what faces up is not all at one height.
@@ -165,6 +171,32 @@ fn show(doc: &mut Document, reps: &[(u8, ObjectId)], lod: u8) {
     for &(_, o) in reps {
         doc.set_node_user_hidden(NodeId::Object(o), Some(o) != first);
     }
+}
+
+/// An opening or a part on `solid`, the top level of its building, makes that
+/// level a LOD 3: below it they would be written as wall (spec 4). One without
+/// `lod_rep` stays without.
+pub(crate) fn raise_to_lod3(doc: &mut Document, solid: ObjectId) -> Result<(), EditError> {
+    let Some(own) = lod_rep(doc, solid) else {
+        return Ok(());
+    };
+    if own < 3 && highest_rep(doc, solid) <= Some(own) {
+        let on = AttrTarget::Entity(EntityRef::Object(solid));
+        doc.attr_set(on, NS, "lod_rep", AttrValue::Int(3))
+            .map_err(kernel_err)?;
+    }
+    Ok(())
+}
+
+/// The highest `lod_rep` in the building of `object`, open or closed.
+fn highest_rep(doc: &Document, object: ObjectId) -> Option<u8> {
+    building_members(doc, NodeId::Object(object))
+        .into_iter()
+        .filter_map(|n| match n {
+            NodeId::Object(o) => lod_rep(doc, o),
+            _ => None,
+        })
+        .max()
 }
 
 /// The buildings of a tile with more than one level, and what each shows.
@@ -302,7 +334,25 @@ impl Scene {
         let source = source_of(doc, group, &solids).ok_or(NOT_SOLID)?;
         let object = doc.object(source).ok_or(NOT_SOLID)?;
         single_solid(object).map_err(|_| NOT_SOLID)?;
-        let top_lod = level(doc, group, source);
+        let mut top_lod = level(doc, group, source);
+        let mesh = mesh_from(object).map_err(|_| NOT_SOLID)?;
+        // LOD 2 as a mesh, and LOD 1 from it.
+        let labelled = |f| {
+            matches!(
+                face_label(doc, source, f),
+                Some(Surface::Window | Surface::Door)
+            )
+        };
+        let mut filled = None;
+        if top_lod < 3 && unsaid(doc, source) {
+            // Shallow recesses nobody labelled are the openings of a LOD 3.
+            // Looked for here only: `building_lods` runs every frame.
+            // One that cannot be filled is the shape of the solid.
+            let flat = to_lod2(&mesh, |_| false).ok();
+            if let Some(flat) = flat.filter(|f| f.faces.len() < mesh.faces.len()) {
+                (top_lod, filled) = (3, Some(flat));
+            }
+        }
         if top_lod == 1 {
             return Err(NOTHING);
         }
@@ -311,19 +361,10 @@ impl Scene {
             .filter(|r| r.1 != source)
             .map(|r| NodeId::Object(r.1))
             .collect();
-        let mesh = mesh_from(object).map_err(|_| NOT_SOLID)?;
-
-        // LOD 2 as a mesh, and LOD 1 from it.
-        let labelled = |f| {
-            matches!(
-                face_label(doc, source, f),
-                Some(Surface::Window | Surface::Door)
-            )
-        };
-        let flat = if top_lod == 3 {
-            to_lod2(&mesh, labelled)?
-        } else {
-            mesh
+        let flat = match filled {
+            Some(flat) => flat,
+            None if top_lod == 3 => to_lod2(&mesh, labelled)?,
+            None => mesh,
         };
         let overhang = matches!(
             attr(doc, EntityRef::Object(source), "roof_overhang"),
@@ -452,7 +493,8 @@ impl Scene {
         }
     }
 
-    /// A part put on a building shown at a lower level would vanish at once.
+    /// A part or an opening belongs to the highest level: a part put on a lower one
+    /// would vanish at once.
     pub(crate) fn check_highest_lod(
         &self,
         tile: TileKey,
@@ -460,9 +502,7 @@ impl Scene {
     ) -> Result<(), EditError> {
         let doc = self.project.tiles.get(&tile).ok_or(EditError::OutOfScope)?;
         let own = lod_rep(doc, object);
-        let highest = building(doc, NodeId::Object(object))
-            .and_then(|(_, s)| reps(doc, &s).last().map(|r| r.0));
-        if own.is_some() && own < highest {
+        if own.is_some() && own < highest_rep(doc, object) {
             return Err(EditError::Unsupported("error.part_lower_lod"));
         }
         Ok(())

@@ -628,7 +628,7 @@
   "error.lod_openings": "填充会使实体自相交的凹槽",
   "error.lod_footprint": "轮廓分成多块、自相交或自接触时生成 LOD 1",
   "error.lod_height": "在屋顶高出底面不足时生成 LOD 1",
-  "error.part_lower_lod": "在显示较低 LOD 时添加组件",
+  "error.part_lower_lod": "在显示较低 LOD 时添加组件或洞口",
   "error.texture_format": "此文件不是 PNG 或 JPEG 图像。",
   "error.texture_file_too_big": "图像文件超过 64 MB。",
   "error.texture_too_big": "图像某一边超过 8192 像素。",

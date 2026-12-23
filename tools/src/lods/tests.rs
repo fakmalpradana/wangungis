@@ -459,3 +459,392 @@ fn drawing_leaves_the_hidden_levels_alone() {
         assert_eq!(faces(&s, hidden), before.1, "LOD {hidden} is hidden");
     }
 }
+
+/// The front wall (y = 10) of `o` and a point of it, level with `x`.
+fn front(s: &Scene, o: ObjectId, x: f64, z: f64) -> (FaceId, Point3) {
+    let object = s.project().tiles[&O].object(o).unwrap();
+    let c = O.center();
+    let (wall, _) = object
+        .faces()
+        .iter()
+        .find(|(_, f)| {
+            f.plane.normal().y < -0.999
+                && object
+                    .loop_positions(f.outer_loop)
+                    .all(|p| (p.y - (10.0 - c[1])).abs() < 1e-9)
+        })
+        .unwrap();
+    (wall, Point3::new(x - c[0], 10.0 - c[1], z - c[2]))
+}
+
+fn window_on(s: &mut Scene, o: ObjectId, x: f64, depth: f64) -> crate::OpeningRef {
+    let (wall, at) = front(s, o, x, 1.5);
+    let spec = crate::OpeningSpec {
+        depth,
+        ..crate::OpeningSpec::new(crate::OpeningKind::Window)
+    };
+    s.add_opening(O, o, wall, at, spec).unwrap()
+}
+
+fn facade() -> crate::FacadeSpec {
+    crate::FacadeSpec {
+        floor_height: 3.0,
+        window: crate::OpeningSpec::new(crate::OpeningKind::Window),
+        gap: 1.2,
+        margin: 0.8,
+        door: None,
+    }
+}
+
+fn canopy_on(object: ObjectId, at: Point3) -> (PartPlace, Part) {
+    let place = PartPlace {
+        tile: O,
+        object: Some(object),
+        at,
+        outward: Vec3::new(0.0, -1.0, 0.0),
+    };
+    let part = Part::Canopy {
+        width: 1.6,
+        depth: 0.8,
+        thickness: 0.1,
+    };
+    (place, part)
+}
+
+fn bytes(s: &Scene) -> (usize, Vec<u8>) {
+    (s.undo_depth(), s.project().save())
+}
+
+/// A box with a window: LOD 3, 2 and 1, showing `shown`.
+fn detailed(s: &mut Scene, shown: u8) -> NodeId {
+    let o = boxed(s, 10.0);
+    let o = window_on(s, o, 13.0, 0.1).object;
+    s.make_lower_lods(O, NodeId::Object(o)).unwrap();
+    let group = NodeId::Group(
+        s.project().tiles[&O]
+            .node_parent(NodeId::Object(o))
+            .unwrap(),
+    );
+    s.show_lod(O, group, shown).unwrap();
+    group
+}
+
+#[test]
+fn a_lower_level_takes_no_opening() {
+    for (lod, open) in [(2, false), (1, false), (2, true)] {
+        let mut s = scene();
+        let group = detailed(&mut s, lod);
+        let low = level_of(&s, group, lod);
+        let (wall, at) = front(&s, low, 17.0, 1.5);
+        // Something to redo, which a refusal must leave alone.
+        s.add_footprints(&[crate::Prism {
+            outer: vec![[50.0, 50.0], [55.0, 50.0], [55.0, 55.0]],
+            holes: vec![],
+            height: 3.0,
+            attrs: vec![],
+        }])
+        .unwrap();
+        s.undo().unwrap();
+        if open {
+            s.enter(O, group).unwrap();
+        }
+        let before = bytes(&s);
+        let want = EditError::Unsupported("error.part_lower_lod");
+        let spec = crate::OpeningSpec::new(crate::OpeningKind::Window);
+        assert_eq!(s.add_opening(O, low, wall, at, spec), Err(want.clone()));
+        assert_eq!(s.add_openings(O, low, wall, &[at], spec), Err(want.clone()));
+        // The hover previews say the same as the click.
+        assert_eq!(s.opening_outline(O, low, wall, at, spec), Err(want.clone()));
+        for all in [false, true] {
+            assert_eq!(
+                s.plan_facade(O, low, wall, &facade(), all),
+                Err(want.clone())
+            );
+            assert_eq!(
+                s.add_facade(O, low, wall, &facade(), all),
+                Err(want.clone())
+            );
+        }
+        assert_eq!(bytes(&s), before, "LOD {lod}, open: {open}");
+        if !open {
+            s.redo().unwrap();
+            assert_ne!(bytes(&s), before);
+        }
+    }
+}
+
+#[test]
+fn an_open_building_takes_parts_on_its_highest_level_only() {
+    for (lod, taken) in [(2, false), (3, true)] {
+        let mut s = scene();
+        let group = detailed(&mut s, lod);
+        let solid = level_of(&s, group, lod);
+        let (_, at) = front(&s, solid, 17.0, 2.5);
+        let (place, part) = canopy_on(solid, at);
+        let outer = s.group(O, &[group]).unwrap();
+        s.enter(O, outer).unwrap();
+        s.enter(O, group).unwrap();
+        let before = bytes(&s);
+        let made = s.add_part(&place, &part);
+        if taken {
+            made.unwrap();
+        } else {
+            assert_eq!(made, Err(EditError::Unsupported("error.part_lower_lod")));
+            assert_eq!(bytes(&s), before);
+        }
+    }
+}
+
+/// What grows on a LOD 2 building makes its top level LOD 3.
+#[test]
+fn an_opening_or_a_part_raises_a_lower_top_level_to_three() {
+    let raised = |add: &dyn Fn(&mut Scene, ObjectId), open: bool| {
+        let mut s = scene();
+        let group = leveled(&mut s, 10.0);
+        let two = level_of(&s, group, 2);
+        if open {
+            s.enter(O, group).unwrap();
+        }
+        let steps = s.undo_depth();
+        add(&mut s, two);
+        assert_eq!(s.undo_depth(), steps + 1);
+        let check = |s: &Scene, present: [bool; 3], shown: u8| {
+            let lods = s.building_lods(O, group).unwrap();
+            assert_eq!((lods.present, lods.shown), (present, shown));
+            assert_eq!(seen(s, group), [shown]);
+        };
+        if open {
+            // Undone with the group still open: after it, closed.
+            s.undo().unwrap();
+            s.leave().unwrap();
+            check(&s, [true, true, false], 2);
+            return;
+        }
+        check(&s, [true, false, true], 3);
+        s.undo().unwrap();
+        check(&s, [true, true, false], 2);
+        s.redo().unwrap();
+        check(&s, [true, false, true], 3);
+        // LOD 2 comes back from the raised solid.
+        let lods = s.make_lower_lods(O, group).unwrap();
+        assert_eq!(lods.present, [true, true, true]);
+    };
+    // Added with the building open, and kept.
+    let mut s = scene();
+    let group = leveled(&mut s, 10.0);
+    let two = level_of(&s, group, 2);
+    let (_, at) = front(&s, two, 17.0, 2.5);
+    let (place, canopy) = canopy_on(two, at);
+    s.enter(O, group).unwrap();
+    s.add_part(&place, &canopy).unwrap();
+    s.leave().unwrap();
+    assert_eq!(
+        s.building_lods(O, group).unwrap().present,
+        [true, false, true]
+    );
+    assert_eq!(seen(&s, group), [3]);
+    let window = |s: &mut Scene, o| {
+        window_on(s, o, 13.0, 0.1);
+    };
+    let facaded = |s: &mut Scene, o| {
+        let (wall, _) = front(s, o, 13.0, 1.5);
+        s.add_facade(O, o, wall, &facade(), false).unwrap();
+    };
+    let part = |s: &mut Scene, o| {
+        let (_, at) = front(s, o, 17.0, 2.5);
+        let (place, part) = canopy_on(o, at);
+        s.add_part(&place, &part).unwrap();
+    };
+    raised(&window, false);
+    raised(&facaded, false);
+    raised(&part, false);
+    raised(&part, true);
+}
+
+#[test]
+fn a_building_without_levels_gets_none_from_an_opening() {
+    let mut s = scene();
+    let o = boxed(&mut s, 10.0);
+    let o = window_on(&mut s, o, 13.0, 0.1).object;
+    let (_, at) = front(&s, o, 17.0, 2.5);
+    let (place, part) = canopy_on(o, at);
+    s.add_part(&place, &part).unwrap();
+    assert_eq!(lod_rep(&s.project().tiles[&O], o), None);
+}
+
+#[test]
+fn parts_in_a_subgroup_hide_with_the_building() {
+    let mut s = scene();
+    let group = leveled(&mut s, 10.0);
+    let column = s
+        .add_part(
+            &PartPlace::ground(Point3::new(25.0, 10.0, 0.0)),
+            &Part::Column {
+                section: Section::Round,
+                diameter: 0.3,
+                height: 3.0,
+            },
+        )
+        .unwrap();
+    let inner = s.group(O, &[column]).unwrap();
+    let NodeId::Group(g) = group else { panic!() };
+    let doc = s.project.tiles.get_mut(&O).unwrap();
+    // Two deep in the building.
+    let (middle, _) = doc.group_nodes(&[inner]).unwrap();
+    doc.reparent_nodes(&[NodeId::Group(middle)], Some(g))
+        .unwrap();
+    assert!(node_visible(&s.project().tiles[&O], column));
+    s.show_lod(O, group, 1).unwrap();
+    assert!(!node_visible(&s.project().tiles[&O], column));
+    s.show_lod(O, group, 2).unwrap();
+    assert!(node_visible(&s.project().tiles[&O], column));
+}
+
+/// Recesses nobody labelled: down to 0.5 m they are openings of a LOD 3.
+#[test]
+fn a_foreign_solid_with_shallow_recesses_is_lod_three() {
+    use crate::{OpeningKind, OpeningSpec};
+    let ring = vec![[10.0, 10.0], [20.0, 10.0], [20.0, 16.0], [10.0, 16.0]];
+    for (kind, ridge) in [(RoofKind::Flat, 0.0), (RoofKind::Gable, 2.0)] {
+        // A door has no sill that faces up: a flat house stays flat with it.
+        for opening in [OpeningKind::Window, OpeningKind::Door] {
+            for (depth, lod3) in [(0.1, true), (0.5, true), (0.8, false)] {
+                let mut s = scene();
+                let poly =
+                    roof_solid_polygon(std::slice::from_ref(&ring), 0.0, 3.0, kind, ridge, 0.0)
+                        .unwrap();
+                let NodeId::Object(o) = drop_in(&mut s, poly.positions, poly.faces) else {
+                    panic!("a solid")
+                };
+                let (wall, at) = front(&s, o, 13.0, 1.5);
+                let spec = OpeningSpec {
+                    depth,
+                    ..OpeningSpec::new(opening)
+                };
+                let made = s.add_opening(O, o, wall, at, spec).unwrap();
+                let o = made.object;
+                let doc = s.project.tile_mut(O).unwrap();
+                doc.paint_face(o, made.back, None).unwrap();
+                let node = NodeId::Object(o);
+                let case = format!("{kind:?}, {opening:?}, {depth} m");
+                // A deep one is the shape of the building: a gable stays LOD 2,
+                // and so does the sill of a window, a second height of the top.
+                let two = ridge > 0.0 || opening == OpeningKind::Window;
+                if !lod3 && !two {
+                    assert_eq!(
+                        s.make_lower_lods(O, node),
+                        Err(EditError::Unsupported("error.lod_nothing")),
+                        "{case}"
+                    );
+                    continue;
+                }
+                let lods = s.make_lower_lods(O, node).unwrap();
+                assert_eq!(lods.present, [true, true, lod3], "{case}");
+                if lod3 {
+                    let doc = &s.project().tiles[&O];
+                    let group = NodeId::Group(doc.node_parent(node).unwrap());
+                    let count = |o| doc.object(o).unwrap().faces().len();
+                    let filled = if opening == OpeningKind::Door { 4 } else { 5 };
+                    let two = level_of(&s, group, 2);
+                    assert_eq!(count(two) + filled, count(o), "{case}");
+                    assert_eq!(lod_rep(doc, o), Some(3), "{case}");
+                    // And again, from what it made.
+                    assert_eq!(
+                        s.make_lower_lods(O, group).unwrap().present,
+                        [true; 3],
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A building with a canopy 0.8 m out from its front (y = 10), LOD 2 and 1.
+fn with_canopy(s: &mut Scene) -> NodeId {
+    let o = boxed(s, 10.0);
+    let o = window_on(s, o, 13.0, 0.1).object;
+    let (_, at) = front(s, o, 17.0, 2.5);
+    let (place, part) = canopy_on(o, at);
+    s.add_part(&place, &part).unwrap();
+    s.make_lower_lods(O, NodeId::Object(o)).unwrap();
+    NodeId::Group(
+        s.project().tiles[&O]
+            .node_parent(NodeId::Object(o))
+            .unwrap(),
+    )
+}
+
+/// Whether anything of `node` reaches in front of the wall: the canopy. Asked of
+/// what draws it, outlines it, boxes it, exports it and picks it.
+fn canopy_seen(s: &mut Scene, node: NodeId) -> [bool; 5] {
+    let y = 9.5 - O.center()[1];
+    let doc = &s.project().tiles[&O];
+    let mesh = wangungis_render::TileMesh::from_document(doc).unwrap();
+    let drawn = mesh.bounds().is_some_and(|b| b.0[1] < y as f32);
+    let lines = s.movable_lines(&crate::Movable::Node { tile: O, node });
+    let outlined = lines.iter().any(|(a, b)| a.y.min(b.y) < 9.5);
+    let ahead = [(Point3::new(0.0, 9.5, 0.0), Vec3::new(0.0, -1.0, 0.0))];
+    let boxed = s.nodes_in(&ahead, true).contains_key(&O);
+    // Nothing at all to export counts as not seen.
+    let exported = wangungis_io::export(s.project(), "obj").is_ok_and(|obj| {
+        String::from_utf8(obj)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("v "))
+            .any(|v| v.split(' ').nth(1).unwrap().parse::<f64>().unwrap() < 9.5)
+    });
+    // Straight down on the canopy, 0.5 m in front of the wall.
+    let c = O.center();
+    let ray = inference::PickRay {
+        origin: Point3::new(17.0 - c[0], 9.5 - c[1], 10.0 - c[2]),
+        direction: Vec3::new(0.0, 0.0, -1.0),
+    };
+    let picked = s.pick_face(&ray).is_some();
+    [drawn, outlined, boxed, exported, picked]
+}
+
+#[test]
+fn a_component_of_a_building_shows_the_parts_of_its_top_level_only() {
+    for (lod, seen) in [(3, true), (2, false), (1, false)] {
+        let mut s = scene();
+        let group = with_canopy(&mut s);
+        s.show_lod(O, group, lod).unwrap();
+        assert_eq!(canopy_seen(&mut s, group), [seen; 5], "group, LOD {lod}");
+        let made = s.make_component(O, &[group]).unwrap();
+        assert_eq!(canopy_seen(&mut s, made), [seen; 5], "component, LOD {lod}");
+    }
+}
+
+#[test]
+fn an_open_building_shows_its_parts_with_the_highest_level_only() {
+    for (lod, seen) in [(1, false), (2, false), (3, true)] {
+        for subgroup in [false, true] {
+            let mut s = scene();
+            let group = with_canopy(&mut s);
+            s.show_lod(O, group, lod).unwrap();
+            s.enter(O, group).unwrap();
+            let doc = s.project.tiles.get_mut(&O).unwrap();
+            let part = |n: &NodeId| matches!(n, NodeId::Instance(_));
+            let members = doc.session_direct_members().unwrap();
+            let part = members.into_iter().find(part).unwrap();
+            if subgroup {
+                doc.group_nodes(&[part]).unwrap();
+            }
+            let doc = &s.project().tiles[&O];
+            assert_eq!(node_visible(doc, part), seen, "LOD {lod}, {subgroup}");
+        }
+    }
+}
+
+#[test]
+fn a_top_level_hidden_by_a_tag_hides_its_parts() {
+    let mut s = scene();
+    let group = with_canopy(&mut s);
+    let three = NodeId::Object(level_of(&s, group, 3));
+    let doc = s.project.tiles.get_mut(&O).unwrap();
+    doc.add_node_tag(three, vec!["detail".into()]).unwrap();
+    assert_eq!(canopy_seen(&mut s, group), [true; 5]);
+    s.set_tag_hidden("detail", true).unwrap();
+    assert_eq!(canopy_seen(&mut s, group), [false; 5]);
+}

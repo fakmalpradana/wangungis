@@ -628,7 +628,7 @@
   "error.lod_openings": "lấp các hốc làm khối đặc tự cắt chính nó",
   "error.lod_footprint": "LOD 1 có đường bao bị tách rời, tự cắt hoặc tự chạm",
   "error.lod_height": "LOD 1 không có mái đủ cao so với đáy",
-  "error.part_lower_lod": "thêm thành phần khi đang hiện LOD thấp hơn",
+  "error.part_lower_lod": "thêm thành phần hoặc lỗ mở khi đang hiện LOD thấp hơn",
   "error.texture_format": "Tệp này không phải ảnh PNG hoặc JPEG.",
   "error.texture_file_too_big": "Tệp ảnh lớn hơn 64 MB.",
   "error.texture_too_big": "Ảnh có một cạnh lớn hơn 8192 điểm ảnh.",

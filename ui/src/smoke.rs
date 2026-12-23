@@ -6308,6 +6308,39 @@ fn a_roof_from_points_through_the_panel() {
     assert!(d.app.roof_fit.is_some() && !d.app.roof_ghost().is_empty());
     d.app.switch_tool(Tool::select);
     assert!(d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty());
+
+    // So does another target, Esc or hiding the solid; frames alone do not.
+    d.app.switch_tool(Tool::roof);
+    let (tile, node) = target;
+    let other = (tile, kernel::NodeId::Group(Default::default()));
+    for (case, done) in [
+        (0, true),
+        (1, true),
+        (2, true),
+        (0, false),
+        (1, false),
+        (2, false),
+    ] {
+        d.app.tool.set_roof_target(target);
+        d.app.fit_roof_from_dsm(&dsm);
+        if done {
+            settle_roof_fit(&mut d);
+            d.frame(vec![]);
+            assert!(!d.app.roof_ghost().is_empty(), "same target: kept");
+        }
+        assert!(d.app.roof_fit.is_some());
+        match case {
+            0 => d.app.tool.set_roof_target(other),
+            1 => d.key(K::Escape),
+            _ => d.app.scene.set_node_hidden(tile, node, true),
+        }
+        d.frame(vec![]);
+        assert!(
+            d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty(),
+            "case {case}, done: {done}"
+        );
+        d.app.scene.set_node_hidden(tile, node, false);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -6370,4 +6403,62 @@ fn a_dsm_is_read_over_the_footprint_only_in_the_projects_crs() {
             .all(|p| p[2] == 15.0 && (0..2).all(|k| p[k] >= 20.0 && p[k] <= 30.0))
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// egui clamps a typed "nan" to the top of the range: 1000 m here.
+#[test]
+fn a_length_that_is_no_number_keeps_the_old_one() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.app.switch_tool(facade::facade_tool);
+    d.frame(vec![]);
+    let floor = d.app.parts.facade.floor_height;
+    let field = d
+        .texts()
+        .into_iter()
+        .find(|(text, _)| text == "3.00")
+        .expect("the floor height")
+        .1;
+    d.click_at(field.center());
+    d.frame(vec![egui::Event::Text("nan".into())]);
+    d.key(K::Enter);
+    d.frame(vec![]);
+    assert_eq!(d.app.parts.facade.floor_height, floor);
+    assert_eq!(d.app.tool.facade_settings().unwrap().0.floor_height, floor);
+    // And the settings, unchanged, leave a message alone.
+    d.app.error = Some("kept".into());
+    d.frame(vec![]);
+    assert_eq!(d.app.error.as_deref(), Some("kept"));
+}
+
+/// A drag cut off by the selection going away is no edit for a later one.
+#[test]
+fn a_held_texture_position_dies_with_the_selection() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let target = wangungis_tools::tool::Target::Solid {
+        tile: TileKey::ORIGIN,
+        source: inference::SnapSource {
+            object: Default::default(),
+            element: inference::ElementRef::Face(Default::default()),
+            instance: None,
+        },
+    };
+    let held = (
+        target,
+        wangungis_tools::TexturePosition {
+            shift: [1.0, 0.0],
+            rotation_deg: 0.0,
+            scale: 1.0,
+        },
+    );
+    // Nothing is selected.
+    d.app.texture.held = Some(held);
+    d.frame(vec![]);
+    assert!(d.app.texture.held.is_none(), "no textured face selected");
+    d.app.texture.held = Some(held);
+    let empty = Scene::new(Project::new(None).unwrap());
+    d.app.adopt(empty);
+    assert!(d.app.texture.held.is_none(), "another project");
 }
