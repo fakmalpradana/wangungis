@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
-use wangungis_pointcloud::{ChangedChunk, CloudPoint, DrawChunk, Slice};
+use wangungis_pointcloud::{CLASS_COLORS, ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice};
 use wangungis_scene::project::node_visible;
 use wgpu::util::DeviceExt;
 
@@ -43,12 +43,14 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location
 /// Point cloud chunks: one quad per point, its corners from the vertex index. The
 /// instance holds position as a fraction of the chunk and a color. A point outside
 /// the slice, or of a hidden LAS class (the fourth component), goes outside clip
-/// space, where nothing rasterizes.
+/// space, where nothing rasterizes. The height and class colours come from the
+/// position too, so the instance's color is only for the file's colours.
 const CLOUD_SHADER: &str = r#"
 struct C {
   view_proj: mat4x4<f32>, offset: vec4<f32>, scale: vec4<f32>,
   slice_min: vec4<f32>, slice_max: vec4<f32>, half_px: vec4<f32>,
-  hidden: array<vec4<u32>, 2>,
+  hidden: array<vec4<u32>, 2>, ramp: vec4<f32>,
+  classes: array<vec4<u32>, 5>,
 };
 @group(0) @binding(0) var<uniform> c: C;
 struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
@@ -57,6 +59,15 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
   o.color = color.rgb;
   let rel = c.offset.xyz + q.xyz * c.scale.xyz;
   let k = u32(round(q.w * 65535.0)) & 255u;
+  if (c.ramp.z > 1.5) {
+    let n = min(k, 19u);
+    o.color = unpack4x8unorm(c.classes[n / 4u][n % 4u]).rgb;
+  } else if (c.ramp.z > 0.5) {
+    // The import's elevation ramp: blue, green, red.
+    let t = clamp(c.ramp.x + q.z * c.ramp.y, 0.0, 1.0);
+    let up = 2.0 * t - 1.0;
+    o.color = clamp(vec3<f32>(up, 1.0 - abs(up), -up), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
   let word = k / 32u;
   let hidden = ((c.hidden[word / 4u][word % 4u] >> (k % 32u)) & 1u) == 1u;
   if (hidden || (c.slice_min.w > 0.0 && (any(rel < c.slice_min.xyz) || any(rel > c.slice_max.xyz)))) {
@@ -122,6 +133,11 @@ struct CloudUniform {
     half_px: [f32; 4],
     /// `DrawChunk::hidden_classes`; the shader reads it as two `vec4<u32>`.
     hidden: [u32; 8],
+    /// The height ramp's `t` at the chunk's bottom, what one chunk height adds to it,
+    /// and the `ColorMode` as 0, 1, 2.
+    ramp: [f32; 4],
+    /// `CLASS_COLORS`, four bytes each; the shader reads them as five `vec4<u32>`.
+    classes: [[u8; 4]; 20],
 }
 
 #[repr(C)]
@@ -1107,6 +1123,19 @@ impl Renderer {
             let moved = std::array::from_fn(|k| c.min[k] + d.offset[k]);
             let o = sub(moved, camera.eye).map(|x| x as f32);
             let s = c.size.map(|x| x as f32);
+            // Both Z are from before the offset, which moves them alike. A flat cloud
+            // shows the middle of the ramp.
+            let [low, high] = d.height;
+            let (t0, t1) = if high > low {
+                ((c.min[2] - low) / (high - low), c.size[2] / (high - low))
+            } else {
+                (0.5, 0.0)
+            };
+            let mode = match d.color_mode {
+                ColorMode::File => 0.0,
+                ColorMode::Height => 1.0,
+                ColorMode::Class => 2.0,
+            };
             let u = CloudUniform {
                 view_proj,
                 offset: [o[0], o[1], o[2], 0.0],
@@ -1115,6 +1144,8 @@ impl Renderer {
                 slice_max,
                 half_px,
                 hidden: d.hidden_classes,
+                ramp: [t0 as f32, t1 as f32, mode, 0.0],
+                classes: CLASS_COLORS.map(|[r, g, b]| [r, g, b, 255]),
             };
             queue.write_buffer(&c.ub, 0, bytemuck::bytes_of(&u));
             self.cloud_draws.push(*d);

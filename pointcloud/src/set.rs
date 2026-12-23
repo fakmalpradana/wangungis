@@ -26,6 +26,61 @@ const POINTS_PER_POLL: usize = 1_000_000;
 /// surface, as a share of the distance. The one closest to the ray wins among them.
 const SAME_SURFACE: f64 = 0.01;
 
+/// What a cloud's points are coloured by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ColorMode {
+    /// The colour in the cache: the LAS's RGB, or its height ramp without RGB.
+    #[default]
+    File,
+    /// Blue, green, red over the cloud's own Z range.
+    Height,
+    /// [`class_color`] of the LAS class.
+    Class,
+}
+
+/// Colours of the ASPRS classes 0..=18, then grey for any other. Our own values.
+pub const CLASS_COLORS: [[u8; 3]; 20] = [
+    [190, 130, 220], // never classified
+    [195, 170, 135], // unclassified
+    [150, 95, 40],   // ground
+    [150, 200, 60],  // low vegetation
+    [60, 160, 60],   // medium vegetation
+    [20, 90, 45],    // high vegetation
+    [215, 60, 45],   // building
+    [240, 70, 190],  // low noise
+    [240, 190, 20],  // reserved
+    [30, 110, 220],  // water
+    [100, 45, 30],   // rail
+    [40, 40, 45],    // road surface
+    [0, 175, 175],   // reserved
+    [245, 130, 30],  // wire guard
+    [120, 180, 245], // wire conductor
+    [90, 60, 200],   // tower
+    [140, 20, 90],   // insulator
+    [110, 130, 30],  // bridge deck
+    [250, 140, 150], // high noise
+    [150, 150, 150], // any other
+];
+
+/// The colour of a LAS class, as the shader picks it from [`CLASS_COLORS`].
+pub fn class_color(class: u8) -> [u8; 3] {
+    CLASS_COLORS[usize::from(class).min(CLASS_COLORS.len() - 1)]
+}
+
+/// A mode a later version may add reads as the file colours.
+fn saved_color_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ColorMode, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Known(ColorMode),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match serde::Deserialize::deserialize(d)? {
+        Raw::Known(mode) => mode,
+        Raw::Other(_) => ColorMode::File,
+    })
+}
+
 /// Project-local box. Points outside it are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slice {
@@ -82,6 +137,7 @@ pub struct Cloud {
     pub offset: [f64; 3],
     /// Bit `c % 32` of word `c / 32` set: LAS class `c` is hidden.
     pub hidden_classes: [u32; 8],
+    pub color_mode: ColorMode,
     cache: PathBuf,
     chunks: Vec<Chunk>,
 }
@@ -125,6 +181,9 @@ pub struct SavedCloud {
     /// Hidden LAS classes, sorted. Empty in files from before classes.
     #[serde(default)]
     pub hidden_classes: Vec<u8>,
+    /// The file's colours in files from before the modes.
+    #[serde(default, deserialize_with = "saved_color_mode")]
+    pub color_mode: ColorMode,
 }
 
 /// Whether `class` is hidden in `mask`. Values past 255 (a damaged cache) wrap.
@@ -171,6 +230,11 @@ pub struct DrawChunk {
     /// The cloud's hidden classes, as in `Cloud::hidden_classes`. The shader drops
     /// them; their points still count toward the draw budget.
     pub hidden_classes: [u32; 8],
+    /// The cloud's.
+    pub color_mode: ColorMode,
+    /// The cloud's lowest and highest Z, project-local and before its offset, like
+    /// [`ChangedChunk::min`].
+    pub height: [f64; 2],
 }
 
 /// A chunk whose points changed, to be uploaded again.
@@ -326,6 +390,7 @@ impl CloudSet {
             point_size: self.point_size,
             offset: [0.0; 3],
             hidden_classes: [0; 8],
+            color_mode: ColorMode::File,
             cache,
             chunks,
         });
@@ -372,6 +437,13 @@ impl CloudSet {
             .iter()
             .find(|c| c.id == id)
             .is_none_or(|c| !class_hidden(&c.hidden_classes, u16::from(class)))
+    }
+
+    /// Takes effect on the next plan, with nothing to read or upload.
+    pub fn set_color_mode(&mut self, id: u32, mode: ColorMode) {
+        if let Some(c) = self.clouds.iter_mut().find(|c| c.id == id) {
+            c.color_mode = mode;
+        }
     }
 
     pub fn set_point_size(&mut self, id: u32, size: f32) {
@@ -421,6 +493,7 @@ impl CloudSet {
                     hidden_classes: (0..=255_u8)
                         .filter(|&k| class_hidden(&c.hidden_classes, u16::from(k)))
                         .collect(),
+                    color_mode: c.color_mode,
                 })
                 .collect(),
             point_size: self.point_size,
@@ -618,6 +691,8 @@ impl CloudSet {
                         point_size: c.point_size,
                         offset: c.offset,
                         hidden_classes: c.hidden_classes,
+                        color_mode: c.color_mode,
+                        height: [c.info.min[2] - frame[2], c.info.max[2] - frame[2]],
                     })
                 })
             })

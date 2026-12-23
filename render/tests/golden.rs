@@ -10,7 +10,7 @@
 use kernel::{
     Document, ImageFormat, Material, ObjectId, Plane, Point3, Rgba8, Texture, UvFrame, Vec3,
 };
-use wangungis_pointcloud::{ChangedChunk, CloudPoint, DrawChunk, Slice};
+use wangungis_pointcloud::{ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, class_color};
 use wangungis_render::{Camera, DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
 use wangungis_scene::project::Project;
 
@@ -752,6 +752,8 @@ fn cloud_pixels_hiding(
         point_size: point_px,
         offset: [0.0; 3],
         hidden_classes,
+        color_mode: ColorMode::File,
+        height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, slice);
     shoot(dq, &r, &cam)
@@ -861,6 +863,8 @@ fn points_and_solids_share_the_depth_buffer() {
         point_size: 3.0,
         offset: [0.0; 3],
         hidden_classes: [0; 8],
+        color_mode: ColorMode::File,
+        height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (open, _) = shoot(&dq, &r, &cam);
@@ -900,6 +904,8 @@ fn cloud_chunks_replace_and_go() {
         point_size: 3.0,
         offset: [0.0; 3],
         hidden_classes: [0; 8],
+        color_mode: ColorMode::File,
+        height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (few, calls) = shoot(&dq, &r, &cam);
@@ -929,6 +935,8 @@ fn each_chunk_draws_at_its_own_size() {
             point_size: size,
             offset: [0.0; 3],
             hidden_classes: [0; 8],
+            color_mode: ColorMode::File,
+            height: [0.0; 2],
         }];
         r.prepare_clouds(&dq.1, &cam, &draws, [W, H], scale, None);
         red(&shoot(&dq, r, &cam).0)
@@ -957,6 +965,8 @@ fn an_offset_is_the_same_as_being_there() {
         point_size: 2.0,
         offset: far,
         hidden_classes: [0; 8],
+        color_mode: ColorMode::File,
+        height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (moved, _) = shoot(&dq, &r, &cam);
@@ -1141,4 +1151,110 @@ fn an_image_over_the_gpu_limit_is_shrunk() {
     let doc = box_with(textured_material(wide, Rgba8::rgb(255, 255, 255)), None);
     let (px, _) = render(&dq, &[([0.0; 3], &doc)], &camera([0.0; 3]));
     assert_eq!(wall_squares(&px, 0.0), "rrrr");
+}
+
+/// One row of points along x, 2 m apart: the LAS class and the height step (0..=2) of each.
+const MODE_POINTS: [(u16, u16); 5] = [(0, 0), (2, 1), (6, 2), (200, 1), (9, 0)];
+
+/// The colour drawn at each of [`MODE_POINTS`]. Class 9 is hidden throughout.
+/// `rise`: metres the points span in z; `lift`: the cloud's offset in z.
+fn mode_colors(
+    dq: &(wgpu::Device, wgpu::Queue),
+    mode: ColorMode,
+    rise: f64,
+    lift: f64,
+) -> [[u8; 3]; 5] {
+    let at = [710_386.5, 9_316_096.9, 0.0];
+    let points: Vec<CloudPoint> = MODE_POINTS
+        .iter()
+        .enumerate()
+        .map(|(i, &(class, z))| CloudPoint {
+            pos: [6553 + 13107 * i as u16, 32768, z * 32767, class],
+            color: [10, 20, 30, 255],
+        })
+        .collect();
+    // The chunk starts a quarter of its height above the cloud's lowest point: the ramp is the cloud's.
+    let (low, size_z) = (5.0, rise);
+    let mut r = Renderer::new(&dq.0, FORMAT);
+    r.set_cloud_chunk(
+        &dq.0,
+        ChangedChunk {
+            id: 7,
+            chunk: 0,
+            min: [at[0], at[1], low],
+            size: [10.0, 10.0, size_z],
+            points: &points,
+        },
+    );
+    let mut cam = camera([at[0], at[1], low + lift]);
+    cam.target = [at[0] + 5.0, at[1] + 5.0, low + lift];
+    cam.eye = [cam.target[0], cam.target[1] - 0.01, cam.target[2] + 20.0];
+    let height = if rise > 0.0 {
+        [low - rise / 4.0, low + rise]
+    } else {
+        [low, low]
+    };
+    let mut hidden_classes = [0; 8];
+    hidden_classes[0] = 1 << 9;
+    let draws = [DrawChunk {
+        id: 7,
+        chunk: 0,
+        count: 5,
+        point_size: 8.0,
+        offset: [0.0, 0.0, lift],
+        hidden_classes,
+        color_mode: mode,
+        height,
+    }];
+    r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
+    let (px, _) = shoot(dq, &r, &cam);
+    let vp = cam.view_proj_at_eye();
+    std::array::from_fn(|i| {
+        let z = low + lift + f64::from(MODE_POINTS[i].1) * size_z / 2.0;
+        let world = [at[0] + 1.0 + 2.0 * i as f64, at[1] + 5.0, z];
+        let v: [f32; 3] = std::array::from_fn(|k| (world[k] - cam.eye[k]) as f32);
+        let clip: [f32; 4] = std::array::from_fn(|row| {
+            vp[0][row] * v[0] + vp[1][row] * v[1] + vp[2][row] * v[2] + vp[3][row]
+        });
+        let x = ((clip[0] / clip[3] + 1.0) / 2.0 * W as f32) as usize;
+        let y = ((1.0 - clip[1] / clip[3]) / 2.0 * H as f32) as usize;
+        let p = (y * W as usize + x) * 4;
+        [px[p], px[p + 1], px[p + 2]]
+    })
+}
+
+fn near(got: [u8; 3], want: [u8; 3]) -> bool {
+    (0..3).all(|k| got[k].abs_diff(want[k]) <= 1)
+}
+
+/// Class and height colours come from the position, and the Rust and WGSL uniform
+/// layouts agree: class 0, a class past the table, and a hidden class.
+#[test]
+fn class_and_height_colour_modes() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dq) = gpu() else { return };
+    let file = mode_colors(&dq, ColorMode::File, 10.0, 0.0);
+    let class = mode_colors(&dq, ColorMode::Class, 10.0, 0.0);
+    let background = file[4];
+    assert!(background[0] > 200, "class 9 is hidden: {background:?}");
+    assert_eq!(class[4], background);
+    for i in 0..4 {
+        assert!(near(file[i], [10, 20, 30]), "{i}: {file:?}");
+        let want = class_color(MODE_POINTS[i].0 as u8);
+        assert!(near(class[i], want), "{i}: {:?} is not {want:?}", class[i]);
+    }
+    // The ramp spans 2.5..15 m. Points at 5, 10, 15 and 10 m: t = 0.2, 0.6, 1, 0.6.
+    let ramp = [[0, 102, 153], [51, 204, 0], [255, 0, 0], [51, 204, 0]];
+    for lift in [0.0, 3.0] {
+        let got = mode_colors(&dq, ColorMode::Height, 10.0, lift);
+        for i in 0..4 {
+            assert!(near(got[i], ramp[i]), "lift {lift}, {i}: {got:?}");
+        }
+        assert_eq!(got[4], background);
+    }
+    // A flat cloud: the middle of the ramp, and no division by zero.
+    let flat = mode_colors(&dq, ColorMode::Height, 0.0, 0.0);
+    for got in &flat[..4] {
+        assert!(near(*got, [0, 255, 0]), "{flat:?}");
+    }
 }

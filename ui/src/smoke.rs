@@ -177,15 +177,35 @@ impl Driver {
     }
 
     /// A frame, and the text it drew with where it sits.
+    fn fills(&mut self) -> Vec<egui::Color32> {
+        self.painted()
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn texts(&mut self) -> Vec<(String, egui::Rect)> {
-        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => out.push((
+        self.painted()
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::Text(t) => Some((
                     t.galley.text().to_owned(),
                     t.galley.rect.translate(t.pos.to_vec2()),
                 )),
-                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-                _ => {}
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every shape of one more frame, groups taken apart.
+    fn painted(&mut self) -> Vec<egui::epaint::Shape> {
+        fn flat(shape: egui::epaint::Shape, out: &mut Vec<egui::epaint::Shape>) {
+            match shape {
+                egui::epaint::Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),
+                s => out.push(s),
             }
         }
         self.time += 0.05;
@@ -204,8 +224,8 @@ impl Driver {
             output.textures_delta.clear();
         }
         let mut out = Vec::new();
-        for clipped in &output.shapes {
-            walk(&clipped.shape, &mut out);
+        for clipped in output.shapes {
+            flat(clipped.shape, &mut out);
         }
         out
     }
@@ -2219,6 +2239,32 @@ fn hidden_las_classes_survive_save_and_reopen() {
     assert_eq!(class_name(6), t("cloud.class.building"));
     assert_eq!(class_name(200), tf("cloud.class_n", &[&200]));
 
+    // A swatch of each class's colour beside it.
+    let fills = d.fills();
+    for class in [2, 6, 200] {
+        let [r, g, b] = class_color(class);
+        assert!(
+            fills.contains(&egui::Color32::from_rgb(r, g, b)),
+            "no swatch for {class}"
+        );
+    }
+
+    // The colour mode: per cloud, unsaved, not an undo step.
+    let mode = |d: &Driver| d.app.scene.clouds.clouds()[0].color_mode;
+    assert_eq!(mode(&d), ColorMode::File);
+    d.app.unsaved = false;
+    let by_class = labels
+        .iter()
+        .find(|(l, _)| l == t("cloud.color_class"))
+        .expect("the mode buttons")
+        .1
+        .center();
+    d.click_at(by_class);
+    assert_eq!(mode(&d), ColorMode::Class);
+    assert!(d.app.unsaved);
+    assert!(!d.app.scene.can_undo());
+    let labels = d.texts();
+
     // Unticking the building class by its label.
     d.app.unsaved = false;
     let building = tf("cloud.class_row", &[&class_name(6), &400]);
@@ -2246,6 +2292,7 @@ fn hidden_las_classes_survive_save_and_reopen() {
     assert!(!d.app.scene.clouds.class_visible(id, 6));
     assert!(d.app.scene.clouds.class_visible(id, 2));
     assert!(d.app.scene.clouds.class_visible(id, 200));
+    assert_eq!(d.app.scene.clouds.clouds()[0].color_mode, ColorMode::Class);
 
     // The LAS goes away: the companion file still says what was hidden.
     std::fs::remove_file(&source).unwrap();
@@ -2260,6 +2307,7 @@ fn hidden_las_classes_survive_save_and_reopen() {
     let saved: wangungis_pointcloud::SavedClouds =
         serde_json::from_str(&companion.unwrap()).unwrap();
     assert_eq!(saved.clouds[0].hidden_classes, [6]);
+    assert_eq!(saved.clouds[0].color_mode, ColorMode::Class);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -3536,6 +3584,7 @@ fn a_cloud_that_cannot_start_does_not_stall_the_queue() {
             point_size: 2.0,
             offset: [0.0; 3],
             hidden_classes: Vec::new(),
+            color_mode: ColorMode::File,
         });
     }
     d.app.next_cloud_import();

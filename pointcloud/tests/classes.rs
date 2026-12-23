@@ -8,7 +8,10 @@ use las::point::Classification;
 use las::point::Format;
 use las::{Builder, Color, Point, Writer};
 use proptest::prelude::*;
-use wangungis_pointcloud::{CloudFile, CloudSet, Progress, SavedClouds, View, import_las};
+use wangungis_pointcloud::{
+    CLASS_COLORS, CloudFile, CloudSet, ColorMode, Progress, SavedClouds, View, class_color,
+    import_las,
+};
 use wangungis_render::Camera;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -233,6 +236,81 @@ fn hidden_classes_are_saved() {
         "point_size":3.0,"draw_budget":2000000,"snap":true,"slice":null,"slice_on":false}"#;
     let old: SavedClouds = serde_json::from_str(old).unwrap();
     assert!(old.clouds[0].hidden_classes.is_empty());
+}
+
+#[test]
+fn class_colors_are_told_apart() {
+    let gap = |a: [u8; 3], b: [u8; 3]| -> i32 {
+        (0..3)
+            .map(|k| (i32::from(a[k]) - i32::from(b[k])).pow(2))
+            .sum()
+    };
+    for (i, &a) in CLASS_COLORS.iter().enumerate() {
+        // The viewport's clear colour.
+        assert!(gap(a, [237, 240, 242]) >= 80 * 80, "class {i} fades out");
+        for (j, &b) in CLASS_COLORS.iter().enumerate().skip(i + 1) {
+            assert!(gap(a, b) >= 45 * 45, "classes {i} and {j} look alike");
+        }
+    }
+    assert_eq!(class_color(0), CLASS_COLORS[0]);
+    assert_eq!(class_color(18), CLASS_COLORS[18]);
+    assert_eq!(class_color(19), CLASS_COLORS[19]);
+    assert_eq!(class_color(255), CLASS_COLORS[19]);
+}
+
+#[test]
+fn color_mode_is_saved_and_reaches_the_draw() {
+    let (mut set, id) = classed_set("mode");
+    let v = view([10.0, 10.0, 30.0], [10.0, 10.0, 0.0]);
+    settle(&mut set, &v);
+    assert!(set.draws().iter().all(|d| d.color_mode == ColorMode::File));
+    set.frame = [0.0, 0.0, 2.0];
+    set.set_color_mode(id, ColorMode::Class);
+    set.set_offset(id, [0.0, 0.0, 7.0]);
+    set.plan(&v);
+    assert!(!set.draws().is_empty());
+    for d in set.draws() {
+        assert_eq!(d.color_mode, ColorMode::Class);
+        assert!((d.height[0] + 2.0).abs() < 0.01, "{:?}", d.height);
+        assert!((d.height[1] - 3.0).abs() < 0.01, "{:?}", d.height);
+    }
+
+    let saved = set.saved(Path::new(""));
+    assert_eq!(saved.clouds[0].color_mode, ColorMode::Class);
+    let json = serde_json::to_string(&saved).unwrap();
+    assert_eq!(serde_json::from_str::<SavedClouds>(&json).unwrap(), saved);
+
+    for unknown in [r#""Intensity""#, "7", "null"] {
+        let edited = json.replace(r#""Class""#, unknown);
+        assert_ne!(edited, json);
+        let read: SavedClouds = serde_json::from_str(&edited).unwrap();
+        assert_eq!(read.clouds[0].color_mode, ColorMode::File, "{unknown}");
+    }
+    let old = r#"{"frame":[0.0,0.0,0.0],"clouds":[{"path":"a.las","visible":true}],
+        "point_size":3.0,"draw_budget":2000000,"snap":true,"slice":null,"slice_on":false}"#;
+    let old: SavedClouds = serde_json::from_str(old).unwrap();
+    assert_eq!(old.clouds[0].color_mode, ColorMode::File);
+}
+
+#[test]
+fn a_color_mode_is_one_clouds_own_and_uploads_nothing() {
+    let (mut set, id) = classed_set("mode-two");
+    let dir = temp_dir("mode-two-b");
+    let (file, _) = import_all(&dir, &[(8.0, 8.0, 1.0, 2), (12.0, 12.0, 21.0, 6)]);
+    let other = set.add(file, dir.join("b.las"));
+    let v = view([10.0, 10.0, 60.0], [10.0, 10.0, 0.0]);
+    settle(&mut set, &v);
+    set.take_changed(|_| {});
+    set.set_color_mode(id, ColorMode::Height);
+    set.plan(&v);
+    set.take_changed(|c| panic!("chunk {} of {} again", c.chunk, c.id));
+    let of = |id| set.draws().iter().filter(move |d| d.id == id);
+    assert!(of(id).count() > 0 && of(other).count() > 0);
+    assert!(of(id).all(|d| d.color_mode == ColorMode::Height));
+    for d in of(other) {
+        assert_eq!(d.color_mode, ColorMode::File);
+        assert!((d.height[1] - d.height[0] - 20.0).abs() < 0.01, "{d:?}");
+    }
 }
 
 proptest! {
