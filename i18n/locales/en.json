@@ -654,5 +654,18 @@
   "error.roof_few_points": "There are too few points over this building to fit a roof.",
   "error.roof_low_coverage": "The points cover too little of this building to fit a roof.",
   "error.roof_no_fit": "No kind of roof fits these points.",
-  "error.roof_fit_stale": "The solid or the selection changed after the roof was fitted. Fit it again."
+  "error.roof_fit_stale": "The solid or the selection changed after the roof was fitted. Fit it again.",
+  "error.save_layers_failed": "The project was saved, but the footprint layer list was not: {0}",
+  "footprint.as_buildings": "Buildings (solids)",
+  "footprint.as_layer": "Layer (LOD 0)",
+  "footprint.layer_unit": "A layer is read again from its file, so its drawing unit must be the one the file states (meters if it states none).",
+  "layer.panel": "Footprint layers",
+  "layer.count": "{0} polygons",
+  "layer.loading": "Reading…",
+  "layer.zoom": "Zoom",
+  "layer.remove": "Detach",
+  "layer.remove_tip": "From the project only. The footprint file is not deleted.",
+  "layer.missing": "Not read: {0}",
+  "layer.added": "Footprint layer: {0} polygons, {1} skipped.",
+  "layer.failed": "Cannot read the layer {0}: {1}"
 }

@@ -654,5 +654,18 @@
   "error.roof_few_points": "이 건물 위의 점이 너무 적어 지붕을 맞출 수 없습니다.",
   "error.roof_low_coverage": "점이 이 건물의 일부만 덮고 있어 지붕을 맞출 수 없습니다.",
   "error.roof_no_fit": "이 점들에 맞는 지붕 종류가 없습니다.",
-  "error.roof_fit_stale": "지붕을 맞춘 뒤 솔리드나 선택이 바뀌었습니다. 다시 맞추세요."
+  "error.roof_fit_stale": "지붕을 맞춘 뒤 솔리드나 선택이 바뀌었습니다. 다시 맞추세요.",
+  "error.save_layers_failed": "프로젝트는 저장했지만 풋프린트 레이어 목록은 저장하지 못했습니다: {0}",
+  "footprint.as_buildings": "건물(솔리드)",
+  "footprint.as_layer": "레이어(LOD 0)",
+  "footprint.layer_unit": "레이어는 파일에서 다시 읽으므로 도면 단위는 파일에 명시된 단위(없으면 미터)여야 합니다.",
+  "layer.panel": "풋프린트 레이어",
+  "layer.count": "폴리곤 {0}개",
+  "layer.loading": "읽는 중…",
+  "layer.zoom": "확대 보기",
+  "layer.remove": "분리",
+  "layer.remove_tip": "프로젝트에서만 제거합니다. 풋프린트 파일은 삭제되지 않습니다.",
+  "layer.missing": "읽지 못함: {0}",
+  "layer.added": "풋프린트 레이어: 폴리곤 {0}개, {1}개 건너뜀.",
+  "layer.failed": "레이어 {0}을(를) 읽을 수 없습니다: {1}"
 }

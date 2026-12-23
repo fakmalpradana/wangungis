@@ -654,5 +654,18 @@
   "error.roof_few_points": "Há pontos de menos sobre este edifício para ajustar um telhado.",
   "error.roof_low_coverage": "Os pontos cobrem muito pouco deste edifício para ajustar um telhado.",
   "error.roof_no_fit": "Nenhum tipo de telhado se ajusta a estes pontos.",
-  "error.roof_fit_stale": "O sólido ou a seleção mudou depois do ajuste. Ajuste novamente."
+  "error.roof_fit_stale": "O sólido ou a seleção mudou depois do ajuste. Ajuste novamente.",
+  "error.save_layers_failed": "O projeto foi salvo, mas a lista de camadas de pegadas não: {0}",
+  "footprint.as_buildings": "Edifícios (sólidos)",
+  "footprint.as_layer": "Camada (LOD 0)",
+  "footprint.layer_unit": "A camada é lida novamente do arquivo, então a unidade do desenho deve ser a indicada no arquivo (metros se não houver).",
+  "layer.panel": "Camadas de pegadas",
+  "layer.count": "{0} polígonos",
+  "layer.loading": "Lendo…",
+  "layer.zoom": "Aproximar",
+  "layer.remove": "Desanexar",
+  "layer.remove_tip": "Só do projeto. O arquivo de pegadas não é apagado.",
+  "layer.missing": "Não lido: {0}",
+  "layer.added": "Camada de pegadas: {0} polígonos, {1} ignorados.",
+  "layer.failed": "Não é possível ler a camada {0}: {1}"
 }

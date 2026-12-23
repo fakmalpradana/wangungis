@@ -654,5 +654,18 @@
   "error.roof_few_points": "Über diesem Gebäude liegen zu wenige Punkte, um ein Dach anzupassen.",
   "error.roof_low_coverage": "Die Punkte decken zu wenig von diesem Gebäude ab, um ein Dach anzupassen.",
   "error.roof_no_fit": "Keine Dachform passt zu diesen Punkten.",
-  "error.roof_fit_stale": "Volumenkörper oder Auswahl haben sich nach der Anpassung geändert. Bitte neu anpassen."
+  "error.roof_fit_stale": "Volumenkörper oder Auswahl haben sich nach der Anpassung geändert. Bitte neu anpassen.",
+  "error.save_layers_failed": "Das Projekt wurde gespeichert, die Liste der Grundriss-Ebenen jedoch nicht: {0}",
+  "footprint.as_buildings": "Gebäude (Volumenkörper)",
+  "footprint.as_layer": "Ebene (LOD 0)",
+  "footprint.layer_unit": "Eine Ebene wird erneut aus ihrer Datei gelesen, daher muss die Zeichnungseinheit die in der Datei angegebene sein (sonst Meter).",
+  "layer.panel": "Grundriss-Ebenen",
+  "layer.count": "{0} Polygone",
+  "layer.loading": "Wird gelesen…",
+  "layer.zoom": "Zoomen",
+  "layer.remove": "Lösen",
+  "layer.remove_tip": "Nur aus dem Projekt. Die Grundrissdatei wird nicht gelöscht.",
+  "layer.missing": "Nicht gelesen: {0}",
+  "layer.added": "Grundriss-Ebene: {0} Polygone, {1} übersprungen.",
+  "layer.failed": "Die Ebene {0} kann nicht gelesen werden: {1}"
 }

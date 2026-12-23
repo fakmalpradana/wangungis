@@ -654,5 +654,18 @@
   "error.roof_few_points": "Trop peu de points sur ce bâtiment pour ajuster un toit.",
   "error.roof_low_coverage": "Les points couvrent trop peu de ce bâtiment pour ajuster un toit.",
   "error.roof_no_fit": "Aucun type de toit ne correspond à ces points.",
-  "error.roof_fit_stale": "Le solide ou la sélection a changé depuis l'ajustement. Ajustez de nouveau."
+  "error.roof_fit_stale": "Le solide ou la sélection a changé depuis l'ajustement. Ajustez de nouveau.",
+  "error.save_layers_failed": "Le projet a été enregistré, mais pas la liste des calques d’emprises : {0}",
+  "footprint.as_buildings": "Bâtiments (solides)",
+  "footprint.as_layer": "Calque (LOD 0)",
+  "footprint.layer_unit": "Un calque est relu depuis son fichier : l’unité du dessin doit donc être celle indiquée dans le fichier (mètres à défaut).",
+  "layer.panel": "Calques d’emprises",
+  "layer.count": "{0} polygones",
+  "layer.loading": "Lecture…",
+  "layer.zoom": "Zoomer",
+  "layer.remove": "Détacher",
+  "layer.remove_tip": "Du projet uniquement. Le fichier d’emprises n’est pas supprimé.",
+  "layer.missing": "Non lu : {0}",
+  "layer.added": "Calque d’emprises : {0} polygones, {1} ignorés.",
+  "layer.failed": "Impossible de lire le calque {0} : {1}"
 }

@@ -4,6 +4,7 @@
 //! tests run without a GPU. Reading and placing the polygons lives in `wangungis-io`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use eframe::egui;
 use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId};
@@ -33,6 +34,10 @@ pub struct Job {
     pub from: Crs,
     pub rule: HeightRule,
     pub id_field: Option<String>,
+    /// The file, which a layer is read from again.
+    pub path: PathBuf,
+    /// A flat layer (LOD 0) rather than buildings.
+    pub layer: bool,
 }
 
 impl Job {
@@ -73,6 +78,8 @@ pub enum Problem {
     DxfCrs,
     /// The height is not a number above 0.
     Height,
+    /// A layer is read again from the file alone, so a DXF keeps the unit it states.
+    LayerUnit,
 }
 
 /// What a frame of the dialog decided.
@@ -99,6 +106,10 @@ pub struct ImportDialog {
     pub unit_m: Option<f64>,
     /// A DXF that did not say its unit, so `unit_m` is a guess.
     unit_unknown: bool,
+    /// Where the file is; the app sets it.
+    pub path: PathBuf,
+    /// Import as a layer (LOD 0); off, as buildings.
+    pub layer: bool,
 }
 
 /// The drawing units a DXF can be read in: symbol and meters per unit.
@@ -128,6 +139,8 @@ impl ImportDialog {
             hits,
             selected,
             height_text: DEFAULT_HEIGHT_M.into(),
+            path: PathBuf::new(),
+            layer: false,
         }
     }
 
@@ -168,6 +181,13 @@ impl ImportDialog {
         if self.unit_m.is_some() && !crs.is_projected_metric() {
             return Err(Problem::DxfCrs);
         }
+        if self.layer {
+            let stated = self.source.unit_m.unwrap_or(1.0);
+            return match self.unit_m {
+                Some(unit) if unit.to_bits() != stated.to_bits() => Err(Problem::LayerUnit),
+                _ => Ok(()),
+            };
+        }
         self.height().map(|_| ()).ok_or(Problem::Height)
     }
 
@@ -178,7 +198,12 @@ impl ImportDialog {
         let Some(Ok(from)) = self.chosen() else {
             return Err(Problem::Crs);
         };
-        let default = self.height().ok_or(Problem::Height)?;
+        // A layer has no heights to ask for.
+        let default = match self.height() {
+            Some(h) => h,
+            None if self.layer => 0.0,
+            None => return Err(Problem::Height),
+        };
         let rule = match &self.height_field {
             Some(name) => HeightRule::Attr {
                 name: name.clone(),
@@ -206,6 +231,8 @@ impl ImportDialog {
             from,
             rule,
             id_field: self.id_field.clone(),
+            path: self.path.clone(),
+            layer: self.layer,
         })
     }
 
@@ -260,6 +287,39 @@ impl ImportDialog {
             }
         }
         ui.separator();
+        ui.radio_value(&mut self.layer, false, t("footprint.as_buildings"));
+        ui.radio_value(&mut self.layer, true, t("footprint.as_layer"));
+        // A layer is flat and holds no attributes.
+        let buildings = !self.layer;
+        ui.add_enabled_ui(buildings, |ui| self.building_options(ui));
+        let valid = self.validate();
+        if valid == Err(Problem::Nothing) {
+            red(ui, t("footprint.none").to_owned());
+        }
+        if valid == Err(Problem::DxfCrs) {
+            red(ui, t("footprint.dxf_crs").to_owned());
+        }
+        if valid == Err(Problem::LayerUnit) {
+            red(ui, t("footprint.layer_unit").to_owned());
+        }
+        ui.separator();
+        let mut answer = Answer::Open;
+        ui.horizontal(|ui| {
+            let ok = ui.add_enabled(valid.is_ok(), egui::Button::new(t("dialog.ok")));
+            if ok.clicked()
+                && let Ok(job) = self.take_job()
+            {
+                answer = Answer::Accept(Box::new(job));
+            }
+            if ui.button(t("dialog.cancel")).clicked() {
+                answer = Answer::Cancel;
+            }
+        });
+        answer
+    }
+
+    /// Height and ID, which only buildings have.
+    fn building_options(&mut self, ui: &mut egui::Ui) {
         egui::ComboBox::from_label(t("footprint.height"))
             .selected_text(
                 self.height_field
@@ -277,7 +337,7 @@ impl ImportDialog {
             ui.add(egui::TextEdit::singleline(&mut self.height_text).desired_width(70.0));
         });
         if self.height().is_none() {
-            red(ui, t("footprint.height_bad").to_owned());
+            ui.colored_label(egui::Color32::RED, t("footprint.height_bad"));
         }
         egui::ComboBox::from_label(t("footprint.id"))
             .selected_text(
@@ -291,27 +351,6 @@ impl ImportDialog {
                     ui.selectable_value(&mut self.id_field, Some(name.clone()), name);
                 }
             });
-        let valid = self.validate();
-        if valid == Err(Problem::Nothing) {
-            red(ui, t("footprint.none").to_owned());
-        }
-        if valid == Err(Problem::DxfCrs) {
-            red(ui, t("footprint.dxf_crs").to_owned());
-        }
-        ui.separator();
-        let mut answer = Answer::Open;
-        ui.horizontal(|ui| {
-            let ok = ui.add_enabled(valid.is_ok(), egui::Button::new(t("dialog.ok")));
-            if ok.clicked()
-                && let Ok(job) = self.take_job()
-            {
-                answer = Answer::Accept(Box::new(job));
-            }
-            if ui.button(t("dialog.cancel")).clicked() {
-                answer = Answer::Cancel;
-            }
-        });
-        answer
     }
 
     /// The EPSG search, for a file that names no CRS.

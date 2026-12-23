@@ -14,6 +14,7 @@ mod facade;
 mod fonts;
 mod footprint;
 mod icons;
+mod layers;
 mod menu;
 mod roof;
 #[cfg(test)]
@@ -303,6 +304,9 @@ struct App {
     /// Clouds the project names whose files could not be read this time. Kept, so
     /// that saving does not forget a disk that is only unplugged.
     clouds_missing: Vec<SavedCloud>,
+    /// Footprint layers (LOD 0), and the last id given to one.
+    layers: Vec<layers::FootprintLayer>,
+    layer_ids: u32,
     /// `None`: imports are off, as when the home folder is unknown.
     cache_dir: Option<PathBuf>,
     /// Screen scale, as a point's size is in screen points.
@@ -427,6 +431,8 @@ impl App {
             cloud_import: None,
             cloud_queue: Vec::new(),
             clouds_missing: Vec::new(),
+            layers: Vec::new(),
+            layer_ids: 0,
             cache_dir: None,
             ppp: 1.0,
             ctrl_held: false,
@@ -459,6 +465,8 @@ impl App {
         self.renderer.clear_clouds();
         self.cancel_cloud_imports();
         self.clouds_missing.clear();
+        self.layers.clear();
+        self.renderer.clear_layers();
         self.crs_dialog = None;
         self.footprint_dialog = None;
         self.dem_dialog = None;
@@ -507,6 +515,7 @@ impl App {
             // Absent is fine: nothing was autosaved yet.
             let _ = std::fs::remove_file(p);
             let _ = std::fs::remove_file(saved_clouds_path(p));
+            let _ = std::fs::remove_file(layers::companion_path(p));
         }
     }
 
@@ -527,7 +536,14 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| write_atomic(&path, &bytes))
             .map_err(|e| e.to_string())
-            .and_then(|()| self.write_saved_clouds(&path));
+            .and_then(|()| {
+                // Both, whatever becomes of the first.
+                let (clouds, layers) = (
+                    self.write_saved_clouds(&path),
+                    self.write_saved_layers(&path),
+                );
+                clouds.and(layers)
+            });
         match written {
             Ok(()) => self.autosave_stale = false,
             Err(e) => self.error = Some(tf("error.autosave_failed", &[&e])),
@@ -551,6 +567,7 @@ impl App {
                 self.split_on_open = false;
                 self.fit_pending = true;
                 self.load_saved_clouds(&path);
+                self.load_saved_layers(&path);
             }
             Err(e) => self.error = Some(tf("error.autosave_unreadable", &[&e])),
         }
@@ -591,6 +608,7 @@ impl App {
                 self.adopt(Scene::new(project));
                 self.fit_pending = true;
                 self.load_saved_clouds(path);
+                self.load_saved_layers(path);
             }
             Err(e) => self.error = Some(e),
         }
@@ -628,14 +646,19 @@ impl App {
                 self.error = None;
                 // Saved means all of it: closing must still ask otherwise.
                 let project = self.source.path.clone().expect("set just above");
-                match self.write_saved_clouds(&project) {
+                // Both, whatever becomes of the first.
+                let clouds = self
+                    .write_saved_clouds(&project)
+                    .map_err(|e| tf("error.save_clouds_failed", &[&e]));
+                let layers = self
+                    .write_saved_layers(&project)
+                    .map_err(|e| tf("error.save_layers_failed", &[&e]));
+                match clouds.and(layers) {
                     Ok(()) => {
                         self.unsaved = false;
                         self.drop_autosave();
                     }
-                    Err(e) => {
-                        self.error = Some(tf("error.save_clouds_failed", &[&e]));
-                    }
+                    Err(e) => self.error = Some(e),
                 }
             }
             Err(e) => self.error = Some(tf("error.save_failed", &[&target.display(), &e])),
@@ -1921,13 +1944,17 @@ impl App {
             .iter()
             .map(|(k, s)| (k.center(), s.bounds))
             .collect();
-        match (union_bounds(&placed), self.scene.clouds.bounds()) {
-            (Some(a), Some(b)) => Some((
-                std::array::from_fn(|k| a.0[k].min(b.0[k])),
-                std::array::from_fn(|k| a.1[k].max(b.1[k])),
-            )),
-            (a, b) => a.or(b),
-        }
+        let layers = self.layers.iter().filter(|l| l.visible);
+        union_bounds(&placed)
+            .into_iter()
+            .chain(self.scene.clouds.bounds())
+            .chain(layers.filter_map(|l| l.data.as_ref()?.mesh.bounds()))
+            .reduce(|a, b| {
+                (
+                    std::array::from_fn(|k| a.0[k].min(b.0[k])),
+                    std::array::from_fn(|k| a.1[k].max(b.1[k])),
+                )
+            })
     }
 
     /// Whether Select holds something. Asked every frame, so it measures nothing.
@@ -3004,6 +3031,7 @@ impl App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.cloud_panel(ui);
+                    self.layer_panel(ui);
                     self.outline_panel(ui);
                     self.tags_panel(ui);
                 });
@@ -3042,7 +3070,7 @@ impl App {
                 }
                 self.refresh_overlay(size.y);
                 self.render();
-                if self.scene.clouds.busy() {
+                if self.scene.clouds.busy() || self.layers.iter().any(|l| l.loading()) {
                     ui.ctx().request_repaint();
                 }
                 if let Some(v) = &self.view {
@@ -3355,6 +3383,7 @@ impl App {
             && !self.unsaved
             && !self.scene.can_undo()
             && self.scene.clouds.is_empty()
+            && self.layers.is_empty()
             && self.cloud_import.is_none()
             && self.cloud_queue.is_empty()
             && !self
@@ -3390,40 +3419,17 @@ impl App {
         }
         self.error = None;
         self.notice = None;
-        let ext = |want| {
-            path.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(want))
-        };
-        let read = if ext("shp") {
-            wangungis_io::read_shapefile(path)
-        } else {
-            std::fs::read(path)
-                .map_err(|e| wangungis_io::FootprintError::Unreadable(e.to_string()))
-                .and_then(|bytes| {
-                    if ext("dxf") {
-                        wangungis_io::read_dxf(&bytes)
-                    } else {
-                        wangungis_io::read_geojson(&bytes)
-                    }
-                })
-        };
-        match read {
+        match layers::read_source(path) {
             Ok(source) => {
                 let name = path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let epsg = self.scene.project().origin.map(|o| o.epsg);
-                self.footprint_dialog = Some(footprint::ImportDialog::new(name, source, epsg));
+                let mut dialog = footprint::ImportDialog::new(name, source, epsg);
+                dialog.path = path.to_owned();
+                self.footprint_dialog = Some(dialog);
             }
-            Err(e) => {
-                let (key, why) = match e {
-                    wangungis_io::FootprintError::Unreadable(why) => {
-                        ("footprint.read_unreadable", why)
-                    }
-                    wangungis_io::FootprintError::Parse(why) => ("footprint.read_parse", why),
-                };
-                self.error = Some(tf(key, &[&path.display(), &why]));
-            }
+            Err(e) => self.error = Some(layers::read_error(path, e)),
         }
     }
 
@@ -3555,7 +3561,7 @@ impl App {
     /// CRS window now holds them.
     fn start_footprints(&mut self, job: footprint::Job) {
         if let Some(origin) = self.scene.project().origin {
-            self.place_footprints(&job, origin);
+            self.place_footprints(job, origin);
         } else if !self.blank_project() {
             // Work but no origin: Hew's history has no room for one under it.
             self.error = Some(tf("footprint.crs_needs_origin", &[&job.name]));
@@ -3571,10 +3577,14 @@ impl App {
         self.next_cloud_import();
     }
 
-    /// Extrudes the footprints of `job` in the project, whose origin is `origin`: one
-    /// undo step.
-    fn place_footprints(&mut self, job: &footprint::Job, origin: ProjectOrigin) {
-        let built = footprint::build(job, &origin);
+    /// Puts the footprints of `job` in the project, whose origin is `origin`: as a
+    /// layer, or extruded in one undo step.
+    fn place_footprints(&mut self, job: footprint::Job, origin: ProjectOrigin) {
+        if job.layer {
+            self.add_layer(job, origin);
+            return;
+        }
+        let built = footprint::build(&job, &origin);
         match self.scene.add_footprints(&built.prisms) {
             Ok(report) => {
                 let mut skipped = built.skipped;
@@ -3745,7 +3755,7 @@ impl App {
                         let (header, queued) = *b;
                         self.start_import(queued, header);
                     }
-                    Some(crs::Pending::Footprints(job)) => self.place_footprints(&job, origin),
+                    Some(crs::Pending::Footprints(job)) => self.place_footprints(*job, origin),
                     Some(crs::Pending::Dem(job)) => self.place_dem(&job, origin),
                     None => {}
                 }
@@ -3801,6 +3811,7 @@ impl App {
         self.info_window(ctx);
         self.account_windows(ctx);
         self.poll_cloud_import();
+        self.poll_layers();
         self.import_window(ctx);
         let window = |title: &str| {
             egui::Window::new(title.to_owned())

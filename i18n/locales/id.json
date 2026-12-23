@@ -654,5 +654,18 @@
   "error.roof_few_points": "Titik di atas bangunan ini terlalu sedikit untuk mencocokkan atap.",
   "error.roof_low_coverage": "Titik hanya menutupi sebagian kecil bangunan ini, jadi atap tidak bisa dicocokkan.",
   "error.roof_no_fit": "Tidak ada jenis atap yang cocok dengan titik-titik ini.",
-  "error.roof_fit_stale": "Solid atau pilihan berubah setelah atap dicocokkan. Cocokkan lagi."
+  "error.roof_fit_stale": "Solid atau pilihan berubah setelah atap dicocokkan. Cocokkan lagi.",
+  "error.save_layers_failed": "Proyek tersimpan, tetapi daftar layer footprint tidak: {0}",
+  "footprint.as_buildings": "Bangunan (solid)",
+  "footprint.as_layer": "Layer (LOD 0)",
+  "footprint.layer_unit": "Layer dibaca ulang dari berkasnya, jadi satuan gambarnya harus yang disebut berkas (meter bila tidak disebut).",
+  "layer.panel": "Layer footprint",
+  "layer.count": "{0} poligon",
+  "layer.loading": "Membaca…",
+  "layer.zoom": "Zoom",
+  "layer.remove": "Lepas",
+  "layer.remove_tip": "Dari proyek saja. File footprint tidak terhapus.",
+  "layer.missing": "Tidak terbaca: {0}",
+  "layer.added": "Layer footprint: {0} poligon, {1} dilewati.",
+  "layer.failed": "Layer {0} tidak terbaca: {1}"
 }
