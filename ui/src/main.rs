@@ -2786,8 +2786,11 @@ impl App {
         }
         self.part_rows(ui);
         self.roof_fit_row(ui);
-        egui::Panel::bottom("hint").show(ui, |ui| {
-            ui.label(self.tool.hint());
+        // An error can be longer than what the status bar has left, so it takes the
+        // full width of the hint row, and wraps there.
+        egui::Panel::bottom("hint").show(ui, |ui| match &self.error {
+            Some(e) => ui.colored_label(egui::Color32::RED, e),
+            None => ui.label(self.tool.hint()),
         });
         // Coordinates are always metres, whatever unit lengths are shown in.
         let origin = self.scene.project().origin;
@@ -2850,10 +2853,6 @@ impl App {
                         egui::Color32::from_rgb(200, 120, 0),
                         tf("account.expiry_warning", &[&days]),
                     );
-                    ui.separator();
-                }
-                if let Some(e) = &self.error {
-                    ui.colored_label(egui::Color32::RED, e);
                     ui.separator();
                 }
                 if let Some(n) = &self.notice {
@@ -2999,7 +2998,11 @@ impl App {
                     });
                     ui.weak(tf(
                         "cloud.points",
-                        &[&format!("{:.1}", points as f64 / 1e6)],
+                        &[&if points < 1_000_000 {
+                            format!("{:.2}", points as f64 / 1e6)
+                        } else {
+                            format!("{:.1}", points as f64 / 1e6)
+                        }],
                     ));
                     if ui
                         .add(

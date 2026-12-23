@@ -18,7 +18,7 @@
 
 ## Amandemen 2026-12-23: LAZ (#64)
 
-- Status: **menunggu persetujuan pemilik** (dependensi baru, AGENTS.md §14). PR-nya tidak di-merge sebelum disetujui.
+- Status: **disetujui pemilik** 2026-12-23 (dependensi baru, AGENTS.md §14).
 
 ### Keputusan
 - Fitur `laz` crate `las` 0.11.2 diaktifkan. `.laz` memakai jalur, batas, dan cache yang sama dengan `.las`.

@@ -12,9 +12,9 @@
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LOD3. It follows a SketchUp-like workflow: draw faces, then Push/Pull them into solids. It runs on Windows, macOS and Linux from one Rust codebase (egui/eframe for the UI, wgpu for rendering). LAS point clouds can be imported and used as a reference to model on top of.
+WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LOD3. It follows a SketchUp-like workflow: draw faces, then Push/Pull them into solids. It runs on Windows, macOS and Linux from one Rust codebase (egui/eframe for the UI, wgpu for rendering). LAS and LAZ point clouds can be imported and used as a reference to model on top of.
 
-**Status: pre-release / beta (v0.3.0-rc.1).** Expect rough edges, and keep backups of anything that matters.
+**Status: pre-release / beta (v0.4.0).** Expect rough edges, and keep backups of anything that matters.
 
 ## Features
 
@@ -28,7 +28,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Groups and components (copies of a component share geometry), editable in place
 - Tags with visibility toggles
 - Outliner panel listing every object, group and component
-- Paint bucket with solid colors (colors are saved and exported to `.glb`)
+- Paint bucket with solid colors and PNG or JPEG textures (saved in the project and exported to `.glb`)
 
 **Inference and snapping**
 - Endpoint, midpoint, edge, face, guide, parallel and perpendicular snaps, with on-screen labels
@@ -39,6 +39,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 
 **LOD2 roofs and solids**
 - Roof tool: flat, shed, gable, hip and mansard roofs, with a typed ridge height and optional eave overhang (`2.5;0.5`)
+- Fit a roof to a point cloud or a DSM GeoTIFF, with the error and coverage shown before you apply it
 - Hip, gable and shed roofs on any upright prism outline (L, T, U, H, courtyards), using a straight skeleton
 - Boolean tool: union, subtract and intersect two solids into one, in one undo step
 - File > Check model: geometry check with val3dity error codes, re-checked after each edit while the window is open
@@ -48,12 +49,13 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Component library: window frames, door leaves, balconies, canopies, sills, cornices and columns
 - Window and Door tools: click a flat vertical wall to cut the opening, type `width;height;sill;depth` to size it
 - Select an opening to move, copy (`3x` for a row) or delete it on its wall
+- One building can hold LOD1, LOD2 and LOD3: the lower levels are made from the detailed one, and you choose which one is shown
 
 **Point clouds**
 - Import `.las` and `.laz` with a progress window, cached for fast re-import
 - Snap to points while drawing, per-cloud point size, translate the cloud to align it
 - Slice box (clip to an area) to isolate one building
-- Show or hide each LAS class (ground, building, vegetation, ...) per cloud
+- Show or hide each LAS class (ground, building, vegetation, ...) per cloud, and color points by file color, height or class
 
 **Terrain**
 - Import a single-band GeoTIFF DEM (File > Import DEM) as a terrain surface, thinned by a grid step to at most 500,000 triangles, in one undo step
@@ -63,7 +65,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Entity Info panel lists the attributes of the selected building
 
 **Files**
-- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`, CityJSON 2.0 (`.city.json`, LOD1 to LOD3 with ground, wall, roof, window and door surfaces), CityGML 2.0 (`.gml`) and 3D Tiles 1.1 (a folder with `tileset.json`)
+- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`, CityJSON 2.0 (`.city.json`, LOD1 to LOD3 with ground, wall, roof, window and door surfaces, all levels of a building, and components as `BuildingInstallation`), CityGML 2.0 (`.gml`) and 3D Tiles 1.1 (a folder with `tileset.json`)
 - Autosave every 60 seconds with crash recovery, and prompts before discarding unsaved changes
 
 **Languages**

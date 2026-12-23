@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Move reshapes solids: click a corner, an edge or a face and only that moves, the faces around it following. A face that stops being flat is folded, so a line drawn across the top of a box and raised makes a gable roof. A move that would make the solid cross itself or join two corners is refused, and the part stays in hand.
 
 ### Changed
+- Error messages now appear in the hint row at the bottom, across the full width of the window, and wrap when they are long. Before, a long one was cut off at the right edge of the status bar.
 - Clicking a 2D drawing with Move now lifts the corner, line or region clicked, not the whole drawing. A single shape such as a rectangle or circle still moves whole when its inside is clicked; there is no gesture yet that moves several joined regions at once (copying with C still takes them all). Groups, components and open surfaces such as terrain move as a whole, as before.
 - To move a whole solid, select it first (Space, click), then M. Clicking a solid with Move alone now takes the corner, edge or face under the cursor, where it used to take the solid. Inside an open component, where solids cannot be reshaped yet, that click is refused with a message; selecting first works there too.
 

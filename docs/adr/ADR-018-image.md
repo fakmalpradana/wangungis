@@ -1,6 +1,6 @@
 # ADR-018: `image` sebagai dependensi langsung untuk tekstur
 
-- Status: **menunggu persetujuan pemilik** (AGENTS.md §14, menambah dependensi).
+- Status: **disetujui pemilik** 2026-12-23 (AGENTS.md §14, menambah dependensi).
 - Konteks rencana: [`docs/plan/v04-lod3-spec.md`](../plan/v04-lod3-spec.md) §6 (#50).
 
 ## Konteks
