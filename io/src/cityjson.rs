@@ -1,13 +1,16 @@
-//! CityJSON 2.0 export, LOD1 to LOD3. One `Solid` per visible Hew solid; see `io/SPEC.md`.
+//! CityJSON 2.0 export, LOD1 to LOD3. One `Solid` per visible Hew solid; a building group is
+//! one `Building` with its levels of detail and installations. See `io/SPEC.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Object, ObjectId, Transform};
+use kernel::{
+    AttrTarget, AttrValue, Document, EntityRef, GroupId, NodeId, Object, ObjectId, Transform,
+};
 use serde_json::{Map, Value, json};
 use wangungis_geo::{Crs, Transformer};
 use wangungis_lod::{RoofKind, Surface, classify, classify_at, lod_of};
 use wangungis_scene::NS;
-use wangungis_scene::project::{Project, TileKey, node_visible};
+use wangungis_scene::project::{Project, TileKey, lod_rep, node_visible};
 
 use crate::ExportError;
 use crate::val3d::{self, Issue, normal, sub, volume6};
@@ -25,9 +28,11 @@ const MAX_COORD_M: f64 = 1e9;
 /// What an export wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CityJsonReport {
-    /// CityObjects written.
+    /// CityObjects written, installations included. A building with several levels of
+    /// detail is one object.
     pub objects: usize,
-    /// Solids left out: open shells, several shells, or geometry that collapsed on the 1 mm grid.
+    /// Solids left out: open shells, several shells, geometry that collapsed on the 1 mm
+    /// grid, or a second solid of one level of detail in a building.
     pub skipped: usize,
     /// The ids of those solids, as the file would have named them.
     pub skipped_ids: Vec<String>,
@@ -48,6 +53,22 @@ struct Raw {
     /// Closed, one shell: the only kind the export writes.
     solid: bool,
     attrs: BTreeMap<String, AttrValue>,
+    place: Place,
+    /// `wangungis.lod_rep`.
+    rep: Option<u8>,
+    /// Seen as the model is shown now.
+    visible: bool,
+}
+
+/// What a solid is to the building groups around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    /// Nothing: in no building group, or somewhere inside one that is neither of the others.
+    Free,
+    /// A solid that is itself a member of the building group.
+    Main(GroupId),
+    /// A component part inside the building group.
+    Part(GroupId),
 }
 
 /// What [`walk`] shows for each solid.
@@ -63,10 +84,45 @@ struct Visit<'a> {
     pose: Option<&'a Transform>,
     chain: &'a [EntityRef],
     top: NodeId,
+    place: Place,
+    visible: bool,
 }
 
-/// Same walk as the OBJ writer: visible top-level nodes, their world objects and
-/// instance members (with pose).
+/// The `wangungis` value `key` on `entity`.
+fn wg<'a>(doc: &'a Document, entity: EntityRef, key: &str) -> Option<&'a AttrValue> {
+    doc.attr_get(&AttrTarget::Entity(entity))
+        .ok()??
+        .get(NS)?
+        .get(key)
+}
+
+fn is_building_group(doc: &Document, group: GroupId) -> bool {
+    wg(doc, EntityRef::Group(group), "building") == Some(&AttrValue::Int(1))
+}
+
+fn tag_hidden(doc: &Document, node: NodeId) -> bool {
+    doc.node_tags(node).iter().any(|t| doc.tag_hidden(t))
+}
+
+/// Neither `node` nor a group around it is hidden by the user or by a tag. Unlike
+/// [`node_visible`] this keeps the parts of a building shown at a lower LOD.
+fn user_shown(doc: &Document, node: NodeId) -> bool {
+    std::iter::successors(Some(node), |&n| doc.node_parent(n).map(NodeId::Group))
+        .all(|n| !doc.node_user_hidden(n) && !tag_hidden(doc, n))
+}
+
+/// The building group a part is in, at any depth.
+fn part_place(doc: &Document, node: NodeId) -> Place {
+    std::iter::successors(doc.node_parent(node), |&g| {
+        doc.node_parent(NodeId::Group(g))
+    })
+    .find(|&g| is_building_group(doc, g))
+    .map_or(Place::Free, Place::Part)
+}
+
+/// Like the OBJ writer: visible top-level nodes, their world objects and instance
+/// members (with pose). Beyond it, what a building group holds but does not show:
+/// its other levels of detail, and the parts while a lower one is shown.
 fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
     let o = project.origin.map_or([0.0; 3], |o| o.origin);
     for (key, doc) in &project.tiles {
@@ -75,7 +131,13 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
         let c = key.center();
         let base = [o[0] + c[0], o[1] + c[1], o[2] + c[2]];
         let mut index = 0;
-        let mut add = |id, obj: &Object, pose: Option<&Transform>, chain: &[EntityRef], top| {
+        let mut add = |id,
+                       obj: &Object,
+                       pose: Option<&Transform>,
+                       chain: &[EntityRef],
+                       top,
+                       place,
+                       visible| {
             visit(Visit {
                 tile: *key,
                 doc,
@@ -86,6 +148,8 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                 pose,
                 chain,
                 top,
+                place,
+                visible,
             });
             index += 1;
         };
@@ -99,7 +163,17 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                 NodeId::Instance(i) => EntityRef::Instance(i),
             };
             for id in doc.leaf_objects_under(node) {
-                if node_visible(doc, NodeId::Object(id))
+                let own = NodeId::Object(id);
+                let place = doc
+                    .node_parent(own)
+                    .filter(|&g| is_building_group(doc, g))
+                    .map_or(Place::Free, Place::Main);
+                let visible = node_visible(doc, own);
+                let level = matches!(place, Place::Main(g)
+                    if lod_rep(doc, id).is_some()
+                        && !tag_hidden(doc, own)
+                        && node_visible(doc, NodeId::Group(g)));
+                if (visible || level)
                     && let Some(obj) = doc.object(id)
                 {
                     add(
@@ -108,6 +182,8 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                         None,
                         &[EntityRef::Object(id), entity.clone()],
                         node,
+                        place,
+                        visible,
                     );
                 }
             }
@@ -116,9 +192,16 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                 else {
                     continue;
                 };
-                if !node_visible(doc, NodeId::Instance(inst)) {
+                let own = NodeId::Instance(inst);
+                if !user_shown(doc, own) {
                     continue;
                 }
+                let visible = node_visible(doc, own);
+                let place = if wg(doc, EntityRef::Instance(inst), "part").is_some() {
+                    part_place(doc, own)
+                } else {
+                    Place::Free
+                };
                 let shown = doc.expanded_def_placements_shown(def);
                 for ((member, local), shown) in
                     doc.expanded_def_placements(def).into_iter().zip(shown)
@@ -134,6 +217,8 @@ fn walk(project: &Project, mut visit: impl FnMut(Visit)) {
                                 entity.clone(),
                             ],
                             node,
+                            place,
+                            visible,
                         );
                     }
                 }
@@ -154,6 +239,9 @@ fn collect(project: &Project) -> Vec<Raw> {
             solid: v.obj.watertight() == kernel::WatertightState::Watertight
                 && v.obj.shells().len() == 1,
             attrs: wg_attrs(v.doc, v.chain),
+            place: v.place,
+            rep: lod_rep(v.doc, v.id),
+            visible: v.visible,
         });
     });
     out
@@ -162,7 +250,7 @@ fn collect(project: &Project) -> Vec<Raw> {
 /// How many solids a check would look at: the walk without building any geometry.
 pub fn solid_count(project: &Project) -> usize {
     let mut n = 0;
-    walk(project, |_| n += 1);
+    walk(project, |v| n += usize::from(v.visible));
     n
 }
 
@@ -256,7 +344,8 @@ fn snap(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Vec<Vec<Vec<[i64; 3]
 }
 
 /// What the exporter accepts: [`snap`], then the stricter rules val3dity does not have.
-fn quantize(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Quant> {
+/// `fit`: see [`near_fitted_plane`].
+fn quantize(faces: &[Vec<Ring>], translate: [f64; 3], fit: bool) -> Option<Quant> {
     let snapped = snap(faces, translate)?;
     if !val3d::within_limits(&snapped) {
         return None;
@@ -276,7 +365,7 @@ fn quantize(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Quant> {
             }
             in_face.extend(own);
         }
-        if !face_ok(rings) {
+        if !face_ok(rings, fit) {
             return None;
         }
     }
@@ -285,7 +374,7 @@ fn quantize(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Quant> {
 }
 
 /// Holes run against the outer ring, and the face is flat to [`PLANAR_TOL`].
-fn face_ok(rings: &[Vec<[i64; 3]>]) -> bool {
+fn face_ok(rings: &[Vec<[i64; 3]>], fit: bool) -> bool {
     let n = normal(&rings[0]);
     let nf = n.map(|c| c as f64);
     let len = nf.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -300,7 +389,56 @@ fn face_ok(rings: &[Vec<[i64; 3]>]) -> bool {
         let d = sub(p, p0);
         let dist = (d[0] as f64 * nf[0] + d[1] as f64 * nf[1] + d[2] as f64 * nf[2]) / len;
         dist.abs() <= PLANAR_TOL
-    })
+    }) || fit && near_fitted_plane(rings, nf.map(|c| c / len))
+}
+
+/// Whether every vertex is within [`PLANAR_TOL`] of the least-squares plane, found
+/// from the Newell normal `n` (unit). On a thin or holed face that is turned in plan,
+/// rounding tilts the Newell plane by millimetres while the face stays flat.
+fn near_fitted_plane(rings: &[Vec<[i64; 3]>], n: [f64; 3]) -> bool {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    // Two unit directions in the plane.
+    let axis = if n[2].abs() < 0.5 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let u = cross(axis, n);
+    let u = u.map(|c| c / dot(u, u).sqrt());
+    let v = cross(n, u);
+    let p0 = rings[0][0];
+    let mut points: Vec<[f64; 3]> = rings
+        .iter()
+        .flatten()
+        .map(|&p| {
+            let d = sub(p, p0).map(|c| c as f64);
+            [dot(d, u), dot(d, v), dot(d, n)]
+        })
+        .collect();
+    let count = points.len() as f64;
+    let mid = [0, 1, 2].map(|k| points.iter().map(|p| p[k]).sum::<f64>() / count);
+    for p in &mut points {
+        *p = [p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]];
+    }
+    // w = b u + c v through the centroid, by the normal equations.
+    let sum = |i: usize, j: usize| points.iter().map(|p| p[i] * p[j]).sum::<f64>();
+    let (uu, uv, vv, uw, vw) = (sum(0, 0), sum(0, 1), sum(1, 1), sum(0, 2), sum(1, 2));
+    let det = uu * vv - uv * uv;
+    if det <= 0.0 {
+        return false;
+    }
+    let (b, c) = ((uw * vv - vw * uv) / det, (vw * uu - uw * uv) / det);
+    let steep = (1.0 + b * b + c * c).sqrt();
+    points
+        .iter()
+        .all(|p| (p[2] - b * p[0] - c * p[1]).abs() <= PLANAR_TOL * steep)
 }
 
 /// The surface kind of a ring from its exact normal; `None` for a zero normal.
@@ -360,7 +498,8 @@ fn exported_form(r: &Raw, translate: [f64; 3]) -> Option<(Quant, Vec<Surface>)> 
     if !r.solid {
         return None;
     }
-    let q = quantize(&r.faces, translate)?;
+    // Only for what a building group holds: a solid on its own exports as ever.
+    let q = quantize(&r.faces, translate, r.place != Place::Free)?;
     // Only a solid roofed with an eave overhang has an outer ceiling; any
     // other solid keeps the plain rule, so a stepped bottom stays ground.
     let overhang = matches!(r.attrs.get("roof_overhang"), Some(AttrValue::Float(o)) if *o > 0.0);
@@ -437,6 +576,85 @@ pub(crate) fn unique(used: &mut BTreeSet<String>, base: String) -> String {
     key
 }
 
+/// Which solids make one CityObject.
+struct Group {
+    /// The solid of the highest level: it gives the key and the attributes.
+    main: usize,
+    /// The lower levels, ascending.
+    lower: Vec<usize>,
+    /// The building (an index among the groups) an installation belongs to.
+    parent: Option<usize>,
+}
+
+/// Puts the solids the export accepts (`ok`) into CityObjects, in the order of their
+/// main solids, and names those left out as a second solid of one level.
+fn assemble(raw: &[Raw], ok: &[bool]) -> (Vec<Group>, Vec<usize>) {
+    let mut levels: BTreeMap<(TileKey, GroupId), BTreeMap<u8, Vec<usize>>> = BTreeMap::new();
+    for (n, r) in raw.iter().enumerate() {
+        if ok[n]
+            && let (Place::Main(g), Some(rep)) = (r.place, r.rep)
+        {
+            levels
+                .entry((r.tile, g))
+                .or_default()
+                .entry(rep)
+                .or_default()
+                .push(n);
+        }
+    }
+    // Per main solid its lower levels; `taken` are written there or not at all.
+    let mut lower: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let (mut taken, mut extra) = (BTreeSet::new(), Vec::new());
+    for reps in levels.values() {
+        let mut winners = Vec::new();
+        for same in reps.values() {
+            // The visible one, else the first.
+            let win = same
+                .iter()
+                .copied()
+                .find(|&n| raw[n].visible)
+                .unwrap_or(same[0]);
+            winners.push(win);
+            for &n in same.iter().filter(|&&n| n != win) {
+                taken.insert(n);
+                extra.push(n);
+            }
+        }
+        if let Some(main) = winners.pop() {
+            taken.extend(winners.iter().copied());
+            lower.insert(main, winners);
+        }
+    }
+
+    let mut groups: Vec<Group> = Vec::new();
+    // The building of each group: that of its levels, else its first main solid.
+    let mut building: BTreeMap<(TileKey, GroupId), usize> = BTreeMap::new();
+    for (n, r) in raw.iter().enumerate() {
+        if !ok[n] || taken.contains(&n) {
+            continue;
+        }
+        if let Place::Main(g) = r.place {
+            let at = building.entry((r.tile, g)).or_insert(groups.len());
+            if lower.contains_key(&n) {
+                *at = groups.len();
+            }
+        }
+        groups.push(Group {
+            main: n,
+            lower: lower.remove(&n).unwrap_or_default(),
+            parent: None,
+        });
+    }
+    for group in &mut groups {
+        let r = &raw[group.main];
+        if let Place::Part(g) = r.place {
+            group.parent = building.get(&(r.tile, g)).copied();
+        }
+    }
+    extra.sort_unstable();
+    (groups, extra)
+}
+
 /// One exported solid, as both writers (CityJSON, CityGML) see it.
 pub(crate) struct PObject {
     /// Unique among the objects of the file.
@@ -454,6 +672,17 @@ pub(crate) struct PObject {
     pub roof_type: Option<&'static str>,
 }
 
+/// The other levels and the installations of an object.
+#[derive(Default)]
+pub(crate) struct Links {
+    /// Lower levels of detail of a building, ascending: geometry only.
+    pub lower: Vec<PObject>,
+    /// The installations of a building (indices into `objects`).
+    pub parts: Vec<usize>,
+    /// The building an installation belongs to.
+    pub parent: Option<usize>,
+}
+
 /// What an export writes, before any format: the same solids, ids, lod, grid vertices
 /// and semantics for every writer.
 pub(crate) struct Prepared {
@@ -462,12 +691,22 @@ pub(crate) struct Prepared {
     /// Grid origin: real = translate + grid * [`SCALE`].
     pub translate: [f64; 3],
     pub objects: Vec<PObject>,
+    /// What ties the object at the same index to others.
+    pub links: Vec<Links>,
     pub skipped_ids: Vec<String>,
     /// `[min x, y, z, max x, y, z]`, rounded outward to 0.1 mm.
     pub extent: Vec<f64>,
 }
 
 impl Prepared {
+    /// Every grid vertex of the file, lower levels included.
+    pub(crate) fn vertices(&self) -> impl Iterator<Item = &[i64; 3]> {
+        self.objects
+            .iter()
+            .chain(self.links.iter().flat_map(|l| &l.lower))
+            .flat_map(|o| o.faces.iter().flatten().flatten())
+    }
+
     pub(crate) fn report(&self) -> CityJsonReport {
         CityJsonReport {
             objects: self.objects.len(),
@@ -544,46 +783,60 @@ pub(crate) fn prepare(project: &Project, target: Option<&Crs>) -> Result<Prepare
         (None, _) => min_corner(raw.iter()),
     };
 
+    let mut forms: Vec<Option<(Quant, Vec<Surface>)>> =
+        raw.iter().map(|r| exported_form(r, translate)).collect();
+    skipped_ids.extend(
+        raw.iter()
+            .zip(&forms)
+            .filter(|(_, f)| f.is_none())
+            .map(|(r, _)| base_id(r)),
+    );
+    let ok: Vec<bool> = forms.iter().map(Option::is_some).collect();
+    let (groups, extra) = assemble(&raw, &ok);
+    skipped_ids.extend(extra.iter().map(|&n| base_id(&raw[n])));
+
     let mut used = BTreeSet::new();
-    let mut objects = Vec::new();
-    for r in &raw {
-        let Some((q, kinds)) = exported_form(r, translate) else {
-            skipped_ids.push(base_id(r));
+    let mut objects: Vec<PObject> = Vec::new();
+    let mut links: Vec<Links> = groups.iter().map(|_| Links::default()).collect();
+    for (at, group) in groups.iter().enumerate() {
+        let r = &raw[group.main];
+        let Some(form) = forms[group.main].take() else {
             continue;
         };
-        // A window or a door makes a LOD 3 building, whatever the attributes say.
-        let open = kinds.iter().any(|&k| is_opening(k));
-        let building = open || is_building(&r.attrs);
-        let roof = roof_attr(&r.attrs);
-        let roof_type = if building {
-            roof.and_then(RoofKind::parse)
-                .map(RoofKind::citygml_roof_type)
-        } else {
-            None
-        };
-        let mut attrs = attributes(&r.attrs, building);
-        if let Some(code) = roof_type {
-            attrs.insert("roofType".to_owned(), json!(code));
+        let mut o = object_of(r, form, group.parent.is_some());
+        o.id = unique(&mut used, base_id(r));
+        for &n in &group.lower {
+            let Some(form) = forms[n].take() else {
+                continue;
+            };
+            let level = object_of(&raw[n], form, false);
+            if level.lod == 1
+                && let Some(h) = level.attrs.get("lod1_height")
+            {
+                o.attrs.insert("lod1_height".to_owned(), h.clone());
+            }
+            links[at].lower.push(level);
         }
-        objects.push(PObject {
-            id: unique(&mut used, base_id(r)),
-            building,
-            lod: if open { 3 } else { lod_level(&r.attrs) },
-            faces: q.faces,
-            kinds,
-            attrs,
-            roof_type,
-        });
+        if let Some(parent) = group.parent {
+            links[at].parent = Some(parent);
+            links[parent].parts.push(at);
+        }
+        objects.push(o);
     }
     if objects.is_empty() {
         return Err(ExportError::Degenerate);
     }
 
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in objects
-        .iter()
-        .flat_map(|o| o.faces.iter().flatten().flatten())
-    {
+    let mut prepared = Prepared {
+        epsg,
+        translate,
+        objects,
+        links,
+        skipped_ids,
+        extent: Vec::new(),
+    };
+    for v in prepared.vertices() {
         for k in 0..3 {
             let x = translate[k] + v[k] as f64 * SCALE;
             lo[k] = lo[k].min(x);
@@ -591,18 +844,57 @@ pub(crate) fn prepare(project: &Project, target: Option<&Crs>) -> Result<Prepare
         }
     }
     // Rounded outward, so the box always holds every vertex.
-    let extent: Vec<f64> = lo
+    prepared.extent = lo
         .iter()
         .map(|x| (x * 1e4).floor() / 1e4)
         .chain(hi.iter().map(|x| (x * 1e4).ceil() / 1e4))
         .collect();
-    Ok(Prepared {
-        epsg,
-        translate,
-        objects,
-        skipped_ids,
-        extent,
-    })
+    Ok(prepared)
+}
+
+/// One solid as the file holds it, without its id. `installation`: a part of a
+/// building, always LOD 3 and without semantics.
+fn object_of(r: &Raw, (q, mut kinds): (Quant, Vec<Surface>), installation: bool) -> PObject {
+    // A window or a door makes a LOD 3 building, whatever the attributes say.
+    let open = kinds.iter().any(|&k| is_opening(k));
+    // The solid of a building group is a building, class or not.
+    let building =
+        !installation && (open || matches!(r.place, Place::Main(_)) || is_building(&r.attrs));
+    let lod = match r.rep {
+        _ if installation => 3,
+        Some(rep) => rep,
+        None if open => 3,
+        None => lod_level(&r.attrs),
+    };
+    // CityGML has no openings below LOD 3, and LOD 1 no surfaces at all.
+    if lod < 3 {
+        for k in kinds.iter_mut().filter(|k| is_opening(**k)) {
+            *k = Surface::Wall;
+        }
+    }
+    if r.rep == Some(1) {
+        kinds.clear();
+    }
+    let roof = roof_attr(&r.attrs);
+    let roof_type = if building {
+        roof.and_then(RoofKind::parse)
+            .map(RoofKind::citygml_roof_type)
+    } else {
+        None
+    };
+    let mut attrs = attributes(&r.attrs, building);
+    if let Some(code) = roof_type {
+        attrs.insert("roofType".to_owned(), json!(code));
+    }
+    PObject {
+        id: String::new(),
+        building,
+        lod,
+        faces: q.faces,
+        kinds,
+        attrs,
+        roof_type,
+    }
 }
 
 /// One surface per kind in use, in fixed order, then one per window and door face,
@@ -646,36 +938,55 @@ pub fn export_cityjson_report(
     let mut vertices: Vec<[i64; 3]> = Vec::new();
     let mut index: HashMap<[i64; 3], usize> = HashMap::new();
     let mut objects = Map::new();
-    for o in &p.objects {
-        let boundaries: Vec<Vec<Vec<usize>>> = o
-            .faces
+    for (o, link) in p.objects.iter().zip(&p.links) {
+        // Lowest first; only a building has surfaces, and LOD 1 has none.
+        let geometries: Vec<Value> = link
+            .lower
             .iter()
-            .map(|face| {
-                face.iter()
-                    .map(|ring| {
-                        ring.iter()
-                            .map(|v| {
-                                *index.entry(*v).or_insert_with(|| {
-                                    vertices.push(*v);
-                                    vertices.len() - 1
-                                })
+            .chain([o])
+            .map(|g| {
+                let boundaries: Vec<Vec<Vec<usize>>> = g
+                    .faces
+                    .iter()
+                    .map(|face| {
+                        face.iter()
+                            .map(|ring| {
+                                ring.iter()
+                                    .map(|v| {
+                                        *index.entry(*v).or_insert_with(|| {
+                                            vertices.push(*v);
+                                            vertices.len() - 1
+                                        })
+                                    })
+                                    .collect()
                             })
                             .collect()
                     })
-                    .collect()
+                    .collect();
+                let mut geometry = json!(
+                    {"type": "Solid", "lod": g.lod.to_string(), "boundaries": [boundaries]}
+                );
+                if o.building && !g.kinds.is_empty() {
+                    geometry["semantics"] = semantics(&g.kinds);
+                }
+                geometry
             })
             .collect();
-        let mut geometry =
-            json!({"type": "Solid", "lod": o.lod.to_string(), "boundaries": [boundaries]});
-        if o.building {
-            geometry["semantics"] = semantics(&o.kinds);
-        }
-        let mut object = json!({
-            "type": if o.building { "Building" } else { "GenericCityObject" },
-            "geometry": [geometry],
-        });
+        let kind = match (link.parent, o.building) {
+            (Some(_), _) => "BuildingInstallation",
+            (None, true) => "Building",
+            (None, false) => "GenericCityObject",
+        };
+        let mut object = json!({"type": kind, "geometry": geometries});
         if !o.attrs.is_empty() {
             object["attributes"] = Value::Object(o.attrs.clone());
+        }
+        if let Some(parent) = link.parent {
+            object["parents"] = json!([p.objects[parent].id]);
+        }
+        if !link.parts.is_empty() {
+            let children: Vec<&str> = link.parts.iter().map(|&n| &*p.objects[n].id).collect();
+            object["children"] = json!(children);
         }
         objects.insert(o.id.clone(), object);
     }
@@ -747,14 +1058,29 @@ pub fn validate_project(project: &Project) -> Validation {
     let translate = project
         .origin
         .map_or_else(|| grid_origin(&raw), |o| o.origin);
+    let forms: Vec<_> = raw.iter().map(|r| exported_form(r, translate)).collect();
+    let ok: Vec<bool> = forms.iter().map(Option::is_some).collect();
+    // The levels of a building share its id, as in the file.
     let mut used = BTreeSet::new();
+    let mut ids: Vec<Option<String>> = vec![None; raw.len()];
+    for group in assemble(&raw, &ok).0 {
+        let id = unique(&mut used, base_id(&raw[group.main]));
+        for n in group.lower {
+            ids[n] = Some(id.clone());
+        }
+        ids[group.main] = Some(id);
+    }
+    // The levels and parts an export writes but the model does not show are named
+    // above like the rest, and not looked at.
     let mut problems = Vec::new();
-    for r in &raw {
-        let form = exported_form(r, translate);
-        let id = match form {
-            Some(_) => unique(&mut used, base_id(r)),
-            None => base_id(r),
-        };
+    let seen = raw
+        .iter()
+        .zip(forms)
+        .zip(ids)
+        .filter(|((r, _), _)| r.visible);
+    for ((r, form), id) in seen {
+        let exported = id.is_some();
+        let id = id.unwrap_or_else(|| base_id(r));
         let mut warnings = form
             .as_ref()
             .map_or_else(Vec::new, |(_, k)| warnings(&r.attrs, k));
@@ -770,19 +1096,19 @@ pub fn validate_project(project: &Project) -> Validation {
                 Vec::new()
             }
         };
-        if !issues.is_empty() || !warnings.is_empty() || form.is_none() {
+        if !issues.is_empty() || !warnings.is_empty() || !exported {
             problems.push(SolidCheck {
                 tile: r.tile,
                 node: r.node,
                 id,
                 issues,
-                exported: form.is_some(),
+                exported,
                 warnings,
             });
         }
     }
     Validation {
-        checked: raw.len(),
+        checked: raw.iter().filter(|r| r.visible).count(),
         problems,
     }
 }
@@ -827,6 +1153,9 @@ mod tests {
             labels: vec![None],
             solid: true,
             attrs: BTreeMap::new(),
+            place: Place::Free,
+            rep: None,
+            visible: true,
         };
         let mut open = solid(-9.0e6);
         open.solid = false;
@@ -846,6 +1175,29 @@ mod tests {
         assert!(warnings(&attrs, &[Surface::Wall, Surface::Roof]).is_empty());
         // LOD 1: no roof is expected.
         assert!(warnings(&BTreeMap::new(), &[Surface::Wall]).is_empty());
+    }
+
+    #[test]
+    fn a_thin_turned_face_is_flat_for_a_building_group_only() {
+        // The parapet side of a balcony on a turned wall, as rounded to 1 mm: within
+        // 1 mm of a plane, yet 3 mm off its Newell plane.
+        let ring: Vec<[i64; 3]> = [
+            [1_002_972, 10_864, 2850],
+            [1_005_265, 11_573, 2850],
+            [1_005_265, 11_573, 4000],
+            [1_005_170, 11_543, 4000],
+            [1_005_170, 11_543, 3000],
+            [1_003_068, 10_893, 3000],
+            [1_003_068, 10_893, 4000],
+            [1_002_972, 10_864, 4000],
+        ]
+        .to_vec();
+        assert!(!face_ok(std::slice::from_ref(&ring), false));
+        assert!(face_ok(std::slice::from_ref(&ring), true));
+        // Bent by 5 mm: flat for neither.
+        let mut bent = ring;
+        bent[2][1] += 5;
+        assert!(!face_ok(std::slice::from_ref(&bent), true));
     }
 
     #[test]

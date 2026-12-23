@@ -807,3 +807,144 @@ fn lod3_order_and_openings() {
     assert_eq!(openings[0], "bldg:Door");
     assert_eq!(openings[1..], ["bldg:Window"; 4]);
 }
+
+fn gml(s: &Scene) -> El {
+    parse(&export_citygml(s.project(), None).unwrap())
+}
+
+fn names(e: &El) -> Vec<&str> {
+    e.kids.iter().map(|k| k.name.as_str()).collect()
+}
+
+#[test]
+fn a_building_with_levels_and_installations() {
+    let House { mut s, group } = lod_house();
+    // The file does not depend on the level shown.
+    s.show_lod(TileKey::ORIGIN, kernel::NodeId::Group(group), 1)
+        .unwrap();
+    let json: Value = serde_json::from_slice(&export_cityjson(s.project(), None).unwrap()).unwrap();
+    let root = gml(&s);
+    let all = members(&root);
+    assert_eq!(all.len(), 1, "installations sit inside their building");
+    let b = all[0];
+    assert_eq!(b.name, "bldg:Building");
+    // AbstractBuildingType: lod1Solid, lod2Solid, outerBuildingInstallation,
+    // boundedBy, lod3Solid.
+    assert_eq!(
+        names(b),
+        [
+            "gen:stringAttribute",
+            "bldg:roofType",
+            "bldg:measuredHeight",
+            "bldg:lod1Solid",
+            "bldg:lod2Solid",
+            "bldg:outerBuildingInstallation",
+            "bldg:outerBuildingInstallation",
+            "bldg:boundedBy",
+            "bldg:boundedBy",
+            "bldg:boundedBy",
+            "bldg:lod3Solid"
+        ]
+    );
+    let faces = |n: usize| {
+        json["CityObjects"]["h"]["geometry"][n]["boundaries"][0]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    // LOD 1 inline, no references; LOD 2 and 3 by reference.
+    assert_eq!(
+        b.first("bldg:lod1Solid").descendants("gml:Polygon").len(),
+        6
+    );
+    assert!(
+        b.first("bldg:lod1Solid")
+            .descendants("gml:surfaceMember")
+            .iter()
+            .all(|m| m.attr("xlink:href").is_none())
+    );
+    let hrefs = |name: &str| -> BTreeSet<String> {
+        b.first(name)
+            .descendants("gml:surfaceMember")
+            .iter()
+            .map(|m| m.attr("xlink:href").unwrap()[1..].to_owned())
+            .collect()
+    };
+    let (two, three) = (hrefs("bldg:lod2Solid"), hrefs("bldg:lod3Solid"));
+    assert_eq!((two.len(), three.len()), (faces(1), faces(2)));
+    assert!(two.is_disjoint(&three));
+    // One numbering through both levels.
+    let numbered: BTreeSet<String> = (1..=faces(1) + faces(2))
+        .map(|n| format!("h_p{n}"))
+        .collect();
+    assert_eq!(&two | &three, numbered);
+    // Each level's solid points at the polygons of its own multi surfaces.
+    for (name, want) in [
+        ("bldg:lod2MultiSurface", &two),
+        ("bldg:lod3MultiSurface", &three),
+    ] {
+        let got: BTreeSet<String> = b
+            .descendants(name)
+            .iter()
+            .flat_map(|m| m.descendants("gml:Polygon"))
+            .map(|p| p.attr("gml:id").unwrap().to_owned())
+            .collect();
+        assert_eq!(&got, want, "{name}");
+    }
+    // One surface per kind for both levels, lod2 before lod3 before openings.
+    let surfaces: Vec<&El> = b
+        .kids("bldg:boundedBy")
+        .iter()
+        .map(|s| &s.kids[0])
+        .collect();
+    assert_eq!(
+        surfaces.iter().map(|s| &*s.name).collect::<Vec<_>>(),
+        ["bldg:GroundSurface", "bldg:RoofSurface", "bldg:WallSurface"]
+    );
+    for surface in &surfaces {
+        assert_eq!(
+            names(surface)[..2],
+            ["bldg:lod2MultiSurface", "bldg:lod3MultiSurface"]
+        );
+    }
+    assert!(names(surfaces[2])[2..].iter().all(|n| *n == "bldg:opening"));
+    assert!(names(surfaces[2]).len() > 4);
+    // Installations: the parts, lod3Geometry, the CityJSON keys.
+    let parts = b.descendants("bldg:BuildingInstallation");
+    assert_eq!(parts.len(), 2);
+    let children: BTreeSet<&str> = json["CityObjects"]["h"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    let ids: BTreeSet<&str> = parts.iter().map(|p| p.attr("gml:id").unwrap()).collect();
+    assert_eq!(ids, children);
+    for part in parts {
+        assert_eq!(names(part), ["bldg:lod3Geometry"]);
+        assert_eq!(part.kids[0].kids[0].name, "gml:Solid");
+        assert!(part.descendants("gml:Polygon").len() >= 6);
+    }
+    let mut every = Vec::new();
+    collect_all(&root, &mut every);
+    let ids: Vec<&str> = every.iter().filter_map(|e| e.attr("gml:id")).collect();
+    assert_eq!(ids.len(), ids.iter().collect::<BTreeSet<_>>().len());
+}
+
+/// The box of the file holds the lower levels and the parts too.
+#[test]
+fn the_envelope_holds_the_installations() {
+    let House { s, .. } = lod_house();
+    let root = gml(&s);
+    let env = root.kids[0].first("gml:Envelope");
+    let high: Vec<f64> = tokens(env.first("gml:upperCorner"))
+        .iter()
+        .map(|t| t.parse().unwrap())
+        .collect();
+    // The balconies stick out 1.2 m beyond the back wall at y = 8.
+    let want = ORIGIN.origin[1] + 9.2;
+    assert!((high[1] - want).abs() < 1e-3, "{high:?}");
+    let json: Value = serde_json::from_slice(&export_cityjson(s.project(), None).unwrap()).unwrap();
+    let high = json["metadata"]["geographicalExtent"][4].as_f64().unwrap();
+    assert!((high - want).abs() < 1e-3, "{high}");
+}

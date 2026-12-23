@@ -29,11 +29,7 @@ pub fn export_citygml_report(
     });
     // The box of the very values the posLists print.
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in p
-        .objects
-        .iter()
-        .flat_map(|o| o.faces.iter().flatten().flatten())
-    {
+    for v in p.vertices() {
         for k in 0..3 {
             let x = p.translate[k] + v[k] as f64 * SCALE;
             lo[k] = lo[k].min(x);
@@ -48,8 +44,12 @@ pub fn export_citygml_report(
         corner(hi),
     );
     let mut used = BTreeSet::new();
-    for o in &p.objects {
-        member(&mut out, &mut used, o, p.translate);
+    // Installations are written inside their building.
+    for (o, link) in p.objects.iter().zip(&p.links) {
+        if link.parent.is_none() {
+            let parts: Vec<&PObject> = link.parts.iter().map(|&n| &p.objects[n]).collect();
+            write_member(&mut out, &mut used, o, &link.lower, &parts, p.translate);
+        }
     }
     out.push_str("</core:CityModel>\n");
     Ok((out.into_bytes(), p.report()))
@@ -180,24 +180,50 @@ fn attribute(out: &mut String, name: &str, v: &Value) {
     );
 }
 
+/// An object with no other level and no installation.
+#[cfg(test)]
 fn member(out: &mut String, used: &mut BTreeSet<String>, o: &PObject, t: [f64; 3]) {
-    let id = unique(used, ncname(&o.id));
-    // Any value other than 2 or 3 is written as LOD 1.
-    let lod = match o.lod {
+    write_member(out, used, o, &[], &[], t);
+}
+
+/// Any value other than 2 or 3 is written as LOD 1.
+fn level(o: &PObject) -> u8 {
+    match o.lod {
         2 | 3 => o.lod,
         _ => 1,
-    };
+    }
+}
+
+/// The start of a feature: its tag with a unique id, and `gml:name` when the id is
+/// not the CityJSON key. Returns the id.
+fn open_feature(out: &mut String, used: &mut BTreeSet<String>, tag: &str, key: &str) -> String {
+    let id = unique(used, ncname(key));
+    let _ = write!(out, "<{tag} gml:id=\"{id}\">");
+    if id != key {
+        let _ = write!(out, "<gml:name>{}</gml:name>", esc(key));
+    }
+    out.push('\n');
+    id
+}
+
+/// `o` with its `lower` levels (ascending) and its installations.
+fn write_member(
+    out: &mut String,
+    used: &mut BTreeSet<String>,
+    o: &PObject,
+    lower: &[PObject],
+    parts: &[&PObject],
+    t: [f64; 3],
+) {
+    let lod = level(o);
     let tag = if o.building {
         "bldg:Building"
     } else {
         "gen:GenericCityObject"
     };
-    let _ = write!(out, "<core:cityObjectMember><{tag} gml:id=\"{id}\">");
+    out.push_str("<core:cityObjectMember>");
     // The element order of the XSD: name, generic attributes, then the type's own.
-    if id != o.id {
-        let _ = write!(out, "<gml:name>{}</gml:name>", esc(&o.id));
-    }
-    out.push('\n');
+    let id = open_feature(out, used, tag, &o.id);
     let measured = o
         .building
         .then(|| o.attrs.get("measuredHeight").filter(|v| v.is_number()))
@@ -224,15 +250,8 @@ fn member(out: &mut String, used: &mut BTreeSet<String>, o: &PObject, t: [f64; 3
                 "<bldg:measuredHeight uom=\"m\">{h}</bldg:measuredHeight>"
             );
         }
-        if lod > 1 && o.kinds.len() == o.faces.len() {
-            building_surfaces(out, used, &id, lod, o, t);
-        } else {
-            // LOD 1, or no surface kind per face (cannot happen from `prepare`): the
-            // solid inline, with no boundary surfaces and no references.
-            let _ = write!(out, "<bldg:lod{lod}Solid>");
-            solid_inline(out, o, t);
-            let _ = writeln!(out, "</bldg:lod{lod}Solid>");
-        }
+        let geometries: Vec<&PObject> = lower.iter().chain([o]).collect();
+        building_geometry(out, used, &id, &geometries, parts, t);
     }
     let _ = writeln!(out, "</{tag}></core:cityObjectMember>");
 }
@@ -249,47 +268,116 @@ fn surface_element(kind: Surface) -> &'static str {
     }
 }
 
-/// The solid pointing at the polygons, which sit in one boundary surface per kind;
-/// windows and doors are openings of the wall surface. The schema wants the solid
-/// first at LOD 2 and last at LOD 3.
-fn building_surfaces(
+/// The geometry of a building, `geometries` ascending by level. Surfaced levels (LOD 2
+/// and 3) have their polygons in boundary surfaces, one per kind for all levels, and a
+/// solid pointing at them; windows and doors are openings of the wall surface. The
+/// element order of the XSD: solids below LOD 3, installations, surfaces, LOD 3 solid.
+fn building_geometry(
     out: &mut String,
     used: &mut BTreeSet<String>,
     id: &str,
-    lod: u8,
-    o: &PObject,
+    geometries: &[&PObject],
+    parts: &[&PObject],
     t: [f64; 3],
 ) {
-    let polys: Vec<String> = (1..=o.faces.len())
-        .map(|n| unique(used, format!("{id}_p{n}")))
+    // LOD 1 has no surfaces; no surface kind per face cannot happen from `prepare`.
+    // Such a solid goes inline, with no references.
+    let surfaced = |g: &PObject| level(g) > 1 && g.kinds.len() == g.faces.len();
+    let mut n = 0;
+    let polys: Vec<Vec<String>> = geometries
+        .iter()
+        .map(|g| {
+            if !surfaced(g) {
+                return Vec::new();
+            }
+            (0..g.faces.len())
+                .map(|_| {
+                    n += 1;
+                    unique(used, format!("{id}_p{n}"))
+                })
+                .collect()
+        })
         .collect();
-    let mut solid =
-        format!("<bldg:lod{lod}Solid><gml:Solid><gml:exterior><gml:CompositeSurface>\n");
-    for p in &polys {
-        let _ = writeln!(solid, "<gml:surfaceMember xlink:href=\"#{p}\"/>");
+    let solid = |out: &mut String, at: usize| {
+        let (g, lod) = (geometries[at], level(geometries[at]));
+        if !surfaced(g) {
+            let _ = write!(out, "<bldg:lod{lod}Solid>");
+            solid_inline(out, g, t);
+            let _ = writeln!(out, "</bldg:lod{lod}Solid>");
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "<bldg:lod{lod}Solid><gml:Solid><gml:exterior><gml:CompositeSurface>"
+        );
+        for p in &polys[at] {
+            let _ = writeln!(out, "<gml:surfaceMember xlink:href=\"#{p}\"/>");
+        }
+        let _ = writeln!(
+            out,
+            "</gml:CompositeSurface></gml:exterior></gml:Solid></bldg:lod{lod}Solid>"
+        );
+    };
+    for (at, g) in geometries.iter().enumerate() {
+        if level(g) < 3 {
+            solid(out, at);
+        }
     }
-    let _ = writeln!(
-        solid,
-        "</gml:CompositeSurface></gml:exterior></gml:Solid></bldg:lod{lod}Solid>"
-    );
-    if lod == 2 {
-        out.push_str(&solid);
+    for part in parts {
+        out.push_str("<bldg:outerBuildingInstallation>");
+        open_feature(out, used, "bldg:BuildingInstallation", &part.id);
+        for (k, v) in &part.attrs {
+            attribute(out, k, v);
+        }
+        out.push_str("<bldg:lod3Geometry>");
+        solid_inline(out, part, t);
+        out.push_str(
+            "</bldg:lod3Geometry>\n</bldg:BuildingInstallation></bldg:outerBuildingInstallation>\n",
+        );
     }
-    debug_assert_eq!(o.kinds.len(), o.faces.len());
-    let multi = |out: &mut String, faces: &[usize]| {
+    boundary_surfaces(out, used, id, geometries, &polys, t);
+    for (at, g) in geometries.iter().enumerate() {
+        if level(g) == 3 {
+            solid(out, at);
+        }
+    }
+}
+
+/// One `bldg:boundedBy` per surface kind, with the polygons `polys` of every surfaced
+/// level (empty for the others).
+fn boundary_surfaces(
+    out: &mut String,
+    used: &mut BTreeSet<String>,
+    id: &str,
+    geometries: &[&PObject],
+    polys: &[Vec<String>],
+    t: [f64; 3],
+) {
+    let opening = |k: Surface| matches!(k, Surface::Window | Surface::Door);
+    // (level, face) of every surfaced face.
+    let faces: Vec<(usize, usize)> = polys
+        .iter()
+        .enumerate()
+        .flat_map(|(at, p)| (0..p.len()).map(move |n| (at, n)))
+        .collect();
+    let kind_of = |(at, n): (usize, usize)| geometries[at].kinds[n];
+    let multi = |out: &mut String, at: usize, own: &[usize]| {
+        let lod = level(geometries[at]);
         let _ = writeln!(out, "<bldg:lod{lod}MultiSurface><gml:MultiSurface>");
-        for &n in faces {
+        for &n in own {
             out.push_str("<gml:surfaceMember>");
-            polygon(out, Some(&polys[n]), &o.faces[n], t);
+            polygon(out, Some(&polys[at][n]), &geometries[at].faces[n], t);
             out.push_str("</gml:surfaceMember>\n");
         }
         let _ = write!(out, "</gml:MultiSurface></bldg:lod{lod}MultiSurface>");
     };
-    let openings: Vec<usize> = (0..o.kinds.len())
-        .filter(|&n| matches!(o.kinds[n], Surface::Window | Surface::Door))
+    let openings: Vec<(usize, usize)> = faces
+        .iter()
+        .copied()
+        .filter(|&f| opening(kind_of(f)))
         .collect();
-    let mut kinds: BTreeSet<Surface> = o.kinds.iter().copied().collect();
-    kinds.retain(|k| !matches!(k, Surface::Window | Surface::Door));
+    let mut kinds: BTreeSet<Surface> = faces.iter().map(|&f| kind_of(f)).collect();
+    kinds.retain(|&k| !opening(k));
     // The openings need their wall surface, even with no wall face.
     if !openings.is_empty() {
         kinds.insert(Surface::Wall);
@@ -298,23 +386,24 @@ fn building_surfaces(
         let name = surface_element(kind);
         let sid = unique(used, format!("{id}_{name}"));
         let _ = write!(out, "<bldg:boundedBy><bldg:{name} gml:id=\"{sid}\">");
-        let own: Vec<usize> = (0..o.kinds.len()).filter(|&n| o.kinds[n] == kind).collect();
-        if !own.is_empty() {
-            multi(out, &own);
+        for (at, level_polys) in polys.iter().enumerate() {
+            let own: Vec<usize> = (0..level_polys.len())
+                .filter(|&n| kind_of((at, n)) == kind)
+                .collect();
+            if !own.is_empty() {
+                multi(out, at, &own);
+            }
         }
         if kind == Surface::Wall {
-            for &n in &openings {
-                let name = surface_element(o.kinds[n]);
+            for &(at, n) in &openings {
+                let name = surface_element(kind_of((at, n)));
                 let oid = unique(used, format!("{id}_{name}"));
                 let _ = write!(out, "<bldg:opening><bldg:{name} gml:id=\"{oid}\">");
-                multi(out, &[n]);
+                multi(out, at, &[n]);
                 let _ = write!(out, "</bldg:{name}></bldg:opening>");
             }
         }
         let _ = writeln!(out, "</bldg:{name}></bldg:boundedBy>");
-    }
-    if lod == 3 {
-        out.push_str(&solid);
     }
 }
 

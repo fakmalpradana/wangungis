@@ -435,3 +435,119 @@ pub fn samples() -> Vec<(&'static str, Scene, Option<Crs>)> {
     ));
     out
 }
+
+/// The only solid-free way to a wall: the longest vertical face without a label.
+pub fn front_wall(s: &Scene, key: TileKey, o: ObjectId) -> (kernel::FaceId, Point3, Vec3, f64) {
+    let doc = &s.project().tiles[&key];
+    let solid = doc.object(o).unwrap();
+    solid
+        .faces()
+        .iter()
+        .filter(|&(f, face)| {
+            face.plane.normal().z.abs() < 1e-6 && doc.face_material(o, f).is_none()
+        })
+        .map(|(id, face)| {
+            let n = face.plane.normal();
+            // Along the wall, to the right seen from outside.
+            let along = Vec3::new(-n.y, n.x, 0.0).normalized().unwrap();
+            let ring: Vec<Point3> = solid.loop_positions(face.outer_loop).collect();
+            let u = |p: &Point3| (*p - ring[0]).dot(along);
+            let (lo, hi) = ring
+                .iter()
+                .map(u)
+                .fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            let z = ring.iter().map(|p| p.z).fold(f64::MAX, f64::min);
+            let start = ring[0] + along * lo;
+            (id, Point3::new(start.x, start.y, z), along, hi - lo)
+        })
+        .max_by(|a, b| a.3.total_cmp(&b.3))
+        .expect("a wall")
+}
+
+/// The solids in the building group of `o`, the group among them.
+pub fn group_solids(s: &Scene, key: TileKey, group: kernel::GroupId) -> Vec<ObjectId> {
+    s.project().tiles[&key]
+        .group_members(group)
+        .unwrap()
+        .into_iter()
+        .filter_map(|n| match n {
+            NodeId::Object(o) => Some(o),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn group_parts(s: &Scene, key: TileKey, group: kernel::GroupId) -> Vec<NodeId> {
+    s.project().tiles[&key]
+        .group_members(group)
+        .unwrap()
+        .into_iter()
+        .filter(|n| matches!(n, NodeId::Instance(_)))
+        .collect()
+}
+
+pub fn balcony() -> wangungis_tools::Part {
+    wangungis_tools::Part::Balcony {
+        width: 2.4,
+        depth: 1.2,
+        slab: 0.15,
+        parapet_height: 1.0,
+        parapet_thickness: 0.1,
+    }
+}
+
+pub struct House {
+    pub s: Scene,
+    pub group: kernel::GroupId,
+}
+
+/// A 10 x 8 m gable house "h" with a door and windows all round, two balconies on
+/// its front (LOD 3), and LOD 2 and 1 made of it; LOD 3 shown.
+pub fn lod_house() -> House {
+    let mut s = Scene::new(project());
+    let key = TileKey::ORIGIN;
+    s.add_footprints(&[building(
+        rect(0.0, 0.0, 10.0, 8.0),
+        vec![],
+        6.0,
+        &[("id", AttrValue::Text("h".into()))],
+    )])
+    .unwrap();
+    let o = last_object(&s);
+    let o = s.apply_roof(key, o, RoofKind::Gable, RIDGE, 0.0).unwrap();
+    let wall = front_wall(&s, key, o).0;
+    let spec = wangungis_tools::FacadeSpec {
+        floor_height: 3.0,
+        window: OpeningSpec::new(OpeningKind::Window),
+        gap: 1.2,
+        margin: 0.8,
+        door: Some(OpeningSpec::new(OpeningKind::Door)),
+    };
+    s.add_facade(key, o, wall, &spec, true).unwrap();
+    let o = last_object(&s);
+    let (_, start, along, len) = front_wall(&s, key, o);
+    let outward = Vec3::new(along.y, -along.x, 0.0);
+    for u in [0.25, 0.75] {
+        let at = start + along * (u * len) + Vec3::new(0.0, 0.0, 3.0);
+        let place = wangungis_tools::PartPlace {
+            tile: key,
+            object: Some(o),
+            at,
+            outward,
+        };
+        s.add_part(&place, &balcony()).unwrap();
+    }
+    s.make_lower_lods(key, NodeId::Object(o)).unwrap();
+    let group = s.project().tiles[&key]
+        .node_parent(NodeId::Object(o))
+        .unwrap();
+    House { s, group }
+}
+
+/// The solid of `lod` among `solids`.
+pub fn of_lod(s: &Scene, key: TileKey, group: kernel::GroupId, lod: u8) -> ObjectId {
+    group_solids(s, key, group)
+        .into_iter()
+        .find(|&o| wangungis_scene::project::lod_rep(&s.project().tiles[&key], o) == Some(lod))
+        .unwrap()
+}
