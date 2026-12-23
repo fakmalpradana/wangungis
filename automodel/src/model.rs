@@ -15,7 +15,8 @@ use kernel::{
 use wangungis_io::cityjson::validate_project;
 use wangungis_lod::semantics::{ROOF_BUILD_MIN_Z, ROOF_MIN_Z};
 use wangungis_lod::{
-    Leaf, Panes, Part, RoofFit, RoofKind, Surface, newell_normal, roof_solid_polygon_turned,
+    Leaf, Panes, Part, RoofFit, RoofKind, Surface, near_rectangle, newell_normal, rectangle_of,
+    roof_solid_polygon_turned,
 };
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_scene::{NS, ProjectOrigin};
@@ -60,6 +61,33 @@ const LEAF_COLOR: [u8; 3] = [96, 66, 44];
 const ON_WALL_M: f64 = 0.05;
 /// A side with at least this share open may get openings.
 const OPEN_SHARE: f32 = 0.6;
+/// The same for a footprint: neighbours touch exactly, so no part of the side
+/// may have one.
+const FOOTPRINT_OPEN_SHARE: f32 = 1.0;
+/// A footprint with less of it covered by points is flagged "partial".
+const PARTIAL_COVER: f64 = 0.5;
+/// A fitted roof of a footprint whose eave is nearer the ground than this gives
+/// way to a flat one, m.
+const LEAST_EAVE_M: f64 = 1.0;
+/// Squaring a near rectangle may move a footprint's corner by this much, m:
+/// coordinates rounded to 1 mm are that far from a true rectangle.
+const SQUARED_M: f64 = 5e-4;
+/// A footprint's door starts this far over the ground, m: one that starts on it
+/// cuts a notch into the ground outline.
+const DOOR_STEP_M: f64 = 0.02;
+/// val3dity's limit on how far the triangles of one face may be turned, degrees.
+const SLIVER_DEG: f64 = 20.0;
+/// A triangle lower than this many 0.1 mm grid steps turns that far by rounding
+/// alone, and the city's rounding is not this building's: it counts as turned.
+const SLIVER_UNITS: f64 = 10.0;
+
+fn open_share(b: &Building) -> f32 {
+    if b.footprint {
+        FOOTPRINT_OPEN_SHARE
+    } else {
+        OPEN_SHARE
+    }
+}
 /// Most windows of a building; over it the gap grows, then walls are left plain.
 const MAX_WINDOWS: usize = 60;
 const GAP_GROWTH: f64 = 1.5;
@@ -158,6 +186,16 @@ pub fn level(work: &Path, id: u32, lod: u8, options: &Options) -> Result<LevelRe
     report.report.id = id;
     report.report.lod = lod;
     report.report.area = b.area;
+    if b.footprint {
+        for (flag, set) in [
+            ("low", b.roof_mid - b.ground < MIN_HEIGHT_M),
+            ("partial", b.iou < PARTIAL_COVER),
+        ] {
+            if set && !report.report.flags.iter().any(|f| f == flag) {
+                report.report.flags.push(flag.into());
+            }
+        }
+    }
     let file = dir.join(format!("lod{lod}.hew"));
     match report.hew.take() {
         Some(bytes) => std::fs::write(&file, bytes)?,
@@ -207,6 +245,12 @@ fn check_options(b: &Building, options: &Options) -> Result<()> {
     {
         return Err(format!("door side {i}: the outline has {} sides", b.outer.len()).into());
     }
+    if let Some(i) = options.door_side
+        && b.footprint
+        && b.sides[i].open < FOOTPRINT_OPEN_SHARE
+    {
+        return Err(shut_side(i));
+    }
     if options
         .floor_height
         .is_some_and(|h| !(h >= 2.0 && h.is_finite()))
@@ -214,6 +258,11 @@ fn check_options(b: &Building, options: &Options) -> Result<()> {
         return Err("floor height must be at least 2 m".into());
     }
     Ok(())
+}
+
+/// A footprint gets no door facing a neighbour, asked for or not.
+fn shut_side(i: usize) -> crate::Error {
+    format!("door side {i}: another footprint is in front of it").into()
 }
 
 /// The prism of `b` in a new project, and where it is.
@@ -225,17 +274,39 @@ fn block(info: &ProjectInfo, b: &Building) -> Result<(Scene, TileKey, ObjectId)>
     let mut s = Scene::new(Project::new(Some(origin)).map_err(failed)?);
     let text = |k: &str, v: String| (k.to_string(), AttrValue::Text(v));
     let cloud = info.las.file_stem().unwrap_or_default().to_string_lossy();
+    let source = if b.footprint {
+        "footprint"
+    } else {
+        "point cloud"
+    };
+    let mut attrs = vec![
+        text("class", "Building".into()),
+        text("id", format!("b{}", b.id)),
+        text("attr.ref", format!("{cloud}-{}", b.id)),
+        text("attr.source", source.into()),
+    ];
+    // Our two above win over fields of the same name.
+    for (name, value) in &b.fields {
+        let value = match value {
+            serde_json::Value::String(v) => AttrValue::Text(v.clone()),
+            serde_json::Value::Bool(v) => AttrValue::Bool(*v),
+            serde_json::Value::Number(v) => match (v.as_i64(), v.as_f64()) {
+                (Some(v), _) => AttrValue::Int(v),
+                (None, Some(v)) => AttrValue::Float(v),
+                (None, None) => continue,
+            },
+            _ => continue,
+        };
+        if name != "ref" && name != "source" {
+            attrs.push((format!("attr.{name}"), value));
+        }
+    }
     let report = s
         .add_footprints(&[Prism {
             outer: b.outer.clone(),
             holes: b.holes.clone(),
             height: (b.roof_mid - b.ground).max(MIN_HEIGHT_M),
-            attrs: vec![
-                text("class", "Building".into()),
-                text("id", format!("b{}", b.id)),
-                text("attr.ref", format!("{cloud}-{}", b.id)),
-                text("attr.source", "point cloud".into()),
-            ],
+            attrs,
         }])
         .map_err(failed)?;
     if let Some((_, e)) = report.failed.first() {
@@ -543,7 +614,20 @@ fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) ->
         .map(|r| r.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect())
         .collect();
     let forced = |kind| forced_fit(&rings, b.ground - c[2], kind, &local);
+    // The roof builder squares a near rectangle (up to 1 cm), which would move a
+    // footprint's corners off its neighbours'. A flat roof keeps them.
+    let moves = b.footprint
+        && b.holes.is_empty()
+        && rectangle_of(&rings[0]).is_none()
+        && near_rectangle(&rings[0]).is_some_and(|rect| {
+            let off = |c: [f64; 2]| {
+                let near = |p: &[f64; 2]| (p[0] - c[0]).hypot(p[1] - c[1]);
+                rings[0].iter().map(near).fold(f64::INFINITY, f64::min)
+            };
+            rect.into_iter().any(|c| off(c) > SQUARED_M)
+        });
     let fit = match options.roof {
+        _ if moves => None,
         Some(kind) => forced(kind),
         None => {
             let fit = prism.fit(&local, &local).ok();
@@ -563,12 +647,47 @@ fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) ->
             }
         }
     };
+    // A roof at the ground leaves a footprint building no walls.
+    let walled = |f: &RoofFit| {
+        !b.footprint
+            || (b.roof_mid - b.ground >= MIN_HEIGHT_M && f.eave_z + c[2] - b.ground >= LEAST_EAVE_M)
+    };
     let mut kind = None;
-    if let Some(fit) = &fit
-        && s.apply_fitted_roof(&prism, fit).is_ok()
-    {
-        kind = Some(fit.kind);
-        report.rmse = Some(fit.rmse);
+    let mut tries: Vec<RoofFit> = fit.into_iter().filter(walled).collect();
+    let mut others = b.footprint && options.roof.is_none() && !moves;
+    let mut next = 0;
+    let mut tried = None;
+    loop {
+        // When the first is missing, has no walls or is refused: the nearest
+        // other kind that does.
+        if next == tries.len() {
+            if !std::mem::take(&mut others) {
+                break;
+            }
+            let mut more: Vec<RoofFit> = RETRY_KINDS
+                .into_iter()
+                .filter(|&k| Some(k) != tried)
+                .filter_map(forced)
+                .filter(walled)
+                .collect();
+            more.sort_by(|a, b| a.median.total_cmp(&b.median));
+            tries.extend(more);
+            continue;
+        }
+        let fit = tries[next];
+        next += 1;
+        tried = Some(fit.kind);
+        let (tile, object) = solid(&s)?;
+        let prism = s.roof_prism((tile, object)).map_err(failed)?;
+        if s.apply_fitted_roof(&prism, &fit).is_ok() {
+            // A footprint takes no roof that leaves the solid invalid.
+            if !b.footprint || sound(&s)? {
+                kind = Some(fit.kind);
+                report.rmse = Some(fit.rmse);
+                break;
+            }
+            s = block(info, b)?.0;
+        }
     }
     if kind.is_none() {
         report.flags.push("roof_fallback".into());
@@ -582,7 +701,14 @@ fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) ->
             points: 0,
             coverage: 0.0,
         };
-        s.apply_fitted_roof(&prism, &flat).map_err(failed)?;
+        let (tile, object) = solid(&s)?;
+        let prism = s.roof_prism((tile, object)).map_err(failed)?;
+        match s.apply_fitted_roof(&prism, &flat) {
+            Ok(_) => {}
+            // The block is a flat roof already.
+            Err(_) if b.footprint => s = block(info, b)?.0,
+            Err(e) => return Err(failed(e)),
+        }
         kind = Some(RoofKind::Flat);
     }
     report.roof = kind.map(|k| k.as_str().to_string());
@@ -592,9 +718,135 @@ fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) ->
         report.flags.push("roof_poor".into());
     }
     // LOD 1 from the roof, so that the building has both without LOD 3.
-    s.make_lower_lods(tile, NodeId::Object(object))
-        .map_err(failed)?;
+    lower_lods(&mut s, b, tile, object)?;
     finish(s, b, points, report)
+}
+
+/// LOD 1 (and 2 from a LOD 3) from the solid. The roof builder refuses some
+/// footprints (a side under 1 cm): such a building keeps what it has, and is
+/// not left out.
+fn lower_lods(s: &mut Scene, b: &Building, tile: TileKey, object: ObjectId) -> Result<()> {
+    match s.make_lower_lods(tile, NodeId::Object(object)) {
+        Err(e) if !b.footprint => Err(failed(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the roofed solid passes the model check and has no roof sliver.
+fn sound(s: &Scene) -> Result<bool> {
+    if !validate_project(s.project()).problems.is_empty() {
+        return Ok(false);
+    }
+    let (tile, object) = solid(s)?;
+    Ok(faces_of(s, tile, object)?
+        .iter()
+        .all(|f| !f.is_roof() || !has_sliver(f)))
+}
+
+/// Whether three corners of a face span a triangle inside it that is turned by
+/// more than [`SLIVER_DEG`] from the face once rounded to the export's 0.1 mm
+/// grid. Three corners nearly on a line do that on a face that is flat to a
+/// fraction of a millimeter, and val3dity refuses it (204). It triangulates by
+/// constrained Delaunay, so a triple counts only when no corner that it can see
+/// lies in its circle: corners on an eave line where a neighbour's wall ends are
+/// nearly on a line too, and never make a triangle of their own there. A corner
+/// that nearly touches the ring's other side pinches the face to nothing, and
+/// that side has no other triangle: it always counts.
+fn has_sliver(f: &Face) -> bool {
+    let n = f.normal;
+    // As val3dity does: triangulated with the steepest axis of the normal left out.
+    let drop = (0..3)
+        .max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs()))
+        .unwrap_or(2);
+    let flat = |p: [f64; 3]| [p[(drop + 1) % 3], p[(drop + 2) % 3]];
+    let o = f.rings[0][0];
+    // In grid units, rounded where the export rounds (its grid starts at the
+    // project's origin), then taken from the first corner.
+    let grid = |p: &[f64; 3]| [0, 1, 2].map(|k| (p[k] * 1e4).round() - (o[k] * 1e4).round());
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let points: Vec<[f64; 3]> = f.rings.iter().flatten().map(grid).collect();
+    let plan: Vec<[f64; 2]> = points.iter().map(|&p| flat(p)).collect();
+    let rings: Vec<Vec<[f64; 2]>> = f
+        .rings
+        .iter()
+        .map(|r| r.iter().map(|p| flat(grid(p))).collect())
+        .collect();
+    let least = SLIVER_DEG.to_radians().cos();
+    let count = points.len();
+    (0..count).any(|i| {
+        (i + 1..count).any(|j| {
+            (j + 1..count).any(|k| {
+                let t = newell_normal(&[points[i], points[j], points[k]]);
+                let len = t[0].hypot(t[1]).hypot(t[2]);
+                // How high the triangle stands on its longest side.
+                let side = |p: [f64; 3], q: [f64; 3]| {
+                    (0..3).map(|m| (p[m] - q[m]).powi(2)).sum::<f64>().sqrt()
+                };
+                let (p, q, r) = (points[i], points[j], points[k]);
+                let longest = side(p, q).max(side(q, r)).max(side(r, p));
+                let thin = len < SLIVER_UNITS * longest;
+                if !(len > 0.0 && (thin || dot(t, n).abs() < least * len)) {
+                    return false;
+                }
+                let (a, b, c) = (plan[i], plan[j], plan[k]);
+                let mid = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+                pinches(&rings, a, b, c)
+                    || inside(&rings, mid)
+                        && !plan
+                            .iter()
+                            .any(|&p| in_circle(a, b, c, p) && !crosses(&rings, mid, p))
+            })
+        })
+    })
+}
+
+/// Whether the longest side of the triangle is a side of a ring: its third corner
+/// then lies nearly on that side.
+fn pinches(rings: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    let len = |s: &([f64; 2], [f64; 2])| (s.0[0] - s.1[0]).hypot(s.0[1] - s.1[1]);
+    let mut sides = [(a, b), (b, c), (c, a)];
+    sides.sort_by(|p, q| len(q).total_cmp(&len(p)));
+    let (p, q) = sides[0];
+    rings.iter().any(|r| {
+        (0..r.len()).any(|k| {
+            let s = (r[k], r[(k + 1) % r.len()]);
+            s == (p, q) || s == (q, p)
+        })
+    })
+}
+
+/// Twice the area of the triangle, positive when counter-clockwise. The corners
+/// are whole grid units, so this is exact.
+fn turn_of(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i128 {
+    let d = |p: [f64; 2], q: [f64; 2]| [(p[0] - q[0]) as i128, (p[1] - q[1]) as i128];
+    let (u, v) = (d(b, a), d(c, a));
+    u[0] * v[1] - u[1] * v[0]
+}
+
+/// Whether `p` lies strictly in the circle through three whole-unit corners. Exact.
+fn in_circle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
+    let row = |q: [f64; 2]| {
+        let (x, y) = ((q[0] - p[0]) as i128, (q[1] - p[1]) as i128);
+        (x, y, x * x + y * y)
+    };
+    let (a1, b1, c1) = (row(a), row(b), row(c));
+    let det = a1.0 * (b1.1 * c1.2 - b1.2 * c1.1) - a1.1 * (b1.0 * c1.2 - b1.2 * c1.0)
+        + a1.2 * (b1.0 * c1.1 - b1.1 * c1.0);
+    det * turn_of(a, b, c).signum() > 0
+}
+
+/// Whether the way from `from` (inside) to the corner `to` crosses a ring.
+fn crosses(rings: &[Vec<[f64; 2]>], from: [f64; 2], to: [f64; 2]) -> bool {
+    // `from` is a third of whole units: three times everything is whole.
+    let three = |p: [f64; 2]| [(p[0] * 3.0).round(), (p[1] * 3.0).round()];
+    let (f, t) = (three(from), three(to));
+    rings.iter().any(|r| {
+        (0..r.len()).any(|k| {
+            let (a, b) = (three(r[k]), three(r[(k + 1) % r.len()]));
+            turn_of(f, t, a).signum() * turn_of(f, t, b).signum() < 0
+                && turn_of(a, b, f).signum() * turn_of(a, b, t).signum() < 0
+        })
+    })
 }
 
 /// A wall face of the outline: which sides it holds, and its size.
@@ -757,9 +1009,10 @@ fn level3(
     let now = faces_of(&s, tile, object)?;
     let eave = eave(&now, b.ground);
     let all = walls(b, &now);
+    let least = open_share(b);
     let front = all
         .iter()
-        .filter(|w| w.open >= OPEN_SHARE)
+        .filter(|w| w.open >= least)
         .max_by(|a, b| {
             a.street
                 .total_cmp(&b.street)
@@ -778,11 +1031,18 @@ fn level3(
     let door_width = |w: &Wall| sizes.door.0.min(w.width - 0.4);
     let fits_door =
         |w: &Wall| door_width(w) >= 0.7 && floor - 0.2 >= 1.6 && door_width(w).is_finite();
+    // A side may share its wall with one in front of a neighbour.
+    if b.footprint
+        && let Some(i) = options.door_side
+        && all.iter().any(|w| w.sides.contains(&i) && w.open < least)
+    {
+        return Err(shut_side(i));
+    }
     let door_wall = match options.door_side {
         Some(i) => all.iter().find(|w| w.sides.contains(&i) && fits_door(w)),
         None => all
             .iter()
-            .filter(|w| w.open >= OPEN_SHARE && fits_door(w))
+            .filter(|w| w.open >= least && fits_door(w))
             .max_by(|a, b| {
                 a.street
                     .total_cmp(&b.street)
@@ -795,7 +1055,7 @@ fn level3(
         .iter()
         .filter(|w| {
             door_wall.is_some_and(|i| w.sides.contains(&i))
-                || (w.open >= OPEN_SHARE && w.width >= sizes.window.0 + 2.0 * sizes.margin)
+                || (w.open >= least && w.width >= sizes.window.0 + 2.0 * sizes.margin)
         })
         .collect();
     // Door first, then streets and long walls: the window budget goes to them.
@@ -813,8 +1073,13 @@ fn level3(
     };
     // A closed wall is only cut for an asked door, and gets no window.
     let layout = |w: &Wall, gap: f64| {
-        let full = spec(&sizes, floor, gap, door_of(w));
-        if w.open >= OPEN_SHARE {
+        let mut full = spec(&sizes, floor, gap, door_of(w));
+        if let Some(d) = &mut full.door
+            && b.footprint
+        {
+            d.sill = DOOR_STEP_M;
+        }
+        if w.open >= least {
             full
         } else {
             door_only(full, w.width)
@@ -926,8 +1191,7 @@ fn level3(
         }
     }
     let (tile, object) = solid(&s)?;
-    s.make_lower_lods(tile, NodeId::Object(object))
-        .map_err(failed)?;
+    lower_lods(&mut s, b, tile, object)?;
     finish(s, b, points, report)
 }
 
@@ -1187,4 +1451,84 @@ fn paint(project: &mut Project, b: &Building, points: &[Pt]) -> Result<[usize; 2
         }
     }
     Ok(walls_from_points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn face(ring: &[[f64; 3]]) -> Face {
+        // Hew gives no id without a document; the check does not read it.
+        Face {
+            id: FaceId::default(),
+            rings: vec![ring.to_vec()],
+            normal: {
+                let n = newell_normal(ring);
+                let len = n[0].hypot(n[1]).hypot(n[2]);
+                n.map(|v| v / len)
+            },
+            label: None,
+        }
+    }
+
+    /// A pitched roof with a corner on its eave where a neighbour's wall ends, a
+    /// fraction of a millimeter off the line: that is no sliver.
+    #[test]
+    fn a_neighbours_corner_on_the_eave_is_no_sliver() {
+        let slope = |x: f64, y: f64| [x, y, 3.0 + 0.4 * y];
+        for off in [-3e-4, -1e-4, 1e-4, 3e-4] {
+            let roof = [
+                slope(0.0, 0.0),
+                slope(4.1237, off),
+                slope(12.0, 0.0),
+                slope(9.0, 4.0),
+                slope(3.0, 4.0),
+            ];
+            assert!(!has_sliver(&face(&roof)), "{off}");
+        }
+    }
+
+    /// A triangle whose third corner is nearly on the line of the others is all
+    /// the face there is: still a sliver once rounded.
+    #[test]
+    fn a_needle_face_is_a_sliver() {
+        let needle = [
+            [0.0, 0.0, 3.0],
+            [10.0, 0.0002, 3.0001],
+            [5.0, 0.0003, 3.0004],
+        ];
+        let mut f = face(&needle);
+        f.normal = [0.0, 0.0, 1.0];
+        assert!(has_sliver(&f));
+    }
+
+    /// From the real run: a face whose second corner touches the side opposite.
+    #[test]
+    fn a_pinched_face_has_a_sliver() {
+        let ring = [
+            [0.0, 0.0, 0.0],
+            [0.384, -0.5861, 0.0],
+            [0.3121, -0.9314, 0.1083],
+            [1.4582, 4.5713, -1.617],
+            [1.0742, 5.1573, -1.617],
+        ];
+        assert!(has_sliver(&face(&ring)));
+    }
+
+    #[test]
+    fn circle_and_crossing() {
+        let (a, b, c) = ([0.0, 0.0], [10.0, 0.0], [0.0, 10.0]);
+        assert!(in_circle(a, b, c, [9.0, 9.0]) && in_circle(a, c, b, [9.0, 9.0]));
+        // On the circle, and outside.
+        assert!(!in_circle(a, b, c, [10.0, 10.0]) && !in_circle(a, b, c, [11.0, 11.0]));
+        let wall = vec![vec![
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 30.0],
+            [15.0, 3.0],
+            [0.0, 30.0],
+        ]];
+        assert!(crosses(&wall, [3.0, 18.0], [30.0, 30.0]));
+        assert!(!crosses(&wall, [3.0, 18.0], [0.0, 0.0]));
+    }
 }

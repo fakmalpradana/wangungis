@@ -530,3 +530,619 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------- footprints
+
+mod footprints {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+    use wangungis_automodel::LevelReport;
+    use wangungis_automodel::assemble::{Summary, assemble};
+    use wangungis_automodel::footprints::segment_footprints;
+    use wangungis_automodel::model::{Options, level};
+    use wangungis_scene::ProjectOrigin;
+
+    use super::*;
+
+    const ORIGIN: [f64; 2] = [693_386.0, 9_319_096.0];
+    type Ring = Vec<[f64; 2]>;
+    /// Polygons (outer, then holes) of one feature, local meters.
+    type Feature = Vec<Vec<Ring>>;
+
+    /// A folder with `a.las`, `f.geojson` and the work folder; removed at the end.
+    struct Case {
+        dir: PathBuf,
+        info: ProjectInfo,
+    }
+
+    impl Case {
+        fn work(&self) -> PathBuf {
+            self.dir.join("work")
+        }
+
+        fn building(&self, id: u32) -> Building {
+            read_json(&self.work().join(format!("b/{id}/building.json"))).unwrap()
+        }
+
+        fn levels(&self, id: u32) -> [LevelReport; 3] {
+            [1, 2, 3].map(|lod| level(&self.work(), id, lod, &Options::default()).unwrap())
+        }
+
+        fn assemble(&self) -> (Summary, Value, Value) {
+            let out = self.dir.join("out");
+            let sum = assemble(&self.work(), &out).unwrap();
+            let read = |end: &str| read_json(&self.dir.join(format!("out{end}"))).unwrap();
+            (sum, read(".city.json"), read(".lod0.geojson"))
+        }
+    }
+
+    impl Drop for Case {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Ground over 40 x 40 m, the given roof points, and a footprint file.
+    fn case(features: &[Feature], roof: &[[f64; 3]]) -> Case {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wg-footprints-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let points: Vec<([f32; 3], u8)> = cloud(40.0, |_, _| None)
+            .ground
+            .iter()
+            .map(|&p| (p, 2))
+            .chain(roof.iter().map(|p| (p.map(|v| v as f32), 6)))
+            .collect();
+        write_las(&dir.join("a.las"), &points);
+        let world = |r: &Ring| {
+            r.iter()
+                .chain(r.first())
+                .map(|p| [p[0] + ORIGIN[0], p[1] + ORIGIN[1]])
+                .collect::<Vec<_>>()
+        };
+        let list: Vec<Value> = features
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let polys: Vec<Vec<_>> = f.iter().map(|p| p.iter().map(world).collect()).collect();
+                let geometry = if polys.len() == 1 {
+                    json!({"type": "Polygon", "coordinates": polys[0]})
+                } else {
+                    json!({"type": "MultiPolygon", "coordinates": polys})
+                };
+                json!({"type": "Feature", "geometry": geometry,
+                    "properties": {"name": format!("f{i}"), "n": i, "ok": true, "source": "x"}})
+            })
+            .collect();
+        let all = json!({"type": "FeatureCollection",
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::32748"}},
+            "features": list});
+        std::fs::write(dir.join("f.geojson"), all.to_string()).unwrap();
+        let info = segment_footprints(
+            &dir.join("a.las"),
+            &dir.join("work"),
+            &dir.join("f.geojson"),
+        )
+        .unwrap();
+        Case { dir, info }
+    }
+
+    fn rect(x: f64, y: f64, w: f64, d: f64) -> Ring {
+        vec![[x, y], [x + w, y], [x + w, y + d], [x, y + d]]
+    }
+
+    fn solo(ring: Ring) -> Feature {
+        vec![vec![ring]]
+    }
+
+    /// Roof points every 0.25 m over the box, at `z`.
+    fn roof(x: f64, y: f64, w: f64, d: f64, z: f64) -> Vec<[f64; 3]> {
+        let (nx, ny) = ((w / SPACING) as usize, (d / SPACING) as usize);
+        (0..nx * ny)
+            .map(|i| {
+                [
+                    x + ((i % nx) as f64 + 0.5) * SPACING,
+                    y + ((i / nx) as f64 + 0.5) * SPACING,
+                    z,
+                ]
+            })
+            .collect()
+    }
+
+    /// The first `n` cell centres of the 10 x 10 m square at (10, 10).
+    fn cells(n: usize) -> Vec<[f64; 3]> {
+        (0..n)
+            .map(|i| {
+                [
+                    10.25 + (i % 20) as f64 * 0.5,
+                    10.25 + (i / 20) as f64 * 0.5,
+                    4.0,
+                ]
+            })
+            .collect()
+    }
+
+    fn area(ring: &[[f64; 2]]) -> f64 {
+        (0..ring.len())
+            .map(|k| {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                let o = ring[0];
+                0.5 * ((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+            })
+            .sum()
+    }
+
+    /// Every face of one building by level: rings of local points.
+    fn faces(city: &Value, id: u32) -> BTreeMap<String, Vec<Vec<Vec<[f64; 3]>>>> {
+        let t = &city["transform"];
+        let vertex = |i: &Value| -> [f64; 3] {
+            let v = &city["vertices"][i.as_u64().unwrap() as usize];
+            let origin = [ORIGIN[0], ORIGIN[1], 0.0];
+            std::array::from_fn(|k| {
+                v[k].as_f64().unwrap() * t["scale"][k].as_f64().unwrap()
+                    + t["translate"][k].as_f64().unwrap()
+                    - origin[k]
+            })
+        };
+        city["CityObjects"][format!("b{id}")]["geometry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                let list = if g["type"] == "Solid" {
+                    &g["boundaries"][0]
+                } else {
+                    &g["boundaries"]
+                };
+                let faces = list
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| {
+                        let rings = f.as_array().unwrap().iter();
+                        rings
+                            .map(|r| r.as_array().unwrap().iter().map(vertex).collect())
+                            .collect()
+                    })
+                    .collect();
+                (g["lod"].as_str().unwrap().to_string(), faces)
+            })
+            .collect()
+    }
+
+    /// Area of the faces lying flat at the bottom of one level.
+    fn ground_area(faces: &[Vec<Vec<[f64; 3]>>]) -> f64 {
+        let all = faces.iter().flatten().flatten();
+        let low = all.map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        faces
+            .iter()
+            .filter(|f| f.iter().flatten().all(|p| (p[2] - low).abs() < 1e-3))
+            .map(|f| {
+                let flat = |r: &Vec<[f64; 3]>| r.iter().map(|p| [p[0], p[1]]).collect::<Ring>();
+                f.iter().map(|r| area(&flat(r))).sum::<f64>().abs()
+            })
+            .sum()
+    }
+
+    fn assert_ground(city: &Value, b: &Building) {
+        let found = faces(city, b.id);
+        assert_eq!(found.keys().collect::<Vec<_>>()[0], "0");
+        let want = area(&b.outer) + b.holes.iter().map(|h| area(h)).sum::<f64>();
+        for (lod, f) in &found {
+            let got = ground_area(f);
+            assert!((got - want).abs() < 0.05, "lod {lod}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn a_footprint_needs_ten_points_in_a_tenth_of_its_cells() {
+        // 36 cells: the share is met by far, so the count decides.
+        for (n, reason) in [(0, Some("no points")), (9, Some("few points")), (10, None)] {
+            let mut points = roof(30.0, 30.0, 1.0, 1.0, 4.0);
+            points.extend((0..n).map(|i| {
+                [
+                    10.25 + (i % 6) as f64 * 0.5,
+                    10.25 + (i / 6) as f64 * 0.5,
+                    4.0,
+                ]
+            }));
+            let c = case(&[solo(rect(10.0, 10.0, 3.0, 3.0))], &points);
+            match reason {
+                Some(r) => {
+                    assert!(c.info.buildings.is_empty());
+                    let s = &c.info.skipped[0];
+                    assert_eq!((s.id, s.reason.as_str(), s.points), (1, r, n as u64));
+                }
+                None => assert_eq!(c.info.buildings, [1]),
+            }
+        }
+        // 400 cells: 39 are under a tenth, 40 are a tenth.
+        let c = case(&[solo(rect(10.0, 10.0, 10.0, 10.0))], &cells(39));
+        assert!(c.info.buildings.is_empty());
+        assert!((c.info.skipped[0].cover - 39.0 / 400.0).abs() < 1e-9);
+        let c = case(&[solo(rect(10.0, 10.0, 10.0, 10.0))], &cells(40));
+        assert_eq!(c.info.buildings, [1]);
+        assert_eq!((c.info.covered, c.info.points), (40, 40));
+        let b = c.building(1);
+        assert!(b.footprint && (b.iou - 0.1).abs() < 1e-9);
+        let two = c.levels(1)[1].clone();
+        assert!(two.flags.contains(&"partial".to_string()), "{two:?}");
+    }
+
+    #[test]
+    fn the_outline_is_the_files_and_stays_so() {
+        let odd = vec![
+            [8.123, 9.456],
+            [19.789, 10.001],
+            [18.334, 17.77],
+            [13.5, 15.2],
+            [7.9, 16.05],
+        ];
+        let c = case(&[solo(odd.clone())], &roof(7.0, 9.0, 13.0, 9.0, 4.5));
+        let text = std::fs::read(c.dir.join("f.geojson")).unwrap();
+        let source = wangungis_io::read_geojson(&text).unwrap();
+        let (local, _) = wangungis_io::to_local(
+            &source,
+            source.crs.as_ref().unwrap(),
+            &ProjectOrigin {
+                epsg: 32748,
+                origin: [ORIGIN[0], ORIGIN[1], 0.0],
+            },
+        );
+        let b = c.building(1);
+        assert_eq!(b.outer, local[0].outer);
+        for r in c.levels(1) {
+            assert!(r.problems.is_empty(), "{r:?}");
+        }
+        assert_eq!(c.building(1).outer, local[0].outer);
+        let (sum, city, lod0) = c.assemble();
+        assert_eq!((sum.footprints, sum.unusable, sum.count), (1, 0, 1));
+        assert_ground(&city, &b);
+        let ground = &faces(&city, 1)["0"];
+        for p in &odd {
+            assert!(
+                ground[0][0]
+                    .iter()
+                    .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 1e-3),
+                "{p:?} is not in {ground:?}"
+            );
+        }
+        let attrs = &city["CityObjects"]["b1"]["attributes"];
+        assert_eq!(attrs["source"], "footprint");
+        assert_eq!(
+            (&attrs["ref"], &attrs["name"], &attrs["n"]),
+            (&"a-1".into(), &"f0".into(), &0.into())
+        );
+        let f = &lod0["features"][0];
+        assert_eq!(f["properties"]["status"], "modelled");
+        assert_eq!(f["properties"]["lod0_id"], 1);
+        assert_eq!(f["geometry"]["coordinates"][0].as_array().unwrap().len(), 6);
+        let layers: Value = read_json(&c.dir.join("out.hew.footprints.json")).unwrap();
+        assert_eq!(layers["layers"][0]["path"], "out.lod0.geojson");
+        assert_eq!(layers["layers"][0]["epsg"], 32748);
+    }
+
+    #[test]
+    fn a_shared_wall_gets_no_opening_and_no_part_crosses_it() {
+        let c = case(
+            &[
+                solo(rect(8.0, 10.0, 8.0, 7.0)),
+                solo(rect(16.0, 10.0, 8.0, 7.0)),
+            ],
+            &roof(8.0, 10.0, 16.0, 7.0, 4.0),
+        );
+        for id in [1, 2] {
+            let [.., three] = c.levels(id);
+            assert!(three.windows > 0 && three.problems.is_empty(), "{three:?}");
+        }
+        let (sum, city, _) = c.assemble();
+        assert!(sum.problems.is_empty() && sum.cityjson_skipped == 0);
+        for id in [1, 2] {
+            let g = &city["CityObjects"][format!("b{id}")]["geometry"];
+            let lod3 = g
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["lod"] == "3")
+                .unwrap();
+            let kinds = &lod3["semantics"]["surfaces"];
+            for (i, f) in faces(&city, id)["3"].iter().enumerate() {
+                let k = lod3["semantics"]["values"][0][i].as_u64().unwrap() as usize;
+                let kind = kinds[k]["type"].as_str().unwrap();
+                let on_it = f[0].iter().all(|p| (p[0] - 16.0).abs() < 0.3);
+                assert!(!on_it || kind == "WallSurface", "{kind} on the shared wall");
+            }
+        }
+        for (name, o) in city["CityObjects"].as_object().unwrap() {
+            let id: u32 = o["parents"][0]
+                .as_str()
+                .unwrap_or(name)
+                .trim_start_matches('b')
+                .split('-')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let (lo, hi) = if id == 1 { (8.0, 16.0) } else { (16.0, 24.0) };
+            let t = &city["transform"];
+            for g in o["geometry"].as_array().unwrap() {
+                let mut todo = vec![&g["boundaries"]];
+                while let Some(v) = todo.pop() {
+                    match v.as_array() {
+                        Some(a) => todo.extend(a),
+                        None => {
+                            let p = &city["vertices"][v.as_u64().unwrap() as usize];
+                            let x = p[0].as_f64().unwrap() * t["scale"][0].as_f64().unwrap()
+                                + t["translate"][0].as_f64().unwrap()
+                                - ORIGIN[0];
+                            assert!(x > lo - 0.002 && x < hi + 0.002, "{name}: {x}");
+                        }
+                    }
+                }
+            }
+        }
+        // Closed to openings, and no window or door lies on it.
+        for id in [1, 2] {
+            let b = c.building(id);
+            let n = b.outer.len();
+            let shared = (0..n)
+                .find(|&k| b.outer[k][0] == 16.0 && b.outer[(k + 1) % n][0] == 16.0)
+                .unwrap();
+            assert_eq!(b.sides[shared].open, 0.0, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_footprint_is_neither_dropped_nor_reshaped() {
+        let c = case(
+            &[solo(rect(10.0, 10.0, 8.0, 7.0))],
+            &roof(10.0, 10.0, 8.0, 7.0, 4.0),
+        );
+        let b = c.building(1);
+        let raster = Raster::open(&c.work()).unwrap();
+        let points = read_points(&c.work(), 1).unwrap();
+        let e = reshape(&raster, &b, &points, Shape::Rect).unwrap_err();
+        assert!(e.to_string().contains("always modelled"), "{e}");
+        let run = Command::new(env!("CARGO_BIN_EXE_wangungis-automodel"))
+            .arg("drop")
+            .arg(c.work())
+            .args(["1", "a", "tree"])
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("always modelled"));
+        assert_eq!(c.building(1), b);
+    }
+
+    #[test]
+    fn holes_multipolygons_and_footprints_beyond_the_cloud_are_modelled() {
+        let mut hole = rect(6.0, 6.0, 4.0, 4.0);
+        hole.reverse();
+        let features = [
+            vec![vec![rect(3.0, 3.0, 10.0, 10.0), hole]],
+            vec![
+                vec![rect(20.0, 5.0, 6.0, 6.0)],
+                vec![rect(30.0, 5.0, 6.0, 6.0)],
+            ],
+            // Half of it is outside the cloud, west of its zero.
+            solo(rect(-6.0, 20.0, 10.0, 8.0)),
+            solo(rect(500.0, 500.0, 10.0, 8.0)),
+        ];
+        let mut points = roof(3.0, 3.0, 10.0, 10.0, 4.0);
+        points.retain(|p| !(6.0..10.0).contains(&p[0]) || !(6.0..10.0).contains(&p[1]));
+        for (x, y, w, d) in [
+            (20.0, 5.0, 6.0, 6.0),
+            (30.0, 5.0, 6.0, 6.0),
+            (0.0, 20.0, 4.0, 8.0),
+        ] {
+            points.extend(roof(x, y, w, d, 4.0));
+        }
+        let c = case(&features, &points);
+        assert_eq!(c.info.buildings, [1, 2, 3, 4]);
+        assert_eq!(c.info.skipped.len(), 1);
+        assert_eq!((c.info.skipped[0].id, c.info.skipped[0].points), (5, 0));
+        assert_eq!(c.building(2).fields, c.building(3).fields);
+        assert!((c.building(4).iou - 0.4).abs() < 0.02);
+        for &id in &c.info.buildings {
+            for r in c.levels(id) {
+                assert!(r.problems.is_empty(), "{r:?}");
+            }
+        }
+        let (sum, city, lod0) = c.assemble();
+        assert_eq!((sum.footprints, sum.skipped["no points"]), (5, 1));
+        for &id in &c.info.buildings {
+            assert_ground(&city, &c.building(id));
+        }
+        let features = lod0["features"].as_array().unwrap();
+        assert_eq!(features.len(), 5);
+        assert_eq!(
+            features[0]["geometry"]["coordinates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(features[4]["properties"]["reason"], "no points");
+    }
+
+    #[test]
+    fn a_roof_at_the_ground_is_low_and_still_has_three_levels() {
+        let c = case(
+            &[solo(rect(10.0, 10.0, 8.0, 7.0))],
+            &roof(10.0, 10.0, 8.0, 7.0, 0.3),
+        );
+        for r in c.levels(1) {
+            assert!(r.problems.is_empty() && r.height >= 1.9, "{r:?}");
+            assert!(r.flags.contains(&"low".to_string()), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn files_without_the_footprint_fields_load() {
+        let b: Building = serde_json::from_value(json!({
+            "id": 1, "shape": "free", "outer": [], "holes": [], "sides": [], "ground": 0.0,
+            "roof_mid": 0.0, "roof_top": 0.0, "area": 0.0, "iou": 0.0, "density": 0.0,
+            "dropped": null
+        }))
+        .unwrap();
+        assert!(!b.footprint && b.fields.is_empty());
+        let p: ProjectInfo = serde_json::from_value(json!({
+            "las": "a.las", "epsg": 32748, "origin": [0.0, 0.0, 0.0], "buildings": [],
+            "points": 0, "covered": 0, "seconds": 0.0
+        }))
+        .unwrap();
+        assert!(p.footprints.is_none() && p.skipped.is_empty() && p.unusable == 0);
+    }
+
+    #[test]
+    fn a_neighbour_the_raster_cannot_show_still_shuts_the_side() {
+        // One 0.2 m wide between two cell centres, and one beyond the cloud.
+        let features = [
+            solo(rect(10.0, 10.0, 8.0, 7.0)),
+            solo(rect(18.3, 10.0, 0.2, 7.0)),
+            solo(rect(40.0, 10.0, 3.0, 7.0)),
+            solo(rect(32.0, 10.0, 7.5, 7.0)),
+        ];
+        let mut points = roof(10.0, 10.0, 8.0, 7.0, 4.0);
+        points.extend(roof(32.0, 10.0, 7.5, 7.0, 4.0));
+        let c = case(&features, &points);
+        let facing = |id: u32, x: f64| {
+            let b = c.building(id);
+            let n = b.outer.len();
+            let k = (0..n)
+                .find(|&k| b.outer[k][0] == x && b.outer[(k + 1) % n][0] == x)
+                .unwrap();
+            (k, b.sides[k].open)
+        };
+        let (east, open) = facing(1, 18.0);
+        assert_eq!(open, 0.0);
+        assert_eq!(facing(1, 10.0).1, 1.0);
+        assert_eq!(facing(4, 39.5).1, 0.0);
+        let options = Options {
+            door_side: Some(east),
+            ..Options::default()
+        };
+        let e = level(&c.work(), 1, 3, &options).unwrap_err();
+        assert!(e.to_string().contains(&format!("door side {east}")), "{e}");
+    }
+
+    #[test]
+    fn a_footprint_without_a_cell_centre_is_covered_by_its_area() {
+        // 10 x 0.2 m between two rows of centres: 8 cells by area.
+        let strip = solo(rect(10.0, 10.3, 10.0, 0.2));
+        let points: Vec<[f64; 3]> = (0..12)
+            .map(|i| [10.02 + f64::from(i) * 0.08, 10.4, 4.0])
+            .collect();
+        let c = case(&[strip], &points);
+        assert_eq!(c.info.buildings, [1]);
+        assert!(
+            (c.building(1).iou - 0.25).abs() < 1e-6,
+            "{}",
+            c.building(1).iou
+        );
+    }
+
+    #[test]
+    fn a_collapsed_footprint_is_unusable_and_keeps_its_number() {
+        let needle = vec![[2.0, 2.0], [12.0, 2.0], [12.0, 2.006]];
+        let c = case(
+            &[solo(needle), solo(rect(10.0, 10.0, 8.0, 7.0))],
+            &roof(10.0, 10.0, 8.0, 7.0, 4.0),
+        );
+        assert_eq!(c.info.buildings, [2]);
+        assert!(
+            c.info.skipped.is_empty() && c.info.unusable == 1,
+            "{:?}",
+            c.info
+        );
+    }
+
+    #[test]
+    fn a_first_roof_without_walls_gives_way_to_another_kind() {
+        // A gable from 0.4 m to 7 m: its eave is too near the ground.
+        let mut points = roof(10.0, 10.0, 8.0, 7.0, 0.0);
+        for p in &mut points {
+            p[2] = 0.4 + 6.6 * (1.0 - ((p[1] - 13.5) / 3.5).abs());
+        }
+        let c = case(&[solo(rect(10.0, 10.0, 8.0, 7.0))], &points);
+        let two = level(&c.work(), 1, 2, &Options::default()).unwrap();
+        assert!(!two.flags.contains(&"roof_fallback".to_string()), "{two:?}");
+        assert!(two.rmse.is_some() && two.problems.is_empty(), "{two:?}");
+    }
+
+    #[test]
+    fn only_a_building_in_the_project_is_marked_modelled() {
+        let mut points = roof(5.0, 10.0, 6.0, 6.0, 4.0);
+        points.extend(roof(20.0, 10.0, 6.0, 6.0, 4.0));
+        let c = case(
+            &[
+                solo(rect(5.0, 10.0, 6.0, 6.0)),
+                solo(rect(20.0, 10.0, 6.0, 6.0)),
+            ],
+            &points,
+        );
+        level(&c.work(), 1, 1, &Options::default()).unwrap();
+        let (sum, _, lod0) = c.assemble();
+        assert_eq!(sum.unmodelled, [2]);
+        let status = |i: usize| lod0["features"][i]["properties"]["status"].clone();
+        assert_eq!(
+            (status(0), status(1)),
+            ("modelled".into(), "unmodelled".into())
+        );
+    }
+
+    #[test]
+    fn a_missing_or_empty_footprint_file_is_an_error() {
+        let c = case(
+            &[solo(rect(10.0, 10.0, 8.0, 7.0))],
+            &roof(10.0, 10.0, 8.0, 7.0, 4.0),
+        );
+        let (las, work) = (c.dir.join("a.las"), c.work());
+        assert!(segment_footprints(&las, &work, Path::new("/nonexistent.geojson")).is_err());
+        let empty = c.dir.join("e.geojson");
+        std::fs::write(&empty, r#"{"type": "FeatureCollection", "features": []}"#).unwrap();
+        assert!(segment_footprints(&las, &work, &empty).is_err());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        /// Any simple polygon that is accepted has all three levels, clean, on
+        /// its own ground outline.
+        #[test]
+        fn any_accepted_footprint_has_three_levels(
+            radii in prop::collection::vec(2.5f64..9.0, 3..10),
+            turn in 0.0f64..1.0,
+            height in 0.5f64..9.0,
+        ) {
+            let n = radii.len();
+            let ring: Ring = radii
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let a = (i as f64 + turn) / n as f64 * std::f64::consts::TAU;
+                    let mm = |v: f64| (v * 1000.0).round() / 1000.0;
+                    [mm(20.0 + r * a.cos()), mm(20.0 + r * a.sin())]
+                })
+                .collect();
+            let c = case(&[solo(ring)], &roof(10.0, 10.0, 20.0, 20.0, height));
+            prop_assume!(!c.info.buildings.is_empty());
+            for r in c.levels(1) {
+                prop_assert!(r.problems.is_empty(), "{:?}", r);
+            }
+            let (sum, city, _) = c.assemble();
+            prop_assert!(sum.problems.is_empty() && sum.cityjson_skipped == 0);
+            assert_ground(&city, &c.building(1));
+        }
+    }
+}

@@ -713,6 +713,22 @@ pub(crate) struct PObject {
     pub roof_type: Option<&'static str>,
 }
 
+/// The faces at the bottom of a solid (all corners within 1 mm of its lowest),
+/// turned to face up.
+fn ground_faces(faces: &[Vec<Vec<[i64; 3]>>]) -> Vec<Vec<Vec<[i64; 3]>>> {
+    let low = faces.iter().flatten().flatten().map(|v| v[2]).min();
+    let low = low.unwrap_or(0);
+    faces
+        .iter()
+        .filter(|f| f.iter().flatten().all(|v| v[2] - low <= MM) && normal(&f[0])[2] < 0)
+        .map(|f| {
+            f.iter()
+                .map(|r| r.iter().rev().copied().collect())
+                .collect()
+        })
+        .collect()
+}
+
 /// The other levels and the installations of an object.
 #[derive(Default)]
 pub(crate) struct Links {
@@ -975,44 +991,62 @@ pub fn export_cityjson_report(
     project: &Project,
     target: Option<&Crs>,
 ) -> Result<(Vec<u8>, CityJsonReport), ExportError> {
+    write_cityjson(project, target, false)
+}
+
+/// [`export_cityjson_report`], with a LOD 0 geometry first on every Building:
+/// the ground faces of its lowest level, facing up.
+pub fn export_cityjson_lod0_report(
+    project: &Project,
+    target: Option<&Crs>,
+) -> Result<(Vec<u8>, CityJsonReport), ExportError> {
+    write_cityjson(project, target, true)
+}
+
+fn write_cityjson(
+    project: &Project,
+    target: Option<&Crs>,
+    lod0: bool,
+) -> Result<(Vec<u8>, CityJsonReport), ExportError> {
     let p = prepare(project, target)?;
     let mut vertices: Vec<[i64; 3]> = Vec::new();
     let mut index: HashMap<[i64; 3], usize> = HashMap::new();
     let mut objects = Map::new();
     for (o, link) in p.objects.iter().zip(&p.links) {
-        // Lowest first; only a building has surfaces, and LOD 1 has none.
-        let geometries: Vec<Value> = link
-            .lower
-            .iter()
-            .chain([o])
-            .map(|g| {
-                let boundaries: Vec<Vec<Vec<usize>>> = g
-                    .faces
-                    .iter()
-                    .map(|face| {
-                        face.iter()
-                            .map(|ring| {
-                                ring.iter()
-                                    .map(|v| {
-                                        *index.entry(*v).or_insert_with(|| {
-                                            vertices.push(*v);
-                                            vertices.len() - 1
-                                        })
-                                    })
-                                    .collect()
+        let mut indexed = |face: &[Vec<[i64; 3]>]| -> Vec<Vec<usize>> {
+            face.iter()
+                .map(|ring| {
+                    ring.iter()
+                        .map(|v| {
+                            *index.entry(*v).or_insert_with(|| {
+                                vertices.push(*v);
+                                vertices.len() - 1
                             })
-                            .collect()
-                    })
-                    .collect();
-                let mut geometry = json!(
-                    {"type": "Solid", "lod": g.lod.to_string(), "boundaries": [boundaries]}
-                );
-                if o.building && !g.kinds.is_empty() {
-                    geometry["semantics"] = semantics(&g.kinds);
-                }
-                geometry
-            })
-            .collect();
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let building = link.parent.is_none() && o.building;
+        let ground = (lod0 && building)
+            .then(|| ground_faces(&link.lower.first().unwrap_or(o).faces))
+            .filter(|faces| !faces.is_empty())
+            .map(|faces| {
+                let boundaries: Vec<_> = faces.iter().map(|f| indexed(f)).collect();
+                json!({"type": "MultiSurface", "lod": "0", "boundaries": boundaries})
+            });
+        // Lowest first; only a building has surfaces, and LOD 1 has none.
+        let solids = link.lower.iter().chain([o]).map(|g| {
+            let boundaries: Vec<_> = g.faces.iter().map(|f| indexed(f)).collect();
+            let mut geometry = json!(
+                {"type": "Solid", "lod": g.lod.to_string(), "boundaries": [boundaries]}
+            );
+            if o.building && !g.kinds.is_empty() {
+                geometry["semantics"] = semantics(&g.kinds);
+            }
+            geometry
+        });
+        let geometries: Vec<Value> = ground.into_iter().chain(solids).collect();
         let kind = match (link.parent, o.building) {
             (Some(_), _) => "BuildingInstallation",
             (None, true) => "Building",
@@ -1157,6 +1191,13 @@ pub fn validate_project(project: &Project) -> Validation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ground_faces_may_be_off_level_by_a_millimeter() {
+        let face = |z: i64| vec![vec![[0, 0, 0], [0, 100, z], [100, 100, 0], [100, 0, 0]]];
+        assert_eq!(ground_faces(&[face(MM)]).len(), 1);
+        assert!(ground_faces(&[face(MM + 1)]).is_empty());
+    }
 
     fn kind(n: [i64; 3]) -> Option<Surface> {
         classify(n.map(|c| c as f64))

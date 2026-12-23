@@ -193,6 +193,7 @@ pub fn reshape(
     points: &[Pt],
     shape: Shape,
 ) -> Result<Building> {
+    crate::check_editable(building)?;
     if points.iter().flat_map(|q| q.p).any(|v| !v.is_finite()) {
         return Err("a point of the building is not finite".into());
     }
@@ -238,17 +239,32 @@ pub(crate) fn outline(
             .ok_or("the building has no simple outline")?,
     };
 
+    let spare: Vec<f64> = region.pts.iter().map(|p| p[2]).collect();
+    let mut b = measure(r, id, outer, holes, points, spare, cells[0]);
+    (b.shape, b.iou) = (shape, iou);
+    Ok(b)
+}
+
+/// A building with the outline `outer` and `holes`: its sides, ground, roof
+/// heights and area. `spare` gives the heights when no point lies inside, and
+/// `spare_cell` the ground when nothing beside the outline is in the raster.
+/// The result is `Free` with an iou of 0 until the caller says otherwise.
+pub(crate) fn measure(
+    r: &Raster,
+    id: u32,
+    outer: Vec<V2>,
+    holes: Vec<Vec<V2>>,
+    points: &[Pt],
+    spare: Vec<f64>,
+    spare_cell: usize,
+) -> Building {
     let rings: Vec<&Vec<V2>> = std::iter::once(&outer).chain(&holes).collect();
     let inside: Vec<f64> = points
         .iter()
         .filter(|q| contains(&rings, [q.p[0] as f64, q.p[1] as f64]))
         .map(|q| q.p[2] as f64)
         .collect();
-    let mut z = if inside.is_empty() {
-        region.pts.iter().map(|p| p[2]).collect()
-    } else {
-        inside
-    };
+    let mut z = if inside.is_empty() { spare } else { inside };
     z.sort_by(f64::total_cmp);
     let area: f64 = rings.iter().map(|ring| area(ring)).sum();
 
@@ -287,23 +303,27 @@ pub(crate) fn outline(
         })
         .collect();
     if !ground.is_finite() {
-        ground = r.ground[cells[0]] as f64;
+        ground = r.ground[spare_cell] as f64;
     }
 
-    Ok(Building {
+    // A skipped footprint may have no points at all.
+    let at = |i: usize| z.get(i).copied().unwrap_or(ground);
+    Building {
         id,
-        shape,
+        shape: Shape::Free,
         sides,
         ground,
-        roof_mid: z[z.len() / 2],
-        roof_top: z[(z.len() - 1) * 95 / 100],
+        roof_mid: at(z.len() / 2),
+        roof_top: at(z.len().saturating_sub(1) * 95 / 100),
         area,
-        iou,
+        iou: 0.0,
         density: z.len() as f64 / area,
         outer,
         holes,
         dropped: None,
-    })
+        footprint: false,
+        fields: BTreeMap::new(),
+    }
 }
 
 /// One ring set with its overlap: outer, holes, iou.
