@@ -187,6 +187,17 @@ Lihat `docs/plan/v04-lod3-spec.md` bagian 1 dan 3.
 - **Mengikuti bukaan:** isi bukaan adalah instans kusen atau daun pintu di bangunan yang sama yang jangkarnya dalam 1 mm dari tengah face belakang dan arah luarnya sama (hasil kali titik > 0,99). `move_opening`, `remove_opening`, salin (`copy_openings`, juga untuk deret), dan `resize_opening` (dibangun ulang pada ukuran baru) membawanya dalam langkah undo yang sama. Push/Pull dinding tidak membawanya.
 - Kunci error: `error.part_face`, `error.part_small`, `error.part_kind`, `error.part_in_component`.
 
+### Template fasad (`facade`)
+Lihat bagian 2 rencana yang sama untuk rumusnya.
+- `FacadeSpec { floor_height, window: OpeningSpec, gap, margin, door: Option<OpeningSpec> }`, meter. `FacadePlan { floors, made, skipped, lines }`: `floors` milik dinding yang diklik, `made` termasuk pintu, `lines` garis tepi tiap bukaan (lokal proyek).
+- `plan_facade(tile, object, wall, &spec, all_walls)` tidak mengubah apa pun; `add_facade` dengan argumen sama membuat persis itu dalam satu langkah undo.
+- Pintu dipotong lebih dulu, jadi jendela yang bertumpuk dengannya dilewati. Dinding: face datar tegak, tidak lengkung, tanpa label selain dinding, dan bukan sisi ceruk bukaan. Tinggi dinding: tepi atas terendah dikurangi titik terendah.
+- Kunci error: `error.facade_none`, `error.facade_value`, `error.facade_floor`, `error.facade_limit` (lebih dari 5.000, dihitung sebelum memotong), `error.opening_small`, `error.opening_wall`.
+- Kecepatan (release, 400 bukaan pada satu kotak): rencana ±30 ms, penerapan ±130 ms. `opening::Cutter` memotong berurutan pada satu mesh dan memeriksa mesh utuh sekali di akhir.
+
+### Tool Fasad dan Komponen
+`Tool::facade(aperture, spec, all_walls)` dan `Tool::component(aperture, part, all)`; `default_parts()` memberi ketujuh komponen dengan ukuran bawaan. `set_facade`/`set_component` mengganti isian dan menghapus pratinjau; `take_notice()` mengambil laporan klik terakhir. Komponen dinding menempel ke samping seperti alat Jendela; kusen dan daun pintu butuh klik pada face belakang bukaan sejenis. `Scene::in_building(tile, object)`: Atap (`error.roof_in_building`) dan Boolean (`error.boolean_in_building`) menolak solid dalam grup bangunan, tertutup atau terbuka.
+
 ## Ceruk bukaan (`opening`, internal)
 `cut(mesh, face, recess)` memotong ceruk persegi pada dinding datar tegak dan menambahkan face belakang lalu sisi-sisinya di akhir; `find` mengenali ceruk dari face belakangnya, dan `fill` mengembalikan mesh semula. `notch` berarti ambang tepat di titik terendah dinding: tepi bawah dinding dan face bawah ikut dicoak. Hasil `cut` dan `fill` selalu lolos `check` milik `deform`. Ditolak bila sisi atau kedalaman di bawah `MIN_SIDE_M`, keluar dari dinding, berjarak di bawah `MIN_SIDE_M` dari tepi dinding atau face lain, atau (untuk `notch`) tepi bawahnya tidak bertemu satu face mendatar yang menghadap ke bawah. Tanda permukaan lengkung tidak ada di `Mesh`, jadi pemanggil yang harus menolaknya.
 

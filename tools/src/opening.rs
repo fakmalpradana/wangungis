@@ -9,6 +9,7 @@ use super::IN_PLANE;
 use super::deform::{Mesh, check, face_triangles};
 
 mod scene;
+pub(crate) use scene::curved;
 pub use scene::{OpeningKind, OpeningRef, OpeningSpec};
 #[cfg(test)]
 mod tests;
@@ -50,13 +51,13 @@ use RecessError::{Base, Failed, NotAWall, NotAnOpening, Outside, TooClose, TooSm
 
 impl Wall {
     /// `p` as (along the wall, up, into the solid).
-    fn local(&self, p: Point3) -> [f64; 3] {
+    pub(crate) fn local(&self, p: Point3) -> [f64; 3] {
         let d = p - self.origin;
         [d.dot(self.u), p.z, d.dot(self.inward)]
     }
 
     /// The point of the wall plane at `u` and height `z`.
-    fn point(&self, u: f64, z: f64) -> Point3 {
+    pub(crate) fn point(&self, u: f64, z: f64) -> Point3 {
         let p = self.origin + self.u * u;
         Point3::new(p.x, p.y, z)
     }
@@ -71,14 +72,14 @@ fn newell(mesh: &Mesh, ring: &[usize]) -> Vec3 {
 }
 
 /// Every corner of `face`, holes included.
-fn corners(mesh: &Mesh, face: usize) -> impl Iterator<Item = Point3> + '_ {
+pub(crate) fn corners(mesh: &Mesh, face: usize) -> impl Iterator<Item = Point3> + '_ {
     std::iter::once(&mesh.faces[face])
         .chain(&mesh.holes[face])
         .flatten()
         .map(|&i| mesh.positions[i])
 }
 
-fn lowest(mesh: &Mesh, face: usize) -> f64 {
+pub(crate) fn lowest(mesh: &Mesh, face: usize) -> f64 {
     corners(mesh, face)
         .map(|p| p.z)
         .fold(f64::INFINITY, f64::min)
@@ -241,130 +242,173 @@ fn sill(mesh: &Mesh, w: &Wall, face: usize, low: f64, u0: f64, u1: f64) -> Optio
 /// The wall with the recess `r` cut into `face`. The new faces are appended:
 /// the back, then the sides (sill, right, top, left; a notch has no sill).
 pub(crate) fn cut(mesh: &Mesh, face: usize, r: &Recess) -> Result<Mesh, RecessError> {
-    if ![r.u0, r.u1, r.z0, r.z1, r.depth]
-        .iter()
-        .all(|v| v.is_finite())
-    {
-        return Err(Failed);
-    }
-    let w = wall(mesh, face)?;
-    if [r.u1 - r.u0, r.z1 - r.z0, r.depth]
-        .iter()
-        .any(|&side| side < MIN_SIDE_M)
-    {
-        return Err(TooSmall);
+    let mut cutter = Cutter::new(mesh.clone());
+    cutter.cut(face, r)?;
+    cutter.finish()
+}
+
+/// Many recesses cut one after another into one mesh: each is tested against
+/// what is there as [`cut`] tests it, and the mesh as a whole once, at the end.
+pub(crate) struct Cutter {
+    pub mesh: Mesh,
+    /// The corner triangles of each face, holes not yet cut out of those of a
+    /// wall cut here: more is refused near them, never less.
+    tris: Option<Vec<Vec<[Point3; 3]>>>,
+}
+
+impl Cutter {
+    pub fn new(mesh: Mesh) -> Self {
+        Cutter { mesh, tris: None }
     }
 
-    // Inside the outline: no edge runs through the rectangle, and its middle
-    // is inside (even-odd, so holes count as outside).
-    let at = |i: usize| {
-        let [u, z, _] = w.local(mesh.positions[i]);
-        [u, z]
-    };
-    let edges: Vec<(usize, usize)> = std::iter::once(&mesh.faces[face])
-        .chain(&mesh.holes[face])
-        .flat_map(|ring| edges_of(ring))
-        .collect();
-    let (lo, hi) = ([r.u0, r.z0], [r.u1, r.z1]);
-    let shrunk = (lo.map(|v| v + IN_PLANE), hi.map(|v| v - IN_PLANE));
-    let mid = [0.5 * (r.u0 + r.u1), 0.5 * (r.z0 + r.z1)];
-    let mut inside = false;
-    for &(a, b) in &edges {
-        let (a, b) = (at(a), at(b));
-        if enters(a, b, shrunk.0, shrunk.1) {
+    /// The mesh, if it is still one sound closed solid.
+    pub fn finish(self) -> Result<Mesh, RecessError> {
+        // The last word on crossing, whatever the tests in `cut` let through.
+        check(&self.mesh).map_err(|_| Failed)?;
+        Ok(self.mesh)
+    }
+
+    /// [`cut`] without the check of the whole mesh. A refusal changes nothing,
+    /// but [`Failed`] may leave the mesh broken.
+    pub fn cut(&mut self, face: usize, r: &Recess) -> Result<(), RecessError> {
+        if ![r.u0, r.u1, r.z0, r.z1, r.depth]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return Err(Failed);
+        }
+        let mesh = &self.mesh;
+        let w = wall(mesh, face)?;
+        if [r.u1 - r.u0, r.z1 - r.z0, r.depth]
+            .iter()
+            .any(|&side| side < MIN_SIDE_M)
+        {
+            return Err(TooSmall);
+        }
+
+        // Inside the outline: no edge runs through the rectangle, and its middle
+        // is inside (even-odd, so holes count as outside).
+        let at = |i: usize| {
+            let [u, z, _] = w.local(mesh.positions[i]);
+            [u, z]
+        };
+        let edges: Vec<(usize, usize)> = std::iter::once(&mesh.faces[face])
+            .chain(&mesh.holes[face])
+            .flat_map(|ring| edges_of(ring))
+            .collect();
+        let (lo, hi) = ([r.u0, r.z0], [r.u1, r.z1]);
+        let shrunk = (lo.map(|v| v + IN_PLANE), hi.map(|v| v - IN_PLANE));
+        let mid = [0.5 * (r.u0 + r.u1), 0.5 * (r.z0 + r.z1)];
+        let mut inside = false;
+        for &(a, b) in &edges {
+            let (a, b) = (at(a), at(b));
+            if enters(a, b, shrunk.0, shrunk.1) {
+                return Err(Outside);
+            }
+            if (a[1] > mid[1]) != (b[1] > mid[1])
+                && mid[0] < a[0] + (mid[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            {
+                inside = !inside;
+            }
+        }
+        if !inside {
             return Err(Outside);
         }
-        if (a[1] > mid[1]) != (b[1] > mid[1])
-            && mid[0] < a[0] + (mid[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+
+        let low = lowest(mesh, face);
+        let sill = if r.notch {
+            // Exactly: the lowest height is used as is, so no new one is made.
+            if (r.z0 - low).abs() > 0.0 {
+                return Err(Base);
+            }
+            Some(sill(mesh, &w, face, low, r.u0, r.u1).ok_or(Base)?)
+        } else {
+            None
+        };
+        let cut_edge = sill.as_ref().map(|s| (s.a, s.b));
+        if edges
+            .iter()
+            .any(|&(a, b)| Some((a, b)) != cut_edge && distance(at(a), at(b), lo, hi) < MIN_SIDE_M)
         {
-            inside = !inside;
+            return Err(TooClose);
         }
-    }
-    if !inside {
-        return Err(Outside);
-    }
 
-    let low = lowest(mesh, face);
-    let sill = if r.notch {
-        // Exactly: the lowest height is used as is, so no new one is made.
-        if (r.z0 - low).abs() > 0.0 {
-            return Err(Base);
+        // No other face near the recess. Out of the wall, and under a notch, the
+        // box is widened only enough not to miss a face that touches it.
+        let under = if r.notch { IN_PLANE } else { MIN_SIDE_M };
+        let near = (
+            [r.u0 - MIN_SIDE_M, r.z0 - under, -IN_PLANE],
+            [r.u1 + MIN_SIDE_M, r.z1 + MIN_SIDE_M, r.depth + MIN_SIDE_M],
+        );
+        let below = sill.as_ref().map(|s| s.below.0);
+        if self.tris.is_none() {
+            let corners = |tris: Vec<[usize; 3]>| {
+                tris.into_iter()
+                    .map(|t| t.map(|i| mesh.positions[i]))
+                    .collect()
+            };
+            let all = face_triangles(mesh).map_err(|_| Failed)?;
+            self.tris = Some(all.into_iter().map(corners).collect());
         }
-        Some(sill(mesh, &w, face, low, r.u0, r.u1).ok_or(Base)?)
-    } else {
-        None
-    };
-    let cut_edge = sill.as_ref().map(|s| (s.a, s.b));
-    if edges
-        .iter()
-        .any(|&(a, b)| Some((a, b)) != cut_edge && distance(at(a), at(b), lo, hi) < MIN_SIDE_M)
-    {
-        return Err(TooClose);
-    }
-
-    // No other face near the recess. Out of the wall, and under a notch, the
-    // box is widened only enough not to miss a face that touches it.
-    let under = if r.notch { IN_PLANE } else { MIN_SIDE_M };
-    let near = (
-        [r.u0 - MIN_SIDE_M, r.z0 - under, -IN_PLANE],
-        [r.u1 + MIN_SIDE_M, r.z1 + MIN_SIDE_M, r.depth + MIN_SIDE_M],
-    );
-    let below = sill.as_ref().map(|s| s.below.0);
-    let tris = face_triangles(mesh).map_err(|_| Failed)?;
-    if tris.iter().enumerate().any(|(f, tris)| {
-        f != face
-            && Some(f) != below
-            && tris
-                .iter()
-                .any(|t| meets_box(t.map(|i| w.local(mesh.positions[i])), near.0, near.1))
-    }) {
-        return Err(TooClose);
-    }
-
-    let mut out = mesh.clone();
-    // Corners: front then back, each counter-clockwise from outside, starting
-    // at the low `u` end of the sill.
-    let first = out.positions.len();
-    let front = [0, 1, 2, 3].map(|k| first + k);
-    let back = [0, 1, 2, 3].map(|k| first + 4 + k);
-    let mut points =
-        [(r.u0, r.z0), (r.u1, r.z0), (r.u1, r.z1), (r.u0, r.z1)].map(|(u, z)| w.point(u, z));
-    if let Some(s) = &sill {
-        // On the edge's own line, so that the wall stays closed to the floor.
-        let (a, b) = (mesh.positions[s.a], mesh.positions[s.b]);
-        let (ua, ub) = (at(s.a)[0], at(s.b)[0]);
-        for (k, u) in [(0, r.u0), (1, r.u1)] {
-            let t = (u - ua) / (ub - ua);
-            points[k] = a + (b - a) * t;
+        let tris = self.tris.as_ref().ok_or(Failed)?;
+        if tris.iter().enumerate().any(|(f, tris)| {
+            f != face
+                && Some(f) != below
+                && tris
+                    .iter()
+                    .any(|t| meets_box(t.map(|p| w.local(p)), near.0, near.1))
+        }) {
+            return Err(TooClose);
         }
-    }
-    out.positions.extend(points);
-    out.positions.extend(points.map(|p| p + w.inward * r.depth));
 
-    let [f0, f1, f2, f3] = front;
-    let [b0, b1, ..] = back;
-    match &sill {
-        None => out.holes[face].push(vec![f0, f3, f2, f1]),
-        Some(s) => {
-            let (_, _, i) = running(mesh, s.a, s.b).ok_or(Failed)?;
-            out.faces[face].splice(i + 1..i + 1, [f0, f3, f2, f1]);
-            let (f, ring) = s.below;
-            let (_, _, i) = running(mesh, s.b, s.a).ok_or(Failed)?;
-            ring_mut(&mut out, f, ring).splice(i + 1..i + 1, [f1, b1, b0, f0]);
+        let out = &mut self.mesh;
+        // Corners: front then back, each counter-clockwise from outside, starting
+        // at the low `u` end of the sill.
+        let first = out.positions.len();
+        let front = [0, 1, 2, 3].map(|k| first + k);
+        let back = [0, 1, 2, 3].map(|k| first + 4 + k);
+        let mut points =
+            [(r.u0, r.z0), (r.u1, r.z0), (r.u1, r.z1), (r.u0, r.z1)].map(|(u, z)| w.point(u, z));
+        if let Some(s) = &sill {
+            // On the edge's own line, so that the wall stays closed to the floor.
+            let (a, b) = (out.positions[s.a], out.positions[s.b]);
+            let (ua, ub) = (w.local(a)[0], w.local(b)[0]);
+            for (k, u) in [(0, r.u0), (1, r.u1)] {
+                let t = (u - ua) / (ub - ua);
+                points[k] = a + (b - a) * t;
+            }
         }
+        out.positions.extend(points);
+        out.positions.extend(points.map(|p| p + w.inward * r.depth));
+
+        let [f0, f1, f2, f3] = front;
+        let [b0, b1, ..] = back;
+        match &sill {
+            None => out.holes[face].push(vec![f0, f3, f2, f1]),
+            Some(s) => {
+                let (_, _, i) = running(out, s.a, s.b).ok_or(Failed)?;
+                out.faces[face].splice(i + 1..i + 1, [f0, f3, f2, f1]);
+                let (f, ring) = s.below;
+                let (_, _, i) = running(out, s.b, s.a).ok_or(Failed)?;
+                ring_mut(out, f, ring).splice(i + 1..i + 1, [f1, b1, b0, f0]);
+            }
+        }
+        let sides = (usize::from(r.notch)..4).map(|k| {
+            let n = (k + 1) % 4;
+            vec![front[k], front[n], back[n], back[k]]
+        });
+        let from = out.from[face];
+        for new in std::iter::once(back.to_vec()).chain(sides) {
+            if let Some(tris) = &mut self.tris {
+                let p = |k: usize| out.positions[new[k]];
+                tris.push(vec![[p(0), p(1), p(2)], [p(0), p(2), p(3)]]);
+            }
+            out.faces.push(new);
+            out.holes.push(Vec::new());
+            out.from.push(from);
+        }
+        Ok(())
     }
-    let sides = (usize::from(r.notch)..4).map(|k| {
-        let n = (k + 1) % 4;
-        vec![front[k], front[n], back[n], back[k]]
-    });
-    for new in std::iter::once(back.to_vec()).chain(sides) {
-        out.faces.push(new);
-        out.holes.push(Vec::new());
-        out.from.push(mesh.from[face]);
-    }
-    // The last word on crossing, whatever the tests above let through.
-    check(&out).map_err(|_| Failed)?;
-    Ok(out)
 }
 
 /// An existing recess: what [`cut`] added, found again from its back face.
@@ -490,6 +534,11 @@ fn opening(mesh: &Mesh, back: usize) -> Option<Opening> {
         points: front.into_iter().chain(b).collect(),
         below,
     })
+}
+
+/// The back and the sides of the recess behind `back`.
+pub(crate) fn recess_faces(mesh: &Mesh, back: usize) -> Option<Vec<usize>> {
+    opening(mesh, back).map(|o| o.faces)
 }
 
 /// The wall face and size of the recess whose back face is `back`.

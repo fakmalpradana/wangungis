@@ -44,6 +44,8 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - File > Check model: geometry check with val3dity error codes, re-checked after each edit while the window is open
 
 **Windows and doors (LOD3)**
+- Facade tool: rows of windows and a door on one wall or all walls, from a few sizes or a preset
+- Component library: window frames, door leaves, balconies, canopies, sills, cornices and columns
 - Window and Door tools: click a flat vertical wall to cut the opening, type `width;height;sill;depth` to size it
 - Select an opening to move, copy (`3x` for a row) or delete it on its wall
 

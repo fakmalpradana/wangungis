@@ -92,7 +92,7 @@ fn refusal(e: RecessError) -> EditError {
 }
 
 /// A face that belongs to a curved surface, which [`Mesh`] does not tell.
-fn curved(object: &Object, face: FaceId) -> bool {
+pub(crate) fn curved(object: &Object, face: FaceId) -> bool {
     let Some(f) = object.faces().get(face) else {
         return false;
     };

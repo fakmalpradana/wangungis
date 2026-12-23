@@ -2631,6 +2631,132 @@ fn a_window_through_the_app() {
     assert_eq!(d.counts(), before);
 }
 
+/// The Facade and component library tools through the app: both from the
+/// toolbar, a preset, the outlines under the pointer, a click, undo; frames in
+/// every window, a balcony, a column on the ground.
+#[test]
+fn a_facade_and_components_through_the_app() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("8;4");
+    d.letter(K::P, "p");
+    d.click([5.0, 4.0, 0.0]);
+    d.value("3");
+    let plain = d.counts();
+    assert_eq!(plain, (1, 12));
+
+    let button = d.button(t("toolbar.facade")).center();
+    d.click_at(button);
+    assert!(d.app.tool.same_kind(&facade::facade_tool(0.0)));
+    d.frame(vec![]);
+    let button = d.button(t("facade.office")).center();
+    d.click_at(button);
+    assert_eq!(
+        d.app.tool.facade_settings(),
+        Some((facade::preset(1), false))
+    );
+    let button = d.button(t("facade.house")).center();
+    d.click_at(button);
+    assert_eq!(
+        d.app.tool.facade_settings(),
+        Some((facade::preset(0), false))
+    );
+    d.hover([4.0, 2.0, 1.0]);
+    // Three columns, the middle one behind the door.
+    assert_eq!(
+        d.app.tool.preview().lines.len(),
+        12,
+        "{}",
+        d.app.tool.hint()
+    );
+    assert_eq!(
+        d.app.tool.hint(),
+        tf("tool.hint.facade_plan", &[&1, &3, &1])
+    );
+    assert_eq!(d.counts(), plain, "hovering changes nothing");
+    d.dump("facade-plan");
+    d.click([4.0, 2.0, 1.0]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.notice, Some(tf("status.facade_made", &[&3, &1])));
+    let fronted = d.counts();
+    assert!(fronted.1 > plain.1);
+    d.app.undo();
+    assert_eq!(d.counts(), plain);
+    d.app.redo();
+    assert_eq!(d.counts(), fronted);
+
+    let button = d.button(t("toolbar.parts")).center();
+    d.click_at(button);
+    assert!(d.app.tool.same_kind(&facade::parts_tool(0.0)));
+    // A frame wants a window, not the bare wall.
+    d.hover([4.7, 2.0, 1.5]);
+    assert!(d.app.tool.preview().lines.is_empty());
+    assert_eq!(
+        d.app.tool.hint(),
+        tf("error.unsupported", &[&t("error.part_needs_window")])
+    );
+    d.app.parts.all_openings = true;
+    d.app.settings_changed();
+    let instances = |d: &Driver| {
+        let docs = d.app.scene.project().tiles.values();
+        docs.map(|doc| doc.instance_ids().len()).sum::<usize>()
+    };
+    d.hover([3.4, 2.0, 1.5]);
+    assert!(
+        !d.app.tool.preview().lines.is_empty(),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([3.4, 2.0, 1.5]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.notice, Some(tf("status.parts_fitted", &[&2])));
+    assert_eq!(instances(&d), 2);
+
+    d.app.parts.picked = 2;
+    d.app.settings_changed();
+    d.hover([4.7, 2.0, 2.6]);
+    assert!(
+        !d.app.tool.preview().lines.is_empty(),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([4.7, 2.0, 2.6]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(instances(&d), 3);
+
+    d.app.parts.picked = 6;
+    d.app.settings_changed();
+    d.hover([11.0, 1.0, 0.0]);
+    assert!(
+        !d.app.tool.preview().lines.is_empty(),
+        "{}",
+        d.app.tool.hint()
+    );
+    d.click([11.0, 1.0, 0.0]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(instances(&d), 4);
+    let names: Vec<String> = d.app.outline_rows.iter().map(|r| r.name.clone()).collect();
+    assert!(names.iter().any(|n| n == t("part.column")), "{names:?}");
+    d.dump("components");
+    d.shot("components", SCREEN);
+
+    // What was set is there when the tool is taken again.
+    d.app.switch_tool(facade::parts_tool);
+    assert_eq!(
+        d.app.tool.component_settings().unwrap().0.as_str(),
+        "column"
+    );
+    for _ in 0..3 {
+        d.app.undo();
+    }
+    assert_eq!(instances(&d), 0);
+    assert_eq!(d.counts(), fronted);
+}
+
 #[test]
 fn delete_a_window_through_the_app() {
     use egui::Key as K;

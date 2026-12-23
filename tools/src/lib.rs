@@ -10,6 +10,8 @@
 mod building;
 pub use building::PartPlace;
 mod deform;
+mod facade;
+pub use facade::{FacadePlan, FacadeSpec};
 mod opening;
 pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
@@ -18,7 +20,7 @@ pub mod tool;
 pub mod vcb;
 
 pub use kernel::BooleanOp;
-pub use wangungis_lod::RoofKind;
+pub use wangungis_lod::{Leaf, Panes, Part, RoofKind, Section};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -221,6 +223,22 @@ fn node_kind(node: NodeId) -> &'static str {
         NodeId::Group(_) => t("outline.group"),
         NodeId::Instance(_) => t("outline.component"),
     }
+}
+
+/// The translated kind of a library part.
+fn part_kind_name(doc: &Document, i: kernel::InstanceId) -> Option<&'static str> {
+    Some(t(
+        match building::part_name(doc, kernel::EntityRef::Instance(i))? {
+            "window_frame" => "part.window_frame",
+            "door_leaf" => "part.door_leaf",
+            "balcony" => "part.balcony",
+            "canopy" => "part.canopy",
+            "sill" => "part.sill",
+            "cornice" => "part.cornice",
+            "column" => "part.column",
+            _ => return None,
+        },
+    ))
 }
 
 /// The name given to `node` itself.
@@ -1726,7 +1744,9 @@ impl Scene {
         let doc = self.project.tiles.get(&tile);
         let named = doc.and_then(|doc| {
             own_name(doc, node).or_else(|| match node {
-                NodeId::Instance(i) => doc.component_name(doc.instance_def(i)?),
+                NodeId::Instance(i) => {
+                    part_kind_name(doc, i).or_else(|| doc.component_name(doc.instance_def(i)?))
+                }
                 _ => None,
             })
         });
@@ -3134,13 +3154,16 @@ impl Scene {
         ridge_h: f64,
         overhang: f64,
     ) -> Result<ObjectId, EditError> {
-        if self.session().is_some() {
-            return Err(EditError::OutOfScope);
-        }
         if kind != RoofKind::Flat && !(ridge_h.is_finite() && ridge_h > 0.0) {
             return Err(EditError::Unsupported("error.roof_height"));
         }
         let node = NodeId::Object(object);
+        if self.in_building(key, object) {
+            return Err(EditError::Unsupported("error.roof_in_building"));
+        }
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
         self.check_nodes(key, &[node])?;
         let doc = self.project.tiles.get(&key).ok_or(EditError::OutOfScope)?;
         if !doc.top_level_nodes().contains(&node) || !node_visible(doc, node) {
@@ -3286,6 +3309,9 @@ impl Scene {
         b: (TileKey, ObjectId),
         op: BooleanOp,
     ) -> Result<ObjectId, EditError> {
+        if self.in_building(a.0, a.1) || self.in_building(b.0, b.1) {
+            return Err(EditError::Unsupported("error.boolean_in_building"));
+        }
         if self.session().is_some() {
             return Err(EditError::OutOfScope);
         }
