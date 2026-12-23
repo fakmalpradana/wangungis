@@ -42,6 +42,7 @@ lod/         atap LOD2, fit atap ke titik, bagian LOD3, semantik permukaan
 account/     klien akun dan lisensi luring (ADR-015)
 pointcloud/  impor LAS dan LAZ, cache, potong kotak
 geo/         CRS: Crs (EPSG/WKT), Transformer, zona UTM, pencarian EPSG (ADR-012)
+automodel/   alat baris perintah: bangunan LOD1–3 dari point cloud terklasifikasi (binary `wangungis-automodel`)
 ui/          aplikasi eframe: toolbar, ikon, VCB, menu, font, smoke test; binary `wangungis`
 docs/        adr/, plan/, research/, sessions/, user/
 scripts/     validate_lod.py

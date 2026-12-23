@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["i18n", "scene", "render", "tools", "io", "pointcloud", "geo", "lod", "account", "ui"]
+members = ["i18n", "scene", "render", "tools", "io", "pointcloud", "geo", "lod", "account", "automodel", "ui"]
 
 [workspace.package]
 version = "0.4.0"
