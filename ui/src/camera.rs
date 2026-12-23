@@ -88,14 +88,35 @@ impl Orbit {
         self.distance = (self.distance * 0.9f64.powf(steps as f64)).clamp(0.1, 1e6);
     }
 
+    /// Zoom by `steps` toward the point seen at view depth `depth` along `dir`, a
+    /// direction from [`Orbit::ray`] (its forward part is 1): that point keeps its
+    /// pixel. Without a `depth`, the point on the view plane through the target.
+    /// The target moves to that point's depth, so `distance` stays the distance to
+    /// what is under the cursor. At a limit the eye does not move.
+    pub fn zoom_toward(&mut self, steps: f32, dir: [f64; 3], depth: Option<f64>) {
+        let eye = self.eye();
+        let from = depth.unwrap_or(self.distance).clamp(0.1, 1e6);
+        self.distance = from;
+        self.zoom(steps);
+        let (b, to) = (self.back(), self.distance);
+        self.target = std::array::from_fn(|k| eye[k] + dir[k] * (from - to) - b[k] * to);
+    }
+
+    /// Keeps the far plane behind the box `lo..hi`, the whole model.
+    pub fn cover(&mut self, lo: [f64; 3], hi: [f64; 3]) {
+        let center = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+        let r = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
+        self.scene = Some((center, r));
+    }
+
     /// Zoom extents: the bounding sphere of `lo..hi` fits the narrower of the
     /// vertical and horizontal fields of view.
     pub fn fit(&mut self, lo: [f64; 3], hi: [f64; 3], aspect: f32) {
-        self.target = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
-        let r = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
+        self.cover(lo, hi);
+        let (center, r) = self.scene.unwrap_or_default();
+        self.target = center;
         let half = ((FOVY as f64 / 2.0).tan() * (aspect as f64).min(1.0)).atan();
         self.distance = (r.max(1.0) / half.sin() * 1.1).clamp(0.1, 1e6);
-        self.scene = Some((self.target, r));
     }
 
     /// The ray through a viewport point: `(x, y)` in `w` x `h` units, origin
@@ -367,6 +388,84 @@ mod tests {
         assert_eq!(o.distance, 0.1);
         o.zoom(-10_000.0);
         assert_eq!(o.distance, 1e6);
+    }
+
+    /// Uniform in `lo..hi`, from a fixed sequence.
+    fn random(seed: &mut u64, lo: f64, hi: f64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        lo + (hi - lo) * (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn zoom_toward_keeps_the_point_under_the_cursor() {
+        let (w, h) = (800.0f32, 600.0f32);
+        let seed = &mut 7u64;
+        for _ in 0..2000 {
+            let mut o = Orbit {
+                target: std::array::from_fn(|_| random(seed, -700.0, 700.0)),
+                distance: random(seed, 0.5, 3000.0),
+                yaw: random(seed, -3.2, 3.2),
+                pitch: random(seed, -PITCH_LIMIT, PITCH_LIMIT),
+                scene: None,
+            };
+            let (x, y) = (random(seed, 0.0, 800.0), random(seed, 0.0, 600.0));
+            let (eye, dir) = o.ray(x as f32, y as f32, w, h);
+            let depth = random(seed, 0.5, 3000.0);
+            let p: [f64; 3] = std::array::from_fn(|k| eye[k] + dir[k] * depth);
+            let steps = random(seed, -8.0, 8.0) as f32;
+            o.zoom_toward(steps, dir, Some(depth));
+            let c = ndc(&o.camera(w / h), p);
+            let (sx, sy) = ((c[0] + 1.0) / 2.0 * w as f64, (1.0 - c[1]) / 2.0 * h as f64);
+            assert!(
+                (sx - x).abs() < 0.05 && (sy - y).abs() < 0.05,
+                "({x}, {y}) went to ({sx}, {sy}), {o:?}"
+            );
+            // The distance is the depth of that point, scaled like the way to it.
+            let want = depth * 0.9f64.powf(steps as f64);
+            assert!((o.distance - want.clamp(0.1, 1e6)).abs() < 1e-6 * want);
+        }
+    }
+
+    #[test]
+    fn zoom_toward_does_not_drift_at_a_limit() {
+        for (limit, steps) in [(0.1, 3.0), (1e6, -3.0)] {
+            let mut o = Orbit::default();
+            let (_, dir) = o.ray(700.0, 100.0, 800.0, 600.0);
+            let eye = o.eye();
+            for _ in 0..50 {
+                o.zoom_toward(steps, dir, Some(limit));
+            }
+            assert_eq!(o.distance, limit);
+            assert!(dist(o.eye(), eye) < 1e-6, "{limit}: {:?}", o.eye());
+        }
+    }
+
+    /// The thing under the cursor is reached, not the depth of the old target.
+    #[test]
+    fn zoom_toward_reaches_a_point_far_off_centre() {
+        let (w, h) = (800.0f32, 600.0f32);
+        let mut o = Orbit {
+            distance: 1500.0,
+            yaw: -std::f64::consts::FRAC_PI_2,
+            pitch: 0.6,
+            ..Orbit::default()
+        };
+        let p = [500.0, 100.0, 3.0];
+        // Start somewhere close to another thing: the old distance is small.
+        o.distance = 20.0;
+        o.target = [0.0, -100.0, 0.0];
+        let back = o.back();
+        for _ in 0..200 {
+            let eye = o.eye();
+            let v: [f64; 3] = std::array::from_fn(|k| p[k] - eye[k]);
+            let depth = -(0..3).map(|k| v[k] * back[k]).sum::<f64>();
+            let dir = v.map(|x| x / depth);
+            o.zoom_toward(1.0, dir, Some(depth));
+        }
+        assert!(dist(o.eye(), p) < 1.0, "{}", dist(o.eye(), p));
+        assert!(o.camera(w / h).near < 0.01);
     }
 
     /// All 8 box corners land inside the clip volume, portrait and landscape,

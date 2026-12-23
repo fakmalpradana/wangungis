@@ -1480,6 +1480,8 @@ impl App {
             Open(TileKey, NodeId),
             Visible(TileKey, NodeId, bool),
             Rename,
+            /// The row's node, or what is picked already.
+            Zoom(Option<(TileKey, NodeId)>),
         }
         let mut action = None;
         egui::CollapsingHeader::new(t("panel.outliner"))
@@ -1516,6 +1518,12 @@ impl App {
                                     row.name.clone()
                                 };
                                 let line = ui.selectable_label(held, text);
+                                line.context_menu(|ui| {
+                                    if ui.button(t("menu.zoom_selection")).clicked() {
+                                        action = Some(Action::Zoom(Some((row.tile, row.top))));
+                                        ui.close();
+                                    }
+                                });
                                 if line.double_clicked() {
                                     action = Some(Action::Open(row.tile, row.top));
                                 } else if line.clicked() {
@@ -1535,6 +1543,15 @@ impl App {
                         action = Some(Action::Rename);
                     }
                 });
+                if ui
+                    .add_enabled(
+                        self.has_selection(),
+                        egui::Button::new(t("menu.zoom_selection")),
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::Zoom(None));
+                }
             });
         match action {
             Some(Action::Toggle(tile, node)) => self.outline_toggle(tile, node),
@@ -1546,6 +1563,12 @@ impl App {
             Some(Action::Rename) => {
                 let name = std::mem::take(&mut self.outline_rename);
                 self.rename_picked(&name);
+            }
+            Some(Action::Zoom(row)) => {
+                if let Some((tile, top)) = row {
+                    self.outline_pick(tile, top);
+                }
+                self.zoom_selection();
             }
             None => {}
         }
@@ -1771,6 +1794,7 @@ impl App {
             Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => {}
             Action::Tool(i) => self.switch_tool(TOOLS[i].2),
             Action::ZoomExtents => self.fit_pending = true,
+            Action::ZoomSelection => self.zoom_selection(),
             Action::ShowLod(lod) => self.show_lod_all((lod > 0).then_some(lod)),
             Action::ResetToolbar => self.set_toolbar(Default::default()),
             Action::View(i) => {
@@ -1828,6 +1852,7 @@ impl App {
             redo: typing || (editing && self.scene.can_redo()),
             delete: editing && !typing && (picked || self.selected_opening().is_some()),
             group: editing && !typing && (picked || drawing),
+            zoom_selection: free && self.has_selection(),
         }
     }
 
@@ -1903,6 +1928,75 @@ impl App {
             )),
             (a, b) => a.or(b),
         }
+    }
+
+    /// Whether Select holds something. Asked every frame, so it measures nothing.
+    fn has_selection(&self) -> bool {
+        self.tool.picked_nodes().is_some()
+            || self.tool.selected().is_some()
+            || self.selected_opening().is_some()
+    }
+
+    /// The box around what is picked, hidden or not: whole things, else the face,
+    /// region, window or door. Project-local.
+    fn selection_bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let mut found: Option<([f64; 3], [f64; 3])> = None;
+        let mut add = |p: Point3| {
+            let p = [p.x, p.y, p.z];
+            let (lo, hi) = found.get_or_insert((p, p));
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        };
+        if let Some((tile, nodes)) = self.tool.picked_nodes() {
+            // Not the outline the view draws: that one stops at a few thousand lines.
+            let doc = self.scene.project().tiles.get(&tile)?;
+            let c = tile.center();
+            let mut object = |o, pose: Option<&kernel::Transform>| {
+                let Some(object) = doc.object(o) else { return };
+                for edge in object.edges().keys() {
+                    let Some((a, b)) = object.edge_endpoints(edge) else {
+                        continue;
+                    };
+                    for p in [a, b] {
+                        let p = pose.map_or(p, |t| t.apply_point(p));
+                        add(Point3::new(p.x + c[0], p.y + c[1], p.z + c[2]));
+                    }
+                }
+            };
+            for node in nodes {
+                for o in doc.leaf_objects_under(node) {
+                    object(o, None);
+                }
+                for i in doc.leaf_instances_under(node) {
+                    let (Some(def), Some(pose)) = (doc.instance_def(i), doc.instance_pose(i))
+                    else {
+                        continue;
+                    };
+                    for (member, local) in doc.expanded_def_placements(def) {
+                        object(member, Some(&local.then(&pose)));
+                    }
+                }
+            }
+        } else if self.has_selection() {
+            // Select draws the outline of just what it holds.
+            for &(a, b) in &self.tool.preview().lines {
+                add(a);
+                add(b);
+            }
+        }
+        found
+    }
+
+    /// Frames what is picked, seen from the same side. Nothing picked: nothing.
+    fn zoom_selection(&mut self) {
+        let (Some((lo, hi)), Some(view)) = (self.selection_bounds(), &self.view) else {
+            return;
+        };
+        let aspect = view.size[0] as f32 / view.size[1] as f32;
+        self.orbit.fit(lo, hi, aspect);
+        self.camera_moved();
     }
 
     /// Keys and typed text, unless a text box has them.
@@ -2051,6 +2145,9 @@ impl App {
             K::ArrowLeft => self.feed(Input::LockAxis(Axis::Y)),
             K::ArrowUp => self.feed(Input::LockAxis(Axis::Z)),
             K::ArrowDown => self.feed(Input::LockNormal),
+            K::Z if m.shift_only() && self.typed.is_empty() => {
+                self.apply(ctx, Action::ZoomSelection)
+            }
             // The Roof tool reads these letters as the roof kind.
             K::F | K::S | K::G | K::H | K::M
                 if self.typed.is_empty() && self.tool.roof_kind().is_some() =>
@@ -2211,6 +2308,10 @@ impl App {
         let Some(size) = self.view.as_ref().map(|v| v.size) else {
             return;
         };
+        // The far plane stays behind the whole model, whatever the camera is close to.
+        if let Some((lo, hi)) = self.bounds() {
+            self.orbit.cover(lo, hi);
+        }
         let cam = self.orbit.camera(size[0] as f32 / size[1] as f32);
         self.update_clouds(&cam, size);
         let Some(v) = &self.view else { return };
@@ -2644,6 +2745,12 @@ fn wangun_path(source: &std::path::Path) -> std::path::PathBuf {
     };
     name.push(".wangun");
     name.into()
+}
+
+/// The snap cone tracks the view: SNAP_REACH units at any window height.
+fn aperture(viewport_h: f32) -> f64 {
+    let t = (camera::FOVY as f64 / 2.0).tan();
+    (2.0 * t * SNAP_REACH as f64 / viewport_h.max(1.0) as f64).atan()
 }
 
 /// Tile center plus that tile's own bounds (`TileMesh::bounds`).
@@ -3744,8 +3851,8 @@ impl App {
     }
 
     /// Middle-drag, or Alt + left-drag on a trackpad: orbit; with Shift: pan.
-    /// Scroll: zoom. The plain left button belongs to the tool, and Alt pressed
-    /// during a box selection does not take it over.
+    /// Scroll: zoom toward what is under the cursor. The plain left button belongs to
+    /// the tool, and Alt pressed during a box selection does not take it over.
     fn navigate(&mut self, ui: &egui::Ui, resp: &egui::Response, size: egui::Vec2) {
         let m = ui.input(|i| i.modifiers);
         let held = resp.dragged_by(egui::PointerButton::Middle)
@@ -3760,13 +3867,34 @@ impl App {
             }
             self.camera_moved();
         }
-        if resp.hovered() {
+        if let Some(at) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
-                self.orbit.zoom(scroll / 50.0);
+                let at = at - resp.rect.min;
+                let (eye, dir) = self.orbit.ray(at.x, at.y, size.x, size.y);
+                let depth = self.depth_under(eye, dir, size.y);
+                self.orbit.zoom_toward(scroll / 50.0, dir, depth);
                 self.camera_moved();
             }
         }
+    }
+
+    /// How far ahead of the eye the face or cloud point on the ray is; `dir` is from
+    /// [`Orbit::ray`].
+    fn depth_under(&mut self, eye: [f64; 3], dir: [f64; 3], viewport_h: f32) -> Option<f64> {
+        let ray = PickRay {
+            origin: Point3::new(eye[0], eye[1], eye[2]),
+            direction: Vec3::new(dir[0], dir[1], dir[2]),
+        };
+        // `dir` is 1 ahead and this long.
+        let len = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let face = self.scene.pick_face(&ray).map(|h| h.depth / len);
+        let cloud = self.scene.cloud_under(ray, aperture(viewport_h)).map(|h| {
+            let p = h.snap.position;
+            let to = [p.x - eye[0], p.y - eye[1], p.z - eye[2]];
+            (0..3).map(|k| to[k] * dir[k]).sum::<f64>() / (len * len)
+        });
+        face.into_iter().chain(cloud).reduce(f64::min)
     }
 
     /// The same pixel now means another ray, and the marker another size.
@@ -3778,10 +3906,7 @@ impl App {
     /// Feeds the tool. Returns whether it got anything.
     fn pointer_input(&mut self, resp: &egui::Response, rect: egui::Rect, size: egui::Vec2) -> bool {
         let mut fed = false;
-        // The cone tracks the view: SNAP_REACH units at any window height.
-        let t = (camera::FOVY as f64 / 2.0).tan();
-        self.tool
-            .set_aperture((2.0 * t * SNAP_REACH as f64 / size.y.max(1.0) as f64).atan());
+        self.tool.set_aperture(aperture(size.y));
         let ray_at = |orbit: &Orbit, p: egui::Pos2| {
             let (eye, dir) = orbit.ray(p.x - rect.min.x, p.y - rect.min.y, size.x, size.y);
             PickRay {

@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "แก้ไขเนื้อหา",
   "toolbar.leave": "ออก (Esc)",
   "toolbar.zoom_extents": "ซูมพอดีทั้งหมด",
+  "menu.zoom_selection": "ซูมไปยังที่เลือก (Shift+Z)",
   "toolbar.group_select": "เลือก",
   "toolbar.group_draw": "วาด",
   "toolbar.group_modify": "แก้ไข",

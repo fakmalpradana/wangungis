@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "Editar contenido",
   "toolbar.leave": "Salir (Esc)",
   "toolbar.zoom_extents": "Ajustar a la vista",
+  "menu.zoom_selection": "Zoom a la selección (Shift+Z)",
   "toolbar.group_select": "Seleccionar",
   "toolbar.group_draw": "Dibujar",
   "toolbar.group_modify": "Modificar",

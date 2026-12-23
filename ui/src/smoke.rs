@@ -6580,3 +6580,187 @@ fn a_row_of_windows_a_canopy_and_a_sill_survive_reopening() {
     assert_eq!(d.counts(), full);
     check(&mut d);
 }
+
+/// Zoom to selection and scroll zoom in a model with things far apart.
+#[test]
+fn zoom_to_selection_and_toward_the_cursor() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    let building = |x: f64, y: f64| wangungis_tools::Prism {
+        outer: vec![[x, y], [x + 10.0, y], [x + 10.0, y + 10.0], [x, y + 10.0]],
+        holes: vec![],
+        height: 8.0,
+        attrs: vec![],
+    };
+    d.app
+        .scene
+        .add_footprints(&[building(0.0, 0.0), building(500.0, -500.0)])
+        .unwrap();
+    d.app.sync_edits();
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let corners = |lo: [f64; 2]| {
+        (0..8).map(move |i| {
+            [
+                lo[0] + 10.0 * (i & 1) as f64,
+                lo[1] + 10.0 * (i >> 1 & 1) as f64,
+                8.0 * (i >> 2 & 1) as f64,
+            ]
+        })
+    };
+    let (a, b) = ([0.0, 0.0], [500.0, -500.0]);
+    let span = |d: &Driver, lo| {
+        corners(lo)
+            .map(|p| egui::Rect::from_min_size(d.pixel(p), egui::Vec2::ZERO))
+            .reduce(|x, y| x.union(y))
+            .unwrap()
+    };
+
+    // Nothing picked: off in the menu, and the key does nothing.
+    let overview = d.app.orbit;
+    assert!(!d.app.menu_state(&ctx).zoom_selection);
+    d.key_with(K::Z, egui::Modifiers::SHIFT);
+    assert_eq!(d.app.orbit, overview);
+    let below_list = d.button(t("menu.zoom_selection")).center();
+    d.click_at(below_list);
+    assert_eq!(d.app.orbit, overview);
+
+    d.key(K::Space);
+    d.click([5.0, 5.0, 8.0]);
+    assert_eq!(picked(&d).len(), 1);
+    assert!(d.app.menu_state(&ctx).zoom_selection);
+
+    // Not while a text box has the keyboard.
+    ctx.memory_mut(|m| m.request_focus(tag_name_id()));
+    d.frame(vec![]);
+    assert!(ctx.text_edit_focused());
+    d.key_with(K::Z, egui::Modifiers::SHIFT);
+    assert_eq!(d.app.orbit, overview);
+    ctx.memory_mut(|m| m.surrender_focus(tag_name_id()));
+    d.frame(vec![]);
+
+    let framed = |d: &Driver| {
+        let view = d.app.view_rect;
+        let near = span(d, a);
+        assert!(view.contains_rect(near), "{near} in {view}");
+        assert!(near.height() > 0.3 * view.height(), "{near} in {view}");
+        assert!(!view.intersects(span(d, b)), "the other one is out of view");
+        // The far plane still holds the whole model.
+        let cam = d.app.orbit.camera(view.width() / view.height());
+        let far = (0..3)
+            .map(|k| (cam.eye[k] - [510.0, -490.0, 0.0][k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(f64::from(cam.far) > far);
+    };
+    d.key_with(K::Z, egui::Modifiers::SHIFT);
+    d.frame(vec![]);
+    framed(&d);
+    assert_eq!(
+        (d.app.orbit.yaw, d.app.orbit.pitch),
+        (overview.yaw, overview.pitch)
+    );
+
+    // The same from the button under the Outliner and from a row's own menu.
+    d.app.orbit = overview;
+    d.frame(vec![]);
+    let below_list = d.button(t("menu.zoom_selection")).center();
+    d.click_at(below_list);
+    d.frame(vec![]);
+    framed(&d);
+
+    d.app.orbit = overview;
+    d.app.tool.reset();
+    d.frame(vec![]);
+    let name = d.app.outline_rows[0].name.clone();
+    let row = d
+        .texts()
+        .into_iter()
+        .find(|(text, _)| text.starts_with(&name))
+        .expect("the first row is drawn")
+        .1
+        .center();
+    let right = |pressed| egui::Event::PointerButton {
+        pos: row,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    d.frame(vec![egui::Event::PointerMoved(row)]);
+    d.frame(vec![right(true)]);
+    d.frame(vec![right(false)]);
+    d.frame(vec![]);
+    let item = d
+        .buttons
+        .values()
+        .filter(|x| x.0 == t("menu.zoom_selection"))
+        .map(|x| x.2.center())
+        .find(|p| p.distance(below_list) > 1.0)
+        .expect("the row menu has the item");
+    d.click_at(item);
+    d.frame(vec![]);
+    assert_eq!(picked(&d).len(), 1);
+    framed(&d);
+
+    // Scroll: what is under the cursor stays there, and can be reached.
+    d.app.orbit = overview;
+    d.app.tool.reset();
+    d.frame(vec![]);
+    let roof = [505.0, -495.0, 8.0];
+    let at = d.pixel(roof);
+    assert!(d.app.view_rect.contains(at));
+    d.frame(vec![egui::Event::PointerMoved(at)]);
+    // One small step: `distance` becomes the view depth of the roof, shortened as
+    // much as a plain zoom would.
+    let before = d.app.orbit;
+    let cam = before.camera(1.0);
+    let ahead = {
+        let f: [f64; 3] = std::array::from_fn(|k| before.target[k] - cam.eye[k]);
+        let n = f.iter().map(|v| v * v).sum::<f64>().sqrt();
+        (0..3)
+            .map(|k| (roof[k] - cam.eye[k]) * f[k] / n)
+            .sum::<f64>()
+    };
+    let wheel = |y: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    };
+    d.frame(vec![wheel(50.0)]);
+    for _ in 0..30 {
+        d.frame(vec![]);
+    }
+    let got = d.app.orbit.distance / ahead;
+    assert!((got - 0.9).abs() < 0.01, "{got}");
+    // Over the sky it zooms as before, toward the plane through the target.
+    d.app.orbit = before;
+    let sky = d.app.view_rect.center_top() + egui::vec2(0.0, 3.0);
+    d.frame(vec![egui::Event::PointerMoved(sky)]);
+    d.frame(vec![wheel(50.0)]);
+    for _ in 0..30 {
+        d.frame(vec![]);
+    }
+    let got = d.app.orbit.distance / before.distance;
+    assert!((got - 0.9).abs() < 0.01, "{got}");
+    d.app.orbit = before;
+    d.frame(vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..60 {
+        d.frame(vec![wheel(80.0)]);
+    }
+    for _ in 0..30 {
+        d.frame(vec![]);
+    }
+    // The cursor is f32: its rounding grows with the zoom, here a thousandfold.
+    assert!(d.pixel(roof).distance(at) < 2.0, "{} {at}", d.pixel(roof));
+    let eye = d.app.orbit.eye();
+    let away = (0..3)
+        .map(|k| (eye[k] - roof[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    assert!(away < 2.0, "{away}");
+}

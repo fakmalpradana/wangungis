@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.4.0] - unreleased
 
 ### Added
+- **Zoom to selection** (Shift+Z, View menu, a button and a right-click item in the Outliner) frames what is selected, and scroll now zooms toward the point under the cursor, so a single building in a large model can be inspected up close.
 - Compressed point clouds: `.laz` files can now be imported just like `.las`, with the same reprojection, classes, colours and cache.
 - Point cloud colours: each cloud in the panel can be shown with the file's colours, by height, or by LAS class, and the class list shows each class's colour.
 - Textures: **Texture…** in the Paint Bucket row loads a PNG or JPEG image (up to 8192 pixels a side and 64 MB) with its width and height in metres; with Select, a textured face shows fields to shift, rotate and scale the image. Textures are saved in the project and go into `.glb` exports, not into `.obj`, CityJSON or CityGML.

@@ -197,6 +197,7 @@
   "toolbar.edit_contents": "सामग्री संपादित करें",
   "toolbar.leave": "बाहर निकलें (Esc)",
   "toolbar.zoom_extents": "सब कुछ दिखाएँ",
+  "menu.zoom_selection": "चयन पर ज़ूम करें (Shift+Z)",
   "toolbar.group_select": "चुनें",
   "toolbar.group_draw": "आरेखण",
   "toolbar.group_modify": "संशोधन",
