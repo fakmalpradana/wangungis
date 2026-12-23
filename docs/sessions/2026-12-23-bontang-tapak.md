@@ -11,3 +11,8 @@
 - Menunggu pemilik: merge PR tapak, API publik baru di io dan render, ambang aturan, tag.
 - Berikut: pecah tapak menjadi bagian atap.
 - Skill: caveman + ponytail full aktif, test tidak berkurang.
+
+Sesi lanjut (ekspor):
+- Warna hilang di 3D Tiles: palet kosong dipakai saat tesselasi. Kini material proyek, warna per titik, satu primitive per tile. Diperiksa dari isi GLB, belum di Cesium.
+- File > Ekspor membuka jendela 7 format dulu; panel macOS tidak menampilkan daftar jenis berkas.
+- STL/GLB/3MF tidak lagi memuat objek tersembunyi (LOD 1 dan 2 di dalam LOD 3). Sisa: anggota tersembunyi di dalam komponen.

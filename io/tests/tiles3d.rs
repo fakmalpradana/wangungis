@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use kernel::{Transform, Vec3};
+use kernel::{Material, NodeId, Rgba8, Transform, Vec3};
 use serde_json::Value;
 use wangungis_geo::{Crs, Transformer};
 use wangungis_io::{ExportError, export, export_3dtiles, geodetic_to_ecef};
@@ -512,4 +512,40 @@ fn a_mirrored_instance_stays_outward() {
     // The component and its mirror: two 8 m³ boxes, both outward.
     let v = signed_volume(glb);
     assert!((v / 16.0 - 1.0).abs() < 0.02, "{v}");
+}
+
+/// Paint on a face reaches the file: a red face among default ones, in linear colour, in one
+/// primitive however many colours there are.
+#[test]
+fn painted_faces_keep_their_colour() {
+    let mut p = project();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    let NodeId::Object(o) = add_box(doc, 0.0, 0.0, 4.0, 4.0, 4.0) else {
+        unreachable!()
+    };
+    let red = doc.add_material(Material::solid("red", Rgba8::rgb(255, 0, 0)));
+    let dark = doc.add_material(Material::solid("dark", Rgba8::rgb(128, 128, 128)));
+    let faces: Vec<_> = doc.object(o).unwrap().faces().keys().collect();
+    doc.paint_face(o, faces[0], Some(red)).unwrap();
+    doc.paint_face(o, faces[1], Some(dark)).unwrap();
+    let f = files(&p);
+    let (json, bin) = parse_glb(glb_of(&f, "tiles/0_0.glb"));
+    let prims = json["meshes"][0]["primitives"].as_array().unwrap();
+    assert_eq!(prims.len(), 1);
+    let a = &json["accessors"][prims[0]["attributes"]["COLOR_0"].as_u64().unwrap() as usize];
+    assert_eq!(
+        (&a["componentType"], &a["type"]),
+        (&5123.into(), &"VEC4".into())
+    );
+    assert_eq!((&a["normalized"], &a["count"]), (&true.into(), &36.into()));
+    let view = &json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+    let at = view["byteOffset"].as_u64().unwrap() as usize;
+    let colours: Vec<[u16; 4]> = bin[at..at + 36 * 8]
+        .chunks_exact(8)
+        .map(|c| std::array::from_fn(|k| u16::from_le_bytes([c[2 * k], c[2 * k + 1]])))
+        .collect();
+    let count = |want: [u16; 4]| colours.iter().filter(|c| **c == want).count();
+    assert_eq!(count([65535, 0, 0, 65535]), 6, "{colours:?}");
+    // sRGB 128 is 0.2159 in linear light.
+    assert_eq!(count([14146, 14146, 14146, 65535]), 6, "{colours:?}");
 }
