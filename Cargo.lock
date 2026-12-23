@@ -3562,6 +3562,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wangungis-automodel"
+version = "0.4.0"
+dependencies = [
+ "kernel",
+ "proptest",
+ "serde",
+ "serde_json",
+ "wangungis-geo",
+ "wangungis-io",
+ "wangungis-lod",
+ "wangungis-pointcloud",
+ "wangungis-scene",
+ "wangungis-tools",
+]
+
+[[package]]
 name = "wangungis-geo"
 version = "0.4.0"
 dependencies = [

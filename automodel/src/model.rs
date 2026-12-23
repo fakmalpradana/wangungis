@@ -1,0 +1,1190 @@
+//! One building in LOD 1, 2 and 3, each in a project of its own.
+//!
+//! LOD 1 is a prism, LOD 2 a roof fitted to the points, LOD 3 windows, doors,
+//! frames and door leaves. The openings are assumed: points hardly reach walls.
+//! Colors come from the points.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Instant;
+
+use kernel::{
+    AttrTarget, AttrValue, Document, EntityRef, FaceId, Material, NodeId, ObjectId, Point3, Rgba8,
+    Transform, Vec3,
+};
+use wangungis_io::cityjson::validate_project;
+use wangungis_lod::semantics::{ROOF_BUILD_MIN_Z, ROOF_MIN_Z};
+use wangungis_lod::{
+    Leaf, Panes, Part, RoofFit, RoofKind, Surface, newell_normal, roof_solid_polygon_turned,
+};
+use wangungis_scene::project::{Project, TileKey};
+use wangungis_scene::{NS, ProjectOrigin};
+use wangungis_tools::{EditError, FacadeSpec, OpeningKind, OpeningRef, OpeningSpec, Prism, Scene};
+
+use crate::{
+    Building, LevelReport, ProjectInfo, Pt, Result, building_dir, read_json, read_points,
+    write_json,
+};
+
+/// Lowest prism: under this a footprint is not a building.
+const MIN_HEIGHT_M: f64 = 2.0;
+/// Cell of the local roof top, and how far under it a point is a wall point.
+const TOP_CELL_M: f64 = 0.5;
+const WALL_DROP_M: f64 = 0.7;
+/// Median distance of the roof points over which a roof is flagged: about the
+/// noise of the cloud plus a tile or a parapet.
+const ROOF_POOR_M: f64 = 0.25;
+/// How much nearer the points another kind must be to replace the usual fit, and
+/// the kinds tried. A mansard is left to the usual fit, which knows its limits.
+const ROOF_GAIN_M: f64 = 0.05;
+const RETRY_KINDS: [RoofKind; 4] = [
+    RoofKind::Flat,
+    RoofKind::Shed,
+    RoofKind::Gable,
+    RoofKind::Hip,
+];
+/// A point colors a roof face when this close to its plane.
+const ROOF_COLOR_M: f64 = 0.5;
+/// A point colors a wall when this close to it in plan, and this far over the
+/// ground and under the eave (to miss the ground and the roof edge).
+const WALL_REACH_M: f64 = 0.5;
+const WALL_INSET_M: f64 = 0.3;
+/// Fewest points to color one wall of its own.
+const WALL_POINTS: usize = 15;
+/// Color where no point says: a light neutral grey.
+const GREY: [u8; 3] = [200, 196, 190];
+const FRAME_COLOR: [u8; 3] = [238, 238, 232];
+const LEAF_COLOR: [u8; 3] = [96, 66, 44];
+/// Largest distance of a wall face from its outline side: the roof builder
+/// moves near rectangles by up to 1 cm, and LOD files round to less.
+const ON_WALL_M: f64 = 0.05;
+/// A side with at least this share open may get openings.
+const OPEN_SHARE: f32 = 0.6;
+/// Most windows of a building; over it the gap grows, then walls are left plain.
+const MAX_WINDOWS: usize = 60;
+const GAP_GROWTH: f64 = 1.5;
+
+/// An error of a crate whose errors are not `std::error::Error`.
+pub(crate) fn failed(e: impl std::fmt::Debug) -> crate::Error {
+    format!("{e:?}").into()
+}
+
+/// What a reviewer may override.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub roof: Option<RoofKind>,
+    pub floor_height: Option<f64>,
+    pub style: Option<Style>,
+    /// Outline side (from `outer[i]`) that gets the door.
+    pub door_side: Option<usize>,
+}
+
+/// Facade template of LOD 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    House,
+    Shophouse,
+    Office,
+    Hall,
+}
+
+impl Style {
+    pub fn parse(name: &str) -> Option<Style> {
+        match name {
+            "house" => Some(Style::House),
+            "shophouse" => Some(Style::Shophouse),
+            "office" => Some(Style::Office),
+            "hall" => Some(Style::Hall),
+            _ => None,
+        }
+    }
+
+    fn sizes(self) -> Sizes {
+        let s = |floor, window: (f64, f64, f64), gap, margin, door: (f64, f64)| Sizes {
+            floor,
+            window,
+            gap,
+            margin,
+            door,
+        };
+        match self {
+            Style::House => s(3.2, (1.2, 1.2, 0.9), 1.6, 0.8, (1.0, 2.1)),
+            Style::Shophouse => s(3.6, (1.4, 1.6, 0.8), 0.8, 0.5, (2.4, 2.6)),
+            Style::Office => s(3.8, (1.6, 1.6, 0.9), 0.8, 0.6, (1.8, 2.4)),
+            Style::Hall => s(7.0, (2.0, 1.0, 2.5), 3.0, 1.5, (3.0, 3.5)),
+        }
+    }
+}
+
+/// Typical floor height, window (width, height, sill), and door (width, height).
+#[derive(Clone, Copy)]
+struct Sizes {
+    floor: f64,
+    window: (f64, f64, f64),
+    gap: f64,
+    margin: f64,
+    door: (f64, f64),
+}
+
+/// Makes LOD `lod` of building `id` and writes `lod<n>.hew` and `lod<n>.json`.
+pub fn level(work: &Path, id: u32, lod: u8, options: &Options) -> Result<LevelReport> {
+    let start = Instant::now();
+    let info: ProjectInfo = read_json(&work.join("project.json"))?;
+    let dir = building_dir(work, id);
+    let b: Building = read_json(&dir.join("building.json"))?;
+    check(&b)?;
+    if lod == 3 {
+        check_options(&b, options)?;
+    }
+    let points = read_points(work, id)?;
+    let mut report = match lod {
+        1 => level1(&info, &b, &points)?,
+        2 => level2(&info, &b, &points, options)?,
+        3 => {
+            let base = dir.join("lod2.json");
+            if options.roof.is_some() || !base.exists() || !dir.join("lod2.hew").exists() {
+                level(work, id, 2, options)?;
+            }
+            level3(
+                &b,
+                &points,
+                &dir.join("lod2.hew"),
+                read_json(&base)?,
+                options,
+            )?
+        }
+        _ => return Err("lod must be 1, 2 or 3".into()),
+    };
+    report.report.id = id;
+    report.report.lod = lod;
+    report.report.area = b.area;
+    let file = dir.join(format!("lod{lod}.hew"));
+    match report.hew.take() {
+        Some(bytes) => std::fs::write(&file, bytes)?,
+        // A level that could not be made must not leave an older one behind.
+        None => remove(&file)?,
+    }
+    // LOD 3 is made from LOD 2.
+    if lod == 2 {
+        remove(&dir.join("lod3.hew"))?;
+        remove(&dir.join("lod3.json"))?;
+    }
+    let mut report = report.report;
+    report.seconds = start.elapsed().as_secs_f64();
+    write_json(&dir.join(format!("lod{lod}.json")), &report)?;
+    Ok(report)
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+struct Made {
+    report: LevelReport,
+    hew: Option<Vec<u8>>,
+}
+
+fn check(b: &Building) -> Result<()> {
+    let finite = [b.ground, b.roof_mid, b.area].iter().all(|v| v.is_finite())
+        && b.outer
+            .iter()
+            .chain(b.holes.iter().flatten())
+            .flatten()
+            .all(|v| v.is_finite());
+    if !finite || b.outer.len() < 3 || b.sides.len() != b.outer.len() {
+        return Err("building.json: bad outline, sides or heights".into());
+    }
+    Ok(())
+}
+
+/// Refuses what LOD 3 cannot do, before it remakes LOD 2.
+fn check_options(b: &Building, options: &Options) -> Result<()> {
+    if let Some(i) = options.door_side
+        && i >= b.outer.len()
+    {
+        return Err(format!("door side {i}: the outline has {} sides", b.outer.len()).into());
+    }
+    if options
+        .floor_height
+        .is_some_and(|h| !(h >= 2.0 && h.is_finite()))
+    {
+        return Err("floor height must be at least 2 m".into());
+    }
+    Ok(())
+}
+
+/// The prism of `b` in a new project, and where it is.
+fn block(info: &ProjectInfo, b: &Building) -> Result<(Scene, TileKey, ObjectId)> {
+    let origin = ProjectOrigin {
+        epsg: info.epsg,
+        origin: info.origin,
+    };
+    let mut s = Scene::new(Project::new(Some(origin)).map_err(failed)?);
+    let text = |k: &str, v: String| (k.to_string(), AttrValue::Text(v));
+    let cloud = info.las.file_stem().unwrap_or_default().to_string_lossy();
+    let report = s
+        .add_footprints(&[Prism {
+            outer: b.outer.clone(),
+            holes: b.holes.clone(),
+            height: (b.roof_mid - b.ground).max(MIN_HEIGHT_M),
+            attrs: vec![
+                text("class", "Building".into()),
+                text("id", format!("b{}", b.id)),
+                text("attr.ref", format!("{cloud}-{}", b.id)),
+                text("attr.source", "point cloud".into()),
+            ],
+        }])
+        .map_err(failed)?;
+    if let Some((_, e)) = report.failed.first() {
+        return Err(format!("outline refused: {e}").into());
+    }
+    let (tile, object) = solid(&s)?;
+    s.transform_nodes(
+        tile,
+        &[NodeId::Object(object)],
+        &Transform::translation(Vec3::new(0.0, 0.0, b.ground)),
+    )
+    .map_err(failed)?;
+    let (tile, object) = solid(&s)?;
+    Ok((s, tile, object))
+}
+
+/// The one solid the model shows. Not `visible_object_ids`: that also lists the
+/// solids of component definitions (frames and leaves).
+fn solid(s: &Scene) -> Result<(TileKey, ObjectId)> {
+    let mut all = s.project().tiles.iter().flat_map(|(&k, d)| {
+        solids(d)
+            .into_iter()
+            .filter(|&o| !d.node_user_hidden(NodeId::Object(o)))
+            .map(move |o| (k, o))
+    });
+    match (all.next(), all.next()) {
+        (Some(one), None) => Ok(one),
+        _ => Err("expected one solid in the building file".into()),
+    }
+}
+
+/// A face of a solid, project-local.
+struct Face {
+    id: FaceId,
+    /// Outer ring, then holes.
+    rings: Vec<Vec<[f64; 3]>>,
+    normal: [f64; 3],
+    label: Option<Surface>,
+}
+
+impl Face {
+    /// A roof face of the model: not a recess side or an opening.
+    fn is_roof(&self) -> bool {
+        self.label.is_none() && self.normal[2] >= ROOF_MIN_Z
+    }
+
+    fn plan(&self) -> Vec<Vec<[f64; 2]>> {
+        self.rings
+            .iter()
+            .map(|r| r.iter().map(|p| [p[0], p[1]]).collect())
+            .collect()
+    }
+
+    /// Height of its plane over (x, y). Only for faces that are not upright.
+    fn z(&self, p: [f64; 2]) -> f64 {
+        let (a, n) = (self.rings[0][0], self.normal);
+        a[2] - (n[0] * (p[0] - a[0]) + n[1] * (p[1] - a[1])) / n[2]
+    }
+
+    fn points(&self) -> impl Iterator<Item = &[f64; 3]> {
+        self.rings[0].iter()
+    }
+}
+
+fn faces(doc: &Document, object: ObjectId, c: [f64; 3]) -> Result<Vec<Face>> {
+    let o = doc.object(object).ok_or("solid is gone")?;
+    Ok(o.faces()
+        .iter()
+        .map(|(id, f)| {
+            let ring = |l| {
+                o.loop_positions(l)
+                    .map(|p: Point3| [p.x + c[0], p.y + c[1], p.z + c[2]])
+                    .collect::<Vec<_>>()
+            };
+            let n = f.plane.normal();
+            let label = doc
+                .face_material(object, id)
+                .and_then(|m| doc.material(m))
+                .and_then(|m| Surface::from_label(&m.name));
+            Face {
+                id,
+                rings: std::iter::once(f.outer_loop)
+                    .chain(f.inner_loops.iter().copied())
+                    .map(ring)
+                    .collect(),
+                normal: [n.x, n.y, n.z],
+                label,
+            }
+        })
+        .collect())
+}
+
+fn faces_of(s: &Scene, tile: TileKey, object: ObjectId) -> Result<Vec<Face>> {
+    let doc = s.project().tiles.get(&tile).ok_or("tile is gone")?;
+    faces(doc, object, tile.center())
+}
+
+/// Even-odd over all rings.
+fn inside(rings: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
+    let mut odd = false;
+    for r in rings {
+        for k in 0..r.len() {
+            let (a, b) = (r[k], r[(k + 1) % r.len()]);
+            if (a[1] > p[1]) != (b[1] > p[1])
+                && a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0]
+            {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+}
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    let mid = v.len() / 2;
+    Some(*v.select_nth_unstable_by(mid, f64::total_cmp).1)
+}
+
+/// The points over the outline that are on the roof: wall points lie well under
+/// the highest point of their cell.
+fn roof_points(b: &Building, points: &[Pt]) -> Vec<[f64; 3]> {
+    let rings: Vec<Vec<[f64; 2]>> = std::iter::once(b.outer.clone())
+        .chain(b.holes.clone())
+        .collect();
+    let inner: Vec<[f64; 3]> = points
+        .iter()
+        .map(|q| q.p.map(f64::from))
+        .filter(|p| p.iter().all(|v| v.is_finite()) && inside(&rings, [p[0], p[1]]))
+        .collect();
+    let cell = |p: &[f64; 3]| {
+        (
+            (p[0] / TOP_CELL_M).floor() as i64,
+            (p[1] / TOP_CELL_M).floor() as i64,
+        )
+    };
+    let mut top = std::collections::HashMap::new();
+    for p in &inner {
+        let t = top.entry(cell(p)).or_insert(p[2]);
+        *t = f64::max(*t, p[2]);
+    }
+    inner
+        .into_iter()
+        .filter(|p| p[2] >= top[&cell(p)] - WALL_DROP_M)
+        .collect()
+}
+
+/// Distance of each point to the model's roof over it (points over no roof face
+/// are left out).
+fn distances(faces: &[Face], points: &[[f64; 3]]) -> Vec<f64> {
+    let roof: Vec<(&Face, Vec<Vec<[f64; 2]>>)> = faces
+        .iter()
+        .filter(|f| f.is_roof())
+        .map(|f| (f, f.plan()))
+        .collect();
+    points
+        .iter()
+        .filter_map(|p| {
+            let q = [p[0], p[1]];
+            let (f, _) = roof.iter().find(|(_, plan)| inside(plan, q))?;
+            Some((p[2] - f.z(q)).abs())
+        })
+        .collect()
+}
+
+type RoofFace = (Vec<Vec<[f64; 2]>>, [f64; 3], [f64; 3]);
+
+/// A roof of a kind a reviewer asked for, which [`wangungis_lod::fit_roof`] has
+/// no way to be told: build it with a ridge of 1 m, take each point's share of
+/// the rise from it, and fit eave and ridge to the heights (least squares with
+/// outliers cut). The turn with the smallest median residual wins.
+fn forced_fit(
+    rings: &[Vec<[f64; 2]>],
+    base: f64,
+    kind: RoofKind,
+    points: &[[f64; 3]],
+) -> Option<RoofFit> {
+    let turns = match kind {
+        RoofKind::Shed => 4,
+        RoofKind::Gable => 2,
+        _ => 1,
+    };
+    (0..turns)
+        .filter_map(|turn| {
+            let (solid, ridge) = [1.0, 0.1, 0.04, 0.01].into_iter().find_map(|h| {
+                roof_solid_polygon_turned(rings, -1.0, 0.0, kind, h, 0.0, turn)
+                    .ok()
+                    .map(|s| (s, h))
+            })?;
+            // Plan rings, a corner and the normal of every roof face.
+            let roof: Vec<RoofFace> = solid
+                .faces
+                .iter()
+                .zip(&solid.face_holes)
+                .filter_map(|(f, holes)| {
+                    let ring: Vec<[f64; 3]> = f.iter().map(|&i| solid.positions[i]).collect();
+                    let n = newell_normal(&ring);
+                    let len = n[0].hypot(n[1]).hypot(n[2]);
+                    let plan = std::iter::once(f)
+                        .chain(holes)
+                        .map(|l| {
+                            l.iter()
+                                .map(|&i| [solid.positions[i][0], solid.positions[i][1]])
+                                .collect()
+                        })
+                        .collect();
+                    (n[2] / len >= ROOF_BUILD_MIN_Z).then_some((plan, ring[0], n))
+                })
+                .collect();
+            let data: Vec<(f64, f64)> = points
+                .iter()
+                .filter_map(|p| {
+                    let q = [p[0], p[1]];
+                    let (_, a, n) = roof.iter().find(|(plan, ..)| inside(plan, q))?;
+                    let t = if kind == RoofKind::Flat {
+                        0.0
+                    } else {
+                        let z = a[2] - (n[0] * (q[0] - a[0]) + n[1] * (q[1] - a[1])) / n[2];
+                        (z / ridge).clamp(0.0, 1.0)
+                    };
+                    Some((t, p[2]))
+                })
+                .collect();
+            if data.len() < wangungis_lod::MIN_POINTS {
+                return None;
+            }
+            let (eave, rise, spread, rmse) = line(&data, kind == RoofKind::Flat, base)?;
+            Some(RoofFit {
+                kind,
+                eave_z: eave,
+                ridge_h: rise,
+                turn,
+                rmse,
+                median: spread,
+                points: data.len(),
+                coverage: 1.0,
+            })
+        })
+        .min_by(|a, b| a.median.total_cmp(&b.median))
+}
+
+/// `z = eave + rise * t`: least squares, three times dropping what lies more
+/// than 2.5 median residuals off. Returns eave, rise, median and rmse.
+fn line(data: &[(f64, f64)], flat: bool, base: f64) -> Option<(f64, f64, f64, f64)> {
+    // The roof builder's shortest wall and rise, with room for rounding.
+    const MIN_RISE_M: f64 = 0.02;
+    let mut kept = data.to_vec();
+    let mut fit = (0.0, 0.0);
+    for _ in 0..4 {
+        let n = kept.len() as f64;
+        let (tm, zm) = kept
+            .iter()
+            .fold((0.0, 0.0), |(a, b), d| (a + d.0 / n, b + d.1 / n));
+        let var: f64 = kept.iter().map(|d| (d.0 - tm).powi(2)).sum();
+        let rise = if flat {
+            0.0
+        } else if var > 1e-9 {
+            (kept.iter().map(|d| (d.0 - tm) * (d.1 - zm)).sum::<f64>() / var).max(MIN_RISE_M)
+        } else {
+            MIN_RISE_M
+        };
+        fit = ((zm - rise * tm).max(base + MIN_RISE_M), rise);
+        let res = |d: &(f64, f64)| (d.1 - fit.0 - fit.1 * d.0).abs();
+        let cut = (2.5 * median(data.iter().map(res).collect())?).max(0.1);
+        kept = data.iter().filter(|d| res(d) <= cut).copied().collect();
+        if kept.is_empty() {
+            return None;
+        }
+    }
+    let res: Vec<f64> = data
+        .iter()
+        .map(|d| (d.1 - fit.0 - fit.1 * d.0).abs())
+        .collect();
+    let rmse = (res.iter().map(|r| r * r).sum::<f64>() / res.len() as f64).sqrt();
+    Some((fit.0, fit.1, median(res)?, rmse))
+}
+
+fn level1(info: &ProjectInfo, b: &Building, points: &[Pt]) -> Result<Made> {
+    let (s, ..) = block(info, b)?;
+    finish(s, b, points, LevelReport::default())
+}
+
+fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) -> Result<Made> {
+    let (mut s, tile, object) = block(info, b)?;
+    let c = tile.center();
+    let on_roof = roof_points(b, points);
+    let prism = s.roof_prism((tile, object)).map_err(failed)?;
+    let local: Vec<[f64; 3]> = on_roof.iter().map(|p| prism.local(*p)).collect();
+    let mut report = LevelReport::default();
+    let rings: Vec<Vec<[f64; 2]>> = std::iter::once(&b.outer)
+        .chain(&b.holes)
+        .map(|r| r.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect())
+        .collect();
+    let forced = |kind| forced_fit(&rings, b.ground - c[2], kind, &local);
+    let fit = match options.roof {
+        Some(kind) => forced(kind),
+        None => {
+            let fit = prism.fit(&local, &local).ok();
+            // Several roofs in one outline fit no kind well: take the nearest one.
+            if fit.as_ref().is_some_and(|f| f.median <= ROOF_POOR_M) {
+                fit
+            } else {
+                let better = fit
+                    .as_ref()
+                    .map_or(f64::INFINITY, |f| f.median - ROOF_GAIN_M);
+                RETRY_KINDS
+                    .into_iter()
+                    .filter_map(forced)
+                    .filter(|f| f.median < better)
+                    .min_by(|a, b| a.median.total_cmp(&b.median))
+                    .or(fit)
+            }
+        }
+    };
+    let mut kind = None;
+    if let Some(fit) = &fit
+        && s.apply_fitted_roof(&prism, fit).is_ok()
+    {
+        kind = Some(fit.kind);
+        report.rmse = Some(fit.rmse);
+    }
+    if kind.is_none() {
+        report.flags.push("roof_fallback".into());
+        let flat = RoofFit {
+            kind: RoofKind::Flat,
+            eave_z: b.ground + (b.roof_mid - b.ground).max(MIN_HEIGHT_M) - c[2],
+            ridge_h: 0.0,
+            turn: 0,
+            rmse: 0.0,
+            median: 0.0,
+            points: 0,
+            coverage: 0.0,
+        };
+        s.apply_fitted_roof(&prism, &flat).map_err(failed)?;
+        kind = Some(RoofKind::Flat);
+    }
+    report.roof = kind.map(|k| k.as_str().to_string());
+    let (tile, object) = solid(&s)?;
+    report.median = median(distances(&faces_of(&s, tile, object)?, &on_roof));
+    if report.median.is_some_and(|m| m > ROOF_POOR_M) {
+        report.flags.push("roof_poor".into());
+    }
+    // LOD 1 from the roof, so that the building has both without LOD 3.
+    s.make_lower_lods(tile, NodeId::Object(object))
+        .map_err(failed)?;
+    finish(s, b, points, report)
+}
+
+/// A wall face of the outline: which sides it holds, and its size.
+struct Wall {
+    face: FaceId,
+    sides: Vec<usize>,
+    width: f64,
+    /// Length-weighted `open` minimum and `street` mean of its sides.
+    open: f32,
+    street: f32,
+}
+
+fn side(b: &Building, i: usize) -> ([f64; 2], [f64; 2], f64) {
+    let (p, q) = (b.outer[i], b.outer[(i + 1) % b.outer.len()]);
+    let d = [q[0] - p[0], q[1] - p[1]];
+    let len = d[0].hypot(d[1]);
+    (
+        [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])],
+        [d[1] / len, -d[0] / len],
+        len,
+    )
+}
+
+/// The upright unlabelled face on each outline side, sides that share one face
+/// taken together.
+fn walls(b: &Building, faces: &[Face]) -> Vec<Wall> {
+    let mut found: Vec<Wall> = Vec::new();
+    let mut lengths: Vec<f64> = Vec::new();
+    for i in 0..b.outer.len() {
+        let (mid, out, len) = side(b, i);
+        if !(len.is_finite() && len > ON_WALL_M) {
+            continue;
+        }
+        let along = [-out[1], out[0]];
+        let u = |p: &[f64; 3]| (p[0] - mid[0]) * along[0] + (p[1] - mid[1]) * along[1];
+        let on = faces
+            .iter()
+            .filter(|f| {
+                let n = f.normal;
+                let a = f.rings[0][0];
+                let (lo, hi) = f
+                    .points()
+                    .map(u)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+                        (l.min(v), h.max(v))
+                    });
+                f.label.is_none()
+                    && n[2].abs() < ROOF_MIN_Z
+                    && n[0] * out[0] + n[1] * out[1] > 0.99
+                    && ((mid[0] - a[0]) * out[0] + (mid[1] - a[1]) * out[1]).abs() < ON_WALL_M
+                    && lo <= 0.0
+                    && hi >= 0.0
+            })
+            // A gable end cut off from its wall lies higher.
+            .min_by(|a, b| low(a).total_cmp(&low(b)));
+        let Some(f) = on else { continue };
+        let width = {
+            let (lo, hi) = f
+                .points()
+                .map(u)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+                    (l.min(v), h.max(v))
+                });
+            hi - lo
+        };
+        let (open, street) = (b.sides[i].open, b.sides[i].street);
+        match found.iter().position(|w| w.face == f.id) {
+            Some(k) => {
+                let w = &mut found[k];
+                let total = lengths[k] + len;
+                w.street =
+                    ((f64::from(w.street) * lengths[k] + f64::from(street) * len) / total) as f32;
+                w.open = w.open.min(open);
+                w.sides.push(i);
+                lengths[k] = total;
+            }
+            None => {
+                found.push(Wall {
+                    face: f.id,
+                    sides: vec![i],
+                    width,
+                    open,
+                    street,
+                });
+                lengths.push(len);
+            }
+        }
+    }
+    found
+}
+
+fn low(f: &Face) -> f64 {
+    f.points().map(|p| p[2]).fold(f64::INFINITY, f64::min)
+}
+
+/// Height of the lowest roof edge over the ground.
+fn eave(faces: &[Face], ground: f64) -> f64 {
+    faces
+        .iter()
+        .filter(|f| f.is_roof())
+        .map(low)
+        .fold(f64::INFINITY, f64::min)
+        - ground
+}
+
+fn style(area: f64, eave: f64, front: f64, floor: Option<f64>) -> Style {
+    let floors = (eave / floor.unwrap_or(Style::House.sizes().floor))
+        .round()
+        .max(1.0);
+    if area > 600.0 || (floors == 1.0 && eave > 6.0) {
+        Style::Hall
+    } else if floors >= 4.0 {
+        Style::Office
+    } else if front < 8.0 && floors >= 2.0 {
+        Style::Shophouse
+    } else {
+        Style::House
+    }
+}
+
+/// `spec` with a window wider than its wall, so that only the door is cut.
+fn door_only(mut spec: FacadeSpec, width: f64) -> FacadeSpec {
+    spec.window.width = width + 1.0;
+    spec
+}
+
+/// The opening spec of a wall: windows of the style, shrunk to the floor.
+fn spec(sizes: &Sizes, floor: f64, gap: f64, door: Option<f64>) -> FacadeSpec {
+    let mut window = OpeningSpec::new(OpeningKind::Window);
+    let (w, h, sill) = sizes.window;
+    window.width = w;
+    window.sill = sill.min(0.45 * floor);
+    window.height = h.min(floor - window.sill - 0.2).max(0.3);
+    let door = door.map(|width| {
+        let mut d = OpeningSpec::new(OpeningKind::Door);
+        d.width = width;
+        d.height = sizes.door.1.min(floor - 0.2);
+        d.sill = 0.0;
+        d
+    });
+    FacadeSpec {
+        floor_height: floor,
+        window,
+        gap,
+        margin: sizes.margin,
+        door,
+    }
+}
+
+fn level3(
+    b: &Building,
+    points: &[Pt],
+    base: &Path,
+    lod2: LevelReport,
+    options: &Options,
+) -> Result<Made> {
+    let bytes = std::fs::read(base)?;
+    let mut s = Scene::new(Project::open(&bytes).map_err(failed)?);
+    let (tile, object) = solid(&s)?;
+    let now = faces_of(&s, tile, object)?;
+    let eave = eave(&now, b.ground);
+    let all = walls(b, &now);
+    let front = all
+        .iter()
+        .filter(|w| w.open >= OPEN_SHARE)
+        .max_by(|a, b| {
+            a.street
+                .total_cmp(&b.street)
+                .then(a.width.total_cmp(&b.width))
+        })
+        .map_or(f64::INFINITY, |w| w.width);
+    let style = options
+        .style
+        .unwrap_or_else(|| style(b.area, eave, front, options.floor_height));
+    let sizes = style.sizes();
+    let floor = options
+        .floor_height
+        .unwrap_or_else(|| eave / (eave / sizes.floor).round().max(1.0));
+
+    // The wall of the door: the asked one, else the open wall most on a street.
+    let door_width = |w: &Wall| sizes.door.0.min(w.width - 0.4);
+    let fits_door =
+        |w: &Wall| door_width(w) >= 0.7 && floor - 0.2 >= 1.6 && door_width(w).is_finite();
+    let door_wall = match options.door_side {
+        Some(i) => all.iter().find(|w| w.sides.contains(&i) && fits_door(w)),
+        None => all
+            .iter()
+            .filter(|w| w.open >= OPEN_SHARE && fits_door(w))
+            .max_by(|a, b| {
+                a.street
+                    .total_cmp(&b.street)
+                    .then(a.width.total_cmp(&b.width))
+            }),
+    }
+    .map(|w| w.sides[0]);
+
+    let mut chosen: Vec<&Wall> = all
+        .iter()
+        .filter(|w| {
+            door_wall.is_some_and(|i| w.sides.contains(&i))
+                || (w.open >= OPEN_SHARE && w.width >= sizes.window.0 + 2.0 * sizes.margin)
+        })
+        .collect();
+    // Door first, then streets and long walls: the window budget goes to them.
+    chosen.sort_by(|x, y| {
+        let door = |w: &Wall| door_wall.is_some_and(|i| w.sides.contains(&i));
+        door(y)
+            .cmp(&door(x))
+            .then(y.street.total_cmp(&x.street))
+            .then(y.width.total_cmp(&x.width))
+    });
+    let door_of = |w: &Wall| {
+        door_wall
+            .filter(|i| w.sides.contains(i))
+            .map(|_| door_width(w))
+    };
+    // A closed wall is only cut for an asked door, and gets no window.
+    let layout = |w: &Wall, gap: f64| {
+        let full = spec(&sizes, floor, gap, door_of(w));
+        if w.open >= OPEN_SHARE {
+            full
+        } else {
+            door_only(full, w.width)
+        }
+    };
+    let plan = |s: &Scene, w: &Wall, gap: f64| {
+        s.plan_facade(tile, object, w.face, &layout(w, gap), false)
+            .map(|p| p.made - usize::from(door_of(w).is_some() && p.made > 0))
+            .unwrap_or(0)
+    };
+    // Past the widest wall's width the gap leaves one window a floor.
+    let widest = chosen.iter().map(|w| w.width).fold(0.0, f64::max);
+    let mut gap = sizes.gap;
+    while gap < widest && chosen.iter().map(|w| plan(&s, w, gap)).sum::<usize>() > MAX_WINDOWS {
+        gap *= GAP_GROWTH;
+    }
+    let mut report = LevelReport {
+        roof: lod2.roof,
+        rmse: lod2.rmse,
+        median: lod2.median,
+        flags: lod2.flags,
+        ..LevelReport::default()
+    };
+    let mut windows = 0;
+    let mut broken = false;
+    // Sides to cut: ids change with every cut, sides do not.
+    let order: Vec<(usize, usize, Option<f64>, FacadeSpec)> = chosen
+        .iter()
+        .map(|w| (w.sides[0], plan(&s, w, gap), door_of(w), layout(w, gap)))
+        .collect();
+    for (first, count, door, mut facade) in order {
+        // Over the budget a wall stays plain; the door's wall keeps the door.
+        let over = windows + count > MAX_WINDOWS;
+        if over && door.is_none() {
+            continue;
+        }
+        let (tile, object) = solid(&s)?;
+        let faces = faces_of(&s, tile, object)?;
+        let Some(w) = walls(b, &faces)
+            .into_iter()
+            .find(|w| w.sides.contains(&first))
+        else {
+            continue;
+        };
+        if over {
+            facade = door_only(facade, w.width);
+        }
+        match s.add_facade(tile, object, w.face, &facade, false) {
+            Ok(done) => windows += done.made - usize::from(door.is_some() && done.made > 0),
+            // Nothing fits this wall: it stays plain.
+            Err(EditError::Unsupported("error.facade_none")) => {}
+            Err(_) => broken = true,
+        }
+    }
+    if broken {
+        report.flags.push("facade_failed".into());
+    }
+
+    let (tile, object) = solid(&s)?;
+    let cut = faces_of(&s, tile, object)?;
+    if !cut
+        .iter()
+        .any(|f| matches!(f.label, Some(Surface::Window | Surface::Door)))
+    {
+        report.flags.push("no_opening".into());
+        // No LOD 3 solid: `faces` stays 0, so that no summary counts LOD 2 twice.
+        report.height = height(&cut, b.ground);
+        report.wall_colors = lod2.wall_colors;
+        report.problems = lod2.problems;
+        return Ok(Made { report, hew: None });
+    }
+    for (kind, label) in [
+        (OpeningKind::Window, Surface::Window),
+        (OpeningKind::Door, Surface::Door),
+    ] {
+        let Some(o) = opening(&s, tile, object, &cut, kind, label) else {
+            if cut.iter().any(|f| f.label == Some(label)) {
+                report.flags.push("part_failed".into());
+            }
+            continue;
+        };
+        let part = match kind {
+            OpeningKind::Window => Part::WindowFrame {
+                width: o.spec.width,
+                height: o.spec.height,
+                bar: 0.06,
+                depth: 0.06,
+                panes: if o.spec.width < 0.9 {
+                    Panes::One
+                } else {
+                    Panes::Two
+                },
+            },
+            OpeningKind::Door => Part::DoorLeaf {
+                width: o.spec.width,
+                height: o.spec.height,
+                bar: 0.1,
+                thickness: 0.04,
+                leaf: if o.spec.width >= 1.6 {
+                    Leaf::Double
+                } else {
+                    Leaf::Solid
+                },
+            },
+        };
+        match s.fit_opening_parts(&o, &part, true) {
+            Ok(n) => report.parts += n,
+            Err(_) => report.flags.push("part_failed".into()),
+        }
+    }
+    let (tile, object) = solid(&s)?;
+    s.make_lower_lods(tile, NodeId::Object(object))
+        .map_err(failed)?;
+    finish(s, b, points, report)
+}
+
+/// One opening of `kind` in the solid, as `fit_opening_parts` wants it. Its
+/// wall is the face that `opening_now` accepts, looked for among the unlabelled
+/// faces parallel to the back first.
+fn opening(
+    s: &Scene,
+    tile: TileKey,
+    object: ObjectId,
+    faces: &[Face],
+    kind: OpeningKind,
+    label: Surface,
+) -> Option<OpeningRef> {
+    faces
+        .iter()
+        .filter(|f| f.label == Some(label))
+        .find_map(|back| {
+            let parallel = |f: &&Face| {
+                let dot: f64 = (0..3).map(|k| f.normal[k] * back.normal[k]).sum();
+                f.label.is_none() && dot > 0.99
+            };
+            faces.iter().filter(parallel).find_map(|wall| {
+                s.opening_now(&OpeningRef {
+                    tile,
+                    object,
+                    back: back.id,
+                    wall: wall.id,
+                    // Not read: only the two faces are.
+                    at: Point3::new(0.0, 0.0, 0.0),
+                    spec: OpeningSpec::new(kind),
+                })
+            })
+        })
+}
+
+fn height(faces: &[Face], ground: f64) -> f64 {
+    faces
+        .iter()
+        .flat_map(Face::points)
+        .map(|p| p[2])
+        .fold(f64::NEG_INFINITY, f64::max)
+        - ground
+}
+
+/// Colors the file from the points, checks every level, and saves it.
+fn finish(s: Scene, b: &Building, points: &[Pt], mut report: LevelReport) -> Result<Made> {
+    let mut project = Project::open(&s.project().save()).map_err(failed)?;
+    report.wall_colors = paint(&mut project, b, points)?;
+    let mut s = Scene::new(project);
+    let mut problems = BTreeSet::new();
+    let mut unexported = false;
+    for lod in [Some(1), Some(2), None] {
+        s.show_lod_all(lod);
+        for p in validate_project(s.project()).problems {
+            problems.extend(p.issues.iter().map(|i| i.code));
+            unexported |= !p.exported;
+        }
+    }
+    report.problems = problems.into_iter().collect();
+    if unexported {
+        report.flags.push("not_exported".into());
+    }
+    let (tile, object) = solid(&s)?;
+    let shown = faces_of(&s, tile, object)?;
+    report.faces = shown.len();
+    report.height = height(&shown, b.ground);
+    let count = |label| shown.iter().filter(|f| f.label == Some(label)).count();
+    report.windows = count(Surface::Window);
+    report.doors = count(Surface::Door);
+    Ok(Made {
+        report,
+        hew: Some(s.project().save()),
+    })
+}
+
+fn median_color<'a>(colors: impl Iterator<Item = &'a [u8; 3]>) -> Option<[u8; 3]> {
+    let all: Vec<&[u8; 3]> = colors.collect();
+    if all.is_empty() {
+        return None;
+    }
+    Some(std::array::from_fn(|k| {
+        let mut v: Vec<u8> = all.iter().map(|c| c[k]).collect();
+        let mid = v.len() / 2;
+        *v.select_nth_unstable(mid).1
+    }))
+}
+
+/// The palette material of `name` and `color`, added if there is none.
+fn material(doc: &mut Document, name: &str, color: [u8; 3]) -> kernel::MaterialId {
+    let color = Rgba8::rgb(color[0], color[1], color[2]);
+    let found = doc
+        .materials()
+        .iter()
+        .find(|(_, m)| m.name == name && m.color == color && m.texture.is_none())
+        .map(|(id, _)| id);
+    found.unwrap_or_else(|| {
+        doc.add_material(Material {
+            name: name.to_owned(),
+            color,
+            texture: None,
+        })
+    })
+}
+
+/// Paints a face, keeping the label in the material name.
+fn paint_face(
+    doc: &mut Document,
+    object: ObjectId,
+    face: FaceId,
+    label: Option<Surface>,
+    color: [u8; 3],
+) -> Result<()> {
+    let name = match label.and_then(Surface::label) {
+        Some(label) => label.to_owned(),
+        None => format!("rgb-{:02x}{:02x}{:02x}", color[0], color[1], color[2]),
+    };
+    let m = material(doc, &name, color);
+    if doc.face_material(object, face) != Some(m) {
+        doc.paint_face(object, face, Some(m))
+            .map_err(|e| format!("paint: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The world solids of a document, whether shown or not.
+fn solids(doc: &Document) -> Vec<ObjectId> {
+    let mut stack = doc.top_level_nodes();
+    let mut out = Vec::new();
+    while let Some(node) = stack.pop() {
+        match node {
+            NodeId::Object(o) => out.push(o),
+            NodeId::Group(g) => stack.extend(doc.group_members(g).into_iter().flatten()),
+            NodeId::Instance(_) => {}
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// Roof faces from the points over them, walls from the points beside them,
+/// frames and leaves plain; ground and openings as they are. Returns how many
+/// walls had points of their own (on the level with the most), and of how many.
+fn paint(project: &mut Project, b: &Building, points: &[Pt]) -> Result<[usize; 2]> {
+    let points: Vec<([f64; 3], [u8; 3])> =
+        points.iter().map(|q| (q.p.map(f64::from), q.rgb)).collect();
+    let edges: Vec<([f64; 2], [f64; 2])> = std::iter::once(&b.outer)
+        .chain(&b.holes)
+        .flat_map(|r| (0..r.len()).map(move |k| (r[k], r[(k + 1) % r.len()])))
+        .collect();
+    let outline: Vec<Vec<[f64; 2]>> = std::iter::once(b.outer.clone())
+        .chain(b.holes.clone())
+        .collect();
+    let mut walls_from_points = [0, edges.len()];
+    for (&tile, doc) in &mut project.tiles {
+        let c = tile.center();
+        for object in solids(doc) {
+            let all = faces(doc, object, c)?;
+            let top = b.ground + eave(&all, b.ground);
+            let beside = |a: [f64; 2], e: [f64; 2]| {
+                points
+                    .iter()
+                    .filter(move |(p, _)| {
+                        p[2] >= b.ground + WALL_INSET_M
+                            && p[2] <= top - WALL_INSET_M
+                            && segment_distance([p[0], p[1]], a, e) <= WALL_REACH_M
+                    })
+                    .map(|(_, rgb)| rgb)
+            };
+            let own: Vec<Option<[u8; 3]>> = edges
+                .iter()
+                .map(|&(a, e)| {
+                    (beside(a, e).count() >= WALL_POINTS)
+                        .then(|| median_color(beside(a, e)))
+                        .flatten()
+                })
+                .collect();
+            // A dark roof returns few points: its faces without any take the rest's.
+            let roof_shared = median_color(
+                points
+                    .iter()
+                    // Not the neighbours' points that the file also holds.
+                    .filter(|(p, _)| p[2] > top - WALL_INSET_M && inside(&outline, [p[0], p[1]]))
+                    .map(|(_, rgb)| rgb),
+            )
+            .unwrap_or(GREY);
+            let shared =
+                median_color(edges.iter().flat_map(|&(a, e)| beside(a, e))).unwrap_or(GREY);
+            walls_from_points[0] = walls_from_points[0].max(own.iter().flatten().count());
+            for f in &all {
+                let color = match f.label {
+                    Some(Surface::Window | Surface::Door) => continue,
+                    _ if f.is_roof() => {
+                        let plan = f.plan();
+                        median_color(
+                            points
+                                .iter()
+                                .filter(|(p, _)| {
+                                    inside(&plan, [p[0], p[1]])
+                                        && (p[2] - f.z([p[0], p[1]])).abs() <= ROOF_COLOR_M
+                                })
+                                .map(|(_, rgb)| rgb),
+                        )
+                        .unwrap_or(roof_shared)
+                    }
+                    None if f.normal[2] <= -ROOF_MIN_Z => continue,
+                    _ => {
+                        let n = f.rings[0].len() as f64;
+                        let mid = f
+                            .points()
+                            .fold([0.0; 2], |m, p| [m[0] + p[0] / n, m[1] + p[1] / n]);
+                        let nearest = (0..edges.len()).min_by(|&x, &y| {
+                            segment_distance(mid, edges[x].0, edges[x].1)
+                                .total_cmp(&segment_distance(mid, edges[y].0, edges[y].1))
+                        });
+                        nearest.and_then(|i| own[i]).unwrap_or(shared)
+                    }
+                };
+                paint_face(doc, object, f.id, f.label, color)?;
+            }
+        }
+        for def in doc.component_ids() {
+            let part = doc
+                .attr_get(&AttrTarget::Entity(EntityRef::Component(def)))
+                .ok()
+                .flatten()
+                .and_then(|d| d.get(NS))
+                .and_then(|ns| ns.get("part"))
+                .cloned();
+            let color = match part {
+                Some(AttrValue::Text(p)) if p == "door_leaf" => LEAF_COLOR,
+                _ => FRAME_COLOR,
+            };
+            for member in doc.def_members(def).unwrap_or_default() {
+                let ids: Vec<FaceId> = doc
+                    .object(member)
+                    .map_or_else(Vec::new, |o| o.faces().keys().collect());
+                for face in ids {
+                    paint_face(doc, member, face, None, color)?;
+                }
+            }
+        }
+        // Openings are assumed, which the file must say.
+        for object in solids(doc) {
+            let open = faces(doc, object, c)?
+                .iter()
+                .any(|f| matches!(f.label, Some(Surface::Window | Surface::Door)));
+            if open {
+                doc.attr_set(
+                    AttrTarget::Entity(EntityRef::Object(object)),
+                    NS,
+                    "attr.openings",
+                    AttrValue::Text("assumed".into()),
+                )
+                .map_err(|e| format!("attribute: {e}"))?;
+            }
+        }
+    }
+    Ok(walls_from_points)
+}

@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.4.0] - unreleased
 
 ### Added
+- `wangungis-automodel`, a command-line tool that finds the buildings of a classified point cloud, models each in LOD 1, 2 and 3 with colours from the points, and puts them into one project and one CityJSON file. Windows and doors are assumed from a facade style, not measured. It is built from source and not part of the release archives yet.
 - **Zoom to selection** (Shift+Z, View menu, a button and a right-click item in the Outliner) frames what is selected, and scroll now zooms toward the point under the cursor, so a single building in a large model can be inspected up close.
 - Compressed point clouds: `.laz` files can now be imported just like `.las`, with the same reprojection, classes, colours and cache.
 - Point cloud colours: each cloud in the panel can be shown with the file's colours, by height, or by LAS class, and the class list shows each class's colour.
