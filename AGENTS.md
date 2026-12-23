@@ -9,7 +9,7 @@ Bagian bertanda `TODO` diisi setelah riset (Tahap 0) dan ADR selesai. Jangan men
 - Platform: macOS, Windows, Linux. Satu basis kode. Dev utama di macOS (Apple Silicon).
 - Pelaksana: 1 manusia (pemilik, pengambil keputusan) + agen AI. Penguji beta: 3D engineer milik pemilik, menguji perilaku aplikasi dan memberi umpan balik langsung. Tidak ada budget uang.
 - Strategi: jalur **A2** (ADR-000, K2 2026-11-01). Crate inti Hew (`kernel`, `inference`, `tessellate`, `mesh-export`) dipakai sebagai library, dengan aplikasi native sendiri.
-- Status: `v0.1.0-rc.2` di-tag 2026-11-25 (prerelease untuk uji beta; rc.1 tanpa ikon aplikasi). Lingkup v0.1.0 dan batas yang diketahui: `CHANGELOG.md` dan `README.md`.
+- Status: tag terakhir `v0.3.0-rc.1`; `v0.4.0` (LOD3) sedang disiapkan. Lingkup tiap versi dan batas yang diketahui: `CHANGELOG.md` dan `README.md`.
 - Clean-room: tiru alur kerja dan perilaku UX SketchUp, JANGAN salin kode, aset, ikon, nama, atau merek dagangnya.
 
 ## 2. Prinsip (urutan prioritas)
@@ -37,15 +37,17 @@ i18n/        teks UI: Lang, t(), tf(), katalog locales/*.json, GLOSSARY.md
 scene/       proyek: origin (EPSG + titik f64), tile, batas koordinat aman untuk kernel
 render/      renderer wgpu, batching per tile + RTC, golden-image test
 tools/       lapisan edit tanpa GPU/UI: tool, snap, pick, grup, tag, cat, undo/redo
-io/          ekspor mesh (.obj, .stl, .glb, .3mf)
-pointcloud/  impor LAS, cache, potong kotak
+io/          ekspor mesh (.obj, .stl, .glb, .3mf), CityJSON, CityGML, 3D Tiles; impor footprint dan DEM
+lod/         atap LOD2, fit atap ke titik, bagian LOD3, semantik permukaan
+account/     klien akun dan lisensi luring (ADR-015)
+pointcloud/  impor LAS dan LAZ, cache, potong kotak
 geo/         CRS: Crs (EPSG/WKT), Transformer, zona UTM, pencarian EPSG (ADR-012)
 ui/          aplikasi eframe: toolbar, ikon, VCB, menu, font, smoke test; binary `wangungis`
 docs/        adr/, plan/, research/, sessions/, user/
 scripts/     validate_lod.py
 tests/       fixtures bersama
 ```
-Modul rencana yang belum ada: `lod/` (roof fitting, template fasad), I/O geospasial (CityJSON, CityGML, 3D Tiles, IFC), `plugin-host/` (Python, v0.5).
+Modul rencana yang belum ada: impor CityJSON, IFC, `plugin-host/` (Python, v0.5).
 Jalur A2: half-edge, Push/Pull, boolean, toleransi, undo, dan inference dasar disediakan crate Hew (`kernel`, `inference`, `tessellate`, `mesh-export`), dipin ke satu rev di `Cargo.toml`. Modul kita hanya membungkus atau menambah yang belum ada. Jangan menulis ulang yang sudah ada di Hew (§8 langkah 3a).
 
 Setiap modul punya `SPEC.md` (tujuan, API publik, invariant, non-goals). Ubah kode publik = ubah SPEC.md di PR yang sama.

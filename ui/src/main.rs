@@ -2999,7 +2999,11 @@ impl App {
                     });
                     ui.weak(tf(
                         "cloud.points",
-                        &[&format!("{:.1}", points as f64 / 1e6)],
+                        &[&if points < 1_000_000 {
+                            format!("{:.2}", points as f64 / 1e6)
+                        } else {
+                            format!("{:.1}", points as f64 / 1e6)
+                        }],
                     ));
                     if ui
                         .add(
