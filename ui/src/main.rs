@@ -37,9 +37,9 @@ use menu::Action;
 use wangungis_geo::Crs;
 use wangungis_i18n::{Lang, t, tf};
 use wangungis_pointcloud::{
-    CloudFile, ImportError, LasHeader, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET,
-    MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, needs_reprojection,
-    saved_clouds_path,
+    CloudFile, ColorMode, ImportError, LasHeader, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET,
+    MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, class_color,
+    needs_reprojection, saved_clouds_path,
 };
 use wangungis_render::{DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
@@ -720,6 +720,7 @@ impl App {
                 point_size: cloud.point_size.unwrap_or(saved.point_size),
                 offset: cloud.offset,
                 hidden_classes: cloud.hidden_classes,
+                color_mode: cloud.color_mode,
             });
             self.next_cloud_import();
         }
@@ -734,6 +735,7 @@ impl App {
             point_size: self.scene.clouds.point_size,
             offset: [0.0; 3],
             hidden_classes: Vec::new(),
+            color_mode: ColorMode::File,
         });
         self.next_cloud_import();
     }
@@ -862,6 +864,7 @@ impl App {
                 point_size: Some(queued.point_size),
                 offset: queued.offset,
                 hidden_classes: queued.hidden_classes,
+                color_mode: queued.color_mode,
             });
         }
     }
@@ -913,6 +916,7 @@ impl App {
             point_size,
             offset,
             hidden_classes,
+            color_mode,
         } = queued;
         let center: [f64; 3] = std::array::from_fn(|k| {
             if k == 2 {
@@ -936,6 +940,7 @@ impl App {
         let id = self.scene.clouds.add(file, source);
         self.scene.clouds.set_visible(id, visible);
         self.scene.clouds.set_point_size(id, point_size);
+        self.scene.clouds.set_color_mode(id, color_mode);
         for class in hidden_classes {
             self.scene.clouds.set_class_visible(id, class, false);
         }
@@ -2426,6 +2431,7 @@ struct QueuedCloud {
     offset: [f64; 3],
     /// LAS classes the project had hidden.
     hidden_classes: Vec<u8>,
+    color_mode: ColorMode,
 }
 
 /// What to do with a LAS whose header has been read.
@@ -2970,10 +2976,11 @@ impl App {
                             c.point_size,
                             c.offset,
                             c.info.classes.clone(),
+                            c.color_mode,
                         )
                     })
                     .collect();
-                for (id, name, points, mut visible, mut size, offset, classes) in rows {
+                for (id, name, points, mut visible, mut size, offset, classes, mode) in rows {
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut visible, &name).changed() {
                             self.scene.clouds.set_visible(id, visible);
@@ -3002,6 +3009,21 @@ impl App {
                         self.unsaved = true;
                         self.autosave_stale = true;
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(t("cloud.color"));
+                        let modes = [
+                            (t("cloud.color_file"), ColorMode::File),
+                            (t("cloud.color_height"), ColorMode::Height),
+                            (t("cloud.color_class"), ColorMode::Class),
+                        ];
+                        for (label, to) in modes {
+                            if ui.selectable_label(mode == to, label).clicked() && mode != to {
+                                self.scene.clouds.set_color_mode(id, to);
+                                self.unsaved = true;
+                                self.autosave_stale = true;
+                            }
+                        }
+                    });
                     egui::CollapsingHeader::new(t("cloud.classes"))
                         .id_salt(("cloud_classes", id))
                         .default_open(false)
@@ -3024,11 +3046,21 @@ impl App {
                             for (&class, &count) in &classes {
                                 let mut shown = self.scene.clouds.class_visible(id, class);
                                 let label = tf("cloud.class_row", &[&class_name(class), &count]);
-                                if ui.checkbox(&mut shown, label).changed() {
-                                    self.scene.clouds.set_class_visible(id, class, shown);
-                                    self.unsaved = true;
-                                    self.autosave_stale = true;
-                                }
+                                ui.horizontal(|ui| {
+                                    // The colour the class has under `cloud.color_class`.
+                                    let [r, g, b] = class_color(class);
+                                    let (swatch, _) = ui.allocate_exact_size(
+                                        egui::vec2(10.0, 10.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let fill = egui::Color32::from_rgb(r, g, b);
+                                    ui.painter().rect_filled(swatch, 2.0, fill);
+                                    if ui.checkbox(&mut shown, label).changed() {
+                                        self.scene.clouds.set_class_visible(id, class, shown);
+                                        self.unsaved = true;
+                                        self.autosave_stale = true;
+                                    }
+                                });
                             }
                         });
                     ui.horizontal(|ui| {
