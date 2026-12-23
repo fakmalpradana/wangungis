@@ -7,7 +7,9 @@ use wangungis_pointcloud::{CloudFile, CloudSet, Progress};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_tools::tool::{Input, Tool};
-use wangungis_tools::{EditError, FacadeSpec, OpeningKind, OpeningSpec, Prism, RoofKind, Scene};
+use wangungis_tools::{
+    EditError, FacadeSpec, OpeningKind, OpeningSpec, Prism, RoofFit, RoofKind, Scene,
+};
 
 const ORIGIN: [f64; 3] = [430_000.123, 9_150_000.456, 0.0];
 /// How close the fitted heights must be (m).
@@ -651,4 +653,59 @@ fn the_area_of_a_cloud_follows_offset_classes_and_the_crop_box() {
         .unwrap();
     assert_eq!((none.points.len(), none.total), (0, 0));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_turned_gable_has_its_ridge_where_the_fit_said() {
+    let ring = turned();
+    let (mut s, key, o) = prism(&ring, 4.0);
+    let before = shape(&s);
+    let depth = s.project().tiles[&key].undo_depth();
+    let p = s.roof_prism((key, o)).unwrap();
+    // The ridge across the 12 x 8 m rectangle: along the 8 m side.
+    let fit = RoofFit {
+        turn: 1,
+        ..p.fit(
+            &local(&s, (key, o), &roof_points(&ring, 6.0, RoofKind::Gable, 2.0)),
+            &[],
+        )
+        .unwrap()
+    };
+    let ghost = p.outline(&fit);
+    s.apply_fitted_roof(&p, &fit).unwrap();
+
+    let c = key.center();
+    let top = fit.eave_z + fit.ridge_h;
+    let mut ridge: Vec<[f64; 2]> = shape(&s)
+        .into_iter()
+        .flatten()
+        .map(|p| p.map(f64::from_bits))
+        .filter(|p| (p[2] - top).abs() < 1e-6)
+        .map(|p| [p[0] + c[0], p[1] + c[1]])
+        .collect();
+    ridge.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    ridge.dedup();
+    assert_eq!(ridge.len(), 2, "{ridge:?}");
+    let long = (ring[1][0] - ring[0][0]).hypot(ring[1][1] - ring[0][1]);
+    let len = (ridge[1][0] - ridge[0][0]).hypot(ridge[1][1] - ridge[0][1]);
+    assert!(
+        (long - 12.0).abs() < 1e-9 && (len - 8.0).abs() < 1e-6,
+        "{len}"
+    );
+
+    // The outline is the solid that was applied: the same corners.
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+    let corners: Vec<[f64; 3]> = shape(&s)
+        .into_iter()
+        .flatten()
+        .map(|p| p.map(f64::from_bits))
+        .map(|p| [p[0] + c[0], p[1] + c[1], p[2] + c[2]])
+        .collect();
+    let ends: Vec<[f64; 3]> = ghost.iter().flat_map(|l| [l.0, l.1]).collect();
+    assert!(ends.iter().all(|&a| corners.iter().any(|&b| near(a, b))));
+    assert!(corners.iter().all(|&a| ends.iter().any(|&b| near(a, b))));
+
+    assert!(s.undo().unwrap().is_some());
+    assert_eq!(shape(&s), before);
+    assert_eq!(s.project().tiles[&key].undo_depth(), depth);
 }

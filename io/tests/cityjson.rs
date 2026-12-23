@@ -89,7 +89,7 @@ fn assert_hygiene(v: &Value) {
                 assert!(ring.len() >= 3 && distinct.len() == ring.len(), "{ring:?}");
                 used.extend(ring.iter().copied());
                 // Fan from the ring's first vertex, relative to vertex 0 of the file.
-                let p = |i: usize| verts[ring[i]].map(|c| c as f64 * 1e-3);
+                let p = |i: usize| verts[ring[i]].map(|c| c as f64 * 1e-4);
                 for k in 1..ring.len() - 1 {
                     let (a, b, c) = (p(0), p(k), p(k + 1));
                     six_volume += a[0] * (b[1] * c[2] - b[2] * c[1])
@@ -121,7 +121,7 @@ fn a_box_reads_back() {
     assert_eq!(translate(&v), ORIGIN.origin);
     assert_eq!(
         v["transform"]["scale"],
-        serde_json::json!([0.001, 0.001, 0.001])
+        serde_json::json!([0.0001, 0.0001, 0.0001])
     );
     assert_eq!(
         v["metadata"]["referenceSystem"],
@@ -398,7 +398,7 @@ fn unusable_targets_are_refused() {
 
 #[test]
 fn skipped_solids_are_counted_and_all_skipped_is_degenerate() {
-    // 0.4 mm wide: collapses on the 1 mm grid.
+    // 0.4 mm wide: points within 1 mm become one.
     let mut p = project();
     add_box(
         p.tile_mut(TileKey::ORIGIN).unwrap(),
@@ -686,7 +686,7 @@ fn roofed_export_has_the_same_surface_areas_as_the_lod_solid() {
         );
         for (k, w) in &want {
             let g = got[k];
-            // Vertices are rounded to the millimetre, which moves a face of a
+            // Vertices are rounded to the grid, which moves a face of a
             // 100 m outline by up to centimetres squared; a face that changed
             // kind would be off by whole square metres.
             assert!((g - w).abs() <= 2e-2 + 1e-5 * w, "{id} {k:?}: {g} vs {w}");
@@ -781,7 +781,7 @@ fn assert_checker_clean(p: &Project) {
                     .collect()
             })
             .collect();
-        assert_eq!(check(&faces, 0.001), Ok(vec![]));
+        assert_eq!(check(&faces, 1e-4), Ok(vec![]));
     }
     let r = validate_project(p);
     assert_eq!(r.problems, vec![]);
@@ -832,7 +832,7 @@ fn a_mirrored_instance_is_no_problem() {
 fn a_solid_the_export_leaves_out_is_listed_with_its_node_and_id() {
     let mut p = project();
     let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
-    // 0.4 mm wide: collapses on the 1 mm grid, so it is left out and the checker
+    // 0.4 mm wide: points within 1 mm become one, so it is left out and the checker
     // sees rings that are too short.
     let thin = add_box(doc, 1.0, 2.0, 0.0004, 4.0, 3.0);
     add_box(doc, 10.0, 2.0, 5.0, 4.0, 3.0);
@@ -929,7 +929,7 @@ fn a_far_open_patch_leaves_the_box_clean_in_a_project_without_origin() {
 #[test]
 fn a_solid_beyond_the_checkable_span_is_flagged_not_misjudged() {
     let mut p = project();
-    // 5000 km long: past 2^32 mm. Not exported, no wrong code.
+    // 5000 km long: past 2^32 grid units. Not exported, no wrong code.
     add_box(
         p.tile_mut(TileKey::ORIGIN).unwrap(),
         0.0,
@@ -973,6 +973,64 @@ fn boolean_results_pass_the_checker_and_export_as_lod_2() {
     }
 }
 
+/// The window frames, of two and four panes, of buildings turned in plan.
+/// The corners of the panes lie on one line: on a 1 mm grid val3dity rejects some of
+/// these frames (204).
+fn turned_frames() -> Scene {
+    use wangungis_tools::{FacadeSpec, OpeningKind, OpeningSpec, Panes, Part};
+    let mut s = Scene::new(project());
+    for n in 0..20 {
+        // Each in a tile of its own: an edit copies its tile.
+        let key = TileKey { i: n, j: 0 };
+        let [x, y, _] = key.center();
+        let (sin, cos) = (0.05 + 0.073 * f64::from(n)).sin_cos();
+        let outline = rect(0.0, 0.0, 14.0, 11.0)
+            .into_iter()
+            .map(|[a, b]| [x + a * cos - b * sin, y + a * sin + b * cos])
+            .collect();
+        s.add_footprints(&[building(outline, vec![], 5.9, &[])])
+            .unwrap();
+        let o = *s.project().tiles[&key].visible_object_ids().last().unwrap();
+        let mut window = OpeningSpec::new(OpeningKind::Window);
+        window.width = 1.6 + 0.1 * f64::from(n);
+        let spec = FacadeSpec {
+            floor_height: 3.0,
+            window,
+            gap: 0.8,
+            margin: 0.5,
+            door: None,
+        };
+        let (wall, ..) = front_wall(&s, key, o);
+        s.add_facade(key, o, wall, &spec, true).unwrap();
+        // One more above the row, to have an opening to start from.
+        let o = *s.project().tiles[&key].visible_object_ids().last().unwrap();
+        let (wall, start, along, _) = front_wall(&s, key, o);
+        let at = start + along * 5.0 + Vec3::new(0.0, 0.0, 4.2);
+        window.sill = 3.9;
+        let opening = s.add_opening(key, o, wall, at, window).unwrap();
+        let frame = Part::WindowFrame {
+            width: 1.0,
+            height: 1.0,
+            bar: 0.06,
+            depth: 0.06,
+            panes: [Panes::Two, Panes::Four][n as usize % 2],
+        };
+        s.fit_opening_parts(&opening, &frame, true).unwrap();
+    }
+    // The frames alone: val3dity is slow at intersecting each with its building.
+    let mut p = Project::open(&s.project().save()).unwrap();
+    for key in p.tiles.keys().copied().collect::<Vec<_>>() {
+        let doc = p.tile_mut(key).unwrap();
+        let wall = NodeId::Object(doc.visible_object_ids()[0]);
+        let group = doc.node_parent(wall).unwrap();
+        let mut frames = doc.group_members(group).unwrap();
+        frames.retain(|&n| n != wall);
+        doc.reparent_nodes(&frames, None).unwrap();
+        doc.delete_selection(&[NodeId::Group(group)]).unwrap();
+    }
+    Scene::new(p)
+}
+
 /// Writes validation samples for `scripts/validate_lod.py --generated`: each as
 /// `<name>.city.json` and, for the CityGML schema check, `<name>.gml`.
 #[test]
@@ -982,7 +1040,8 @@ fn writes_samples_when_asked() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, s, target) in samples() {
+    let turned = ("turned-frames", turned_frames(), None);
+    for (name, s, target) in samples().into_iter().chain([turned]) {
         let p = s.project();
         let json = export_cityjson(p, target.as_ref()).unwrap();
         std::fs::write(dir.join(format!("{name}.city.json")), json).unwrap();
@@ -1074,10 +1133,11 @@ fn neighbours_keep_their_lod() {
     let mut s = neighbours();
     let before = export_cityjson(s.project(), None).unwrap();
     let before_gml = wangungis_io::export_citygml(s.project(), None).unwrap();
-    // Taken from the exporter as it was before LOD 3.
+    // The CityGML is as it was before LOD 3; the CityJSON was taken again when its
+    // grid went from 1 mm to 0.1 mm.
     assert_eq!(
         (fnv(&before), fnv(&before_gml)),
-        (0x0f51_29a3_2a2e_5242, 0x4cd7_9ca5_1aaf_f6e5),
+        (0x0338_fcbb_c60b_97c8, 0x4cd7_9ca5_1aaf_f6e5),
         "{:#x} {:#x}",
         fnv(&before),
         fnv(&before_gml)

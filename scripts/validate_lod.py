@@ -56,7 +56,7 @@ def main():
     failures = 0
     for path in valid + invalid + generated:
         schema = cjval_clean(path)
-        # An installation sits flush against its building; on a turned wall the 1 mm grid
+        # An installation sits flush against its building; on a turned wall rounding
         # makes the two overlap by less than a millimetre (val3dity 601 at its default 0).
         # Every other file keeps the default.
         flush = path in generated and '"BuildingInstallation"' in path.read_text(encoding="utf-8")

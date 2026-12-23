@@ -2,7 +2,10 @@
 
 use proptest::prelude::*;
 use std::collections::HashMap;
-use wangungis_lod::{RoofError, RoofKind, Surface, classify_at, newell_normal, roof_solid};
+use wangungis_lod::{
+    NEAR_RECT_M, RoofError, RoofKind, Surface, classify_at, near_rectangle, newell_normal,
+    rectangle_of, roof_solid, roof_solid_polygon, roof_solid_polygon_turned, roof_solid_turned,
+};
 
 type P3 = [f64; 3];
 
@@ -388,4 +391,158 @@ fn overhang_clearance_boundary() {
     // o = 0.01: 0.01 * 0.7 r / (0.15 * 4.02) >= 0.01 needs r >= 0.86.
     assert_eq!(m(0.8), Err(RoofError::BadOverhang));
     assert!(m(0.9).is_ok());
+}
+
+/// Corners of `rect` moved by up to 3.5 mm in x and y each (5 mm in all).
+fn jitter(rect: [[f64; 2]; 4], by: [(f64, f64); 4]) -> Vec<[f64; 2]> {
+    (0..4)
+        .map(|k| [rect[k][0] + by[k].0, rect[k][1] + by[k].1])
+        .collect()
+}
+
+fn mm() -> impl Strategy<Value = [(f64, f64); 4]> {
+    let c = -0.0035..0.0035f64;
+    let p = (c.clone(), c);
+    [p.clone(), p.clone(), p.clone(), p]
+}
+
+/// Faces that look up: the roof's.
+fn roof_faces(p: &wangungis_lod::Polyhedron) -> Vec<Vec<P3>> {
+    p.faces
+        .iter()
+        .map(|f| f.iter().map(|&k| p.positions[k]).collect::<Vec<P3>>())
+        .filter(|ring| {
+            let n = newell(ring);
+            n[2] > 0.1 * dot(n, n).sqrt()
+        })
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn turn_0_is_the_plain_roof(
+        (rect, l, w) in rect_strategy(),
+        oh in prop_oneof![Just(0.0), 0.05..0.4f64],
+    ) {
+        let r = 0.4 * l.min(w);
+        for kind in [RoofKind::Flat, RoofKind::Shed, RoofKind::Gable, RoofKind::Hip, RoofKind::Mansard] {
+            let plain = roof_solid(rect, 1.0, 4.0, kind, r, oh);
+            prop_assert_eq!(&roof_solid_turned(rect, 1.0, 4.0, kind, r, oh, 0), &plain);
+            if !matches!(kind, RoofKind::Shed | RoofKind::Gable) {
+                prop_assert_eq!(&roof_solid_turned(rect, 1.0, 4.0, kind, r, oh, 3), &plain);
+            }
+        }
+    }
+
+    #[test]
+    fn turned_gables_and_sheds_are_closed_with_the_right_volume(
+        (rect, l, w) in rect_strategy(),
+        h in 0.5..20.0f64,
+        frac in 0.1..1.0f64,
+        oh in prop_oneof![Just(0.0), 0.05..0.4f64],
+    ) {
+        // Under tan 80 degrees for every turn.
+        let r = frac * 2.0 * l.min(w);
+        // Side 0..1 of `rect` and the side across it, whichever way round.
+        let sides = [0, 1].map(|k| {
+            (rect[k + 1][0] - rect[k][0]).hypot(rect[k + 1][1] - rect[k][1])
+        });
+        prop_assume!((l - w).abs() > 0.01);
+        prop_assert!((sides[0].max(sides[1]) - l.max(w)).abs() < 1e-6);
+        for kind in [RoofKind::Gable, RoofKind::Shed] {
+            for turn in 0..4u8 {
+                // A grown gable or shed may leave too small a gap: refused.
+                let Ok(p) = roof_solid_turned(rect, 0.0, h, kind, r, oh, turn) else {
+                    prop_assert!(oh > 0.0, "{:?} {}", kind, turn);
+                    continue;
+                };
+                check_shape(&p, kind);
+                let top = p.positions.iter().map(|q| q[2]).fold(0.0, f64::max);
+                prop_assert!((top - h - r).abs() < 1e-9);
+                if oh == 0.0 {
+                    let want = l * w * (h + r / 2.0);
+                    prop_assert!((volume(&p) - want).abs() <= 1e-6 * want);
+                }
+                if kind == RoofKind::Gable && oh == 0.0 {
+                    // The ridge's direction: the long side at turn 0 and 2,
+                    // the short side at an odd turn.
+                    let top: Vec<&P3> = p
+                        .positions
+                        .iter()
+                        .filter(|q| (q[2] - h - r).abs() < 1e-9)
+                        .collect();
+                    prop_assert_eq!(top.len(), 2);
+                    let ridge = (top[0][0] - top[1][0]).hypot(top[0][1] - top[1][1]);
+                    let want = if turn % 2 == 0 { l.max(w) } else { l.min(w) };
+                    prop_assert!((ridge - want).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_footprint_millimetres_off_is_roofed_as_a_rectangle(
+        (rect, l, w) in rect_strategy(),
+        by in mm(),
+    ) {
+        prop_assume!(l.min(w) >= 1.1);
+        let ring = jitter(rect, by);
+        let near = near_rectangle(&ring).expect("near a rectangle");
+        for k in 0..4 {
+            // Same order and direction, and no corner moved far.
+            prop_assert!((near[k][0] - ring[k][0]).hypot(near[k][1] - ring[k][1]) <= NEAR_RECT_M);
+        }
+        prop_assert!(rectangle_of(&near).is_some());
+        let one = std::slice::from_ref(&ring);
+        let r = 0.5 * l.min(w);
+        let gable = roof_solid_polygon(one, 0.0, 3.0, RoofKind::Gable, r, 0.0).unwrap();
+        prop_assert_eq!(roof_faces(&gable).len(), 2);
+        prop_assert!(roof_solid_polygon(one, 0.0, 3.0, RoofKind::Mansard, r, 0.0).is_ok());
+        prop_assert!(roof_solid_polygon_turned(one, 0.0, 3.0, RoofKind::Gable, r, 0.0, 1).is_ok());
+        // A flat roof keeps the footprint as measured.
+        let flat = roof_solid_polygon(one, 0.0, 3.0, RoofKind::Flat, 0.0, 0.0).unwrap();
+        for p in &ring {
+            prop_assert!(flat.positions.iter().any(|q| q[0] == p[0] && q[1] == p[1]));
+        }
+    }
+}
+
+#[test]
+fn near_rectangle_keeps_exact_ones_and_refuses_the_rest() {
+    let exact = [[1.0, 2.0], [11.0, 2.0], [11.0, 7.0], [1.0, 7.0]];
+    assert_eq!(near_rectangle(&exact), Some(exact));
+    // Both top corners 3 cm in: 1.5 cm from the mean rectangle, so the
+    // skeleton path stays.
+    let off = [[0.0, 0.0], [12.0, 0.0], [11.97, 5.0], [0.03, 5.0]];
+    assert_eq!(near_rectangle(&off), None);
+    assert_eq!(
+        roof_solid_polygon(&[off.to_vec()], 0.0, 3.0, RoofKind::Mansard, 1.0, 0.0),
+        Err(RoofError::RectangleOnly)
+    );
+    // The mean rectangle shares one stray corner over all four (a quarter
+    // each): 3 cm on one corner is accepted, 5 cm is not.
+    let one = |y: f64| [[0.0, 0.0], [12.0, 0.0], [12.0, 5.0], [0.0, 5.0 + y]];
+    assert!(near_rectangle(&one(0.03)).is_some());
+    assert_eq!(near_rectangle(&one(0.05)), None);
+    // The long sides set the direction: an even mean with the short ones would
+    // put a corner of this parallelogram just over 1 cm away.
+    let leaning = [[0.0, 0.0], [10.0, 0.0], [10.018, 2.0], [0.018, 2.0]];
+    assert!(near_rectangle(&leaning).is_some());
+    // A sliver is never moved, though 5 mm off.
+    let sliver = [[0.0, 0.0], [12.0, 0.0], [12.0, 0.5], [0.0, 0.505]];
+    assert_eq!(near_rectangle(&sliver), None);
+    // Five corners, non-finite values, and nothing.
+    let five = [
+        [0.0, 0.0],
+        [6.0, -0.005],
+        [12.0, 0.0],
+        [12.0, 5.0],
+        [0.0, 5.0],
+    ];
+    assert_eq!(near_rectangle(&five), None);
+    assert_eq!(
+        near_rectangle(&[[0.0, f64::NAN], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        None
+    );
+    assert_eq!(near_rectangle(&[]), None);
 }

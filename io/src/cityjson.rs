@@ -15,11 +15,16 @@ use wangungis_scene::project::{Project, TileKey, def_placements_shown, lod_rep, 
 use crate::ExportError;
 use crate::val3d::{self, Issue, normal, sub, volume6};
 
-/// Vertex grid of the file: 1 mm.
-pub(crate) const SCALE: f64 = 0.001;
-/// Largest distance (grid units, so mm) of a face vertex from its outer ring's plane.
+/// Vertex grid of the file: 0.1 mm. On a turned wall rounding moves corners off the
+/// wall's plane; on a 1 mm grid that is enough for val3dity to reject (204) a face
+/// with several holes in a row, such as a window frame of two panes: its corners
+/// lie on one line, and the triangles between them are slivers.
+pub(crate) const SCALE: f64 = 0.0001;
+/// 1 mm in grid units.
+const MM: i64 = 10;
+/// Largest distance (grid units, so 1 mm) of a face vertex from its outer ring's plane.
 /// val3dity's own limit is 1 cm.
-const PLANAR_TOL: f64 = 1.0;
+const PLANAR_TOL: f64 = MM as f64;
 /// Largest grid coordinate: far inside `i64` and exact in `f64`.
 const MAX_GRID: f64 = 1e13;
 /// Largest |coordinate| (m) accepted, before and after reprojection.
@@ -31,8 +36,8 @@ pub struct CityJsonReport {
     /// CityObjects written, installations included. A building with several levels of
     /// detail is one object.
     pub objects: usize,
-    /// Solids left out: open shells, several shells, geometry that collapsed on the 1 mm
-    /// grid, or a second solid of one level of detail in a building.
+    /// Solids left out: open shells, several shells, geometry that collapsed when points
+    /// within 1 mm became one, or a second solid of one level of detail in a building.
     pub skipped: usize,
     /// The ids of those solids, as the file would have named them.
     pub skipped_ids: Vec<String>,
@@ -306,14 +311,49 @@ fn labels_of(doc: &Document, id: ObjectId, obj: &Object) -> Vec<Option<Surface>>
         .collect()
 }
 
-/// A solid on the 1 mm grid: faces of rings of integer vertices.
+/// A solid on the grid ([`SCALE`]): faces of rings of integer vertices.
 struct Quant {
     faces: Vec<Vec<Vec<[i64; 3]>>>,
 }
 
-/// Rounds every vertex to the grid and drops consecutive repeats, the closing one
-/// included. `None`: a vertex is off the grid. Rings may still be too short.
+/// The vertices of one solid already met.
+#[derive(Default)]
+struct Weld {
+    /// What each vertex became, so that every face gets the same answer.
+    became: HashMap<[i64; 3], [i64; 3]>,
+    /// The vertices kept, by cell of 2 mm.
+    kept: HashMap<[i64; 3], Vec<[i64; 3]>>,
+}
+
+impl Weld {
+    /// A vertex kept earlier within 1 mm of `q` along every axis, or `q`: val3dity
+    /// takes vertices within 1 mm as one, so the file must not have two.
+    fn at(&mut self, q: [i64; 3]) -> [i64; 3] {
+        if let Some(&p) = self.became.get(&q) {
+            return p;
+        }
+        // The search is as wide as a cell: it spans two along an axis at most.
+        let cell = |d: i64| q.map(|c| (c + d * MM).div_euclid(2 * MM));
+        let (lo, hi) = (cell(-1), cell(1));
+        let near = |p: &&[i64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() <= MM);
+        let found = (lo[0]..=hi[0])
+            .flat_map(|i| (lo[1]..=hi[1]).map(move |j| (i, j)))
+            .flat_map(|(i, j)| (lo[2]..=hi[2]).map(move |k| [i, j, k]))
+            .find_map(|c| self.kept.get(&c)?.iter().find(near).copied());
+        let p = found.unwrap_or_else(|| {
+            self.kept.entry(cell(0)).or_default().push(q);
+            q
+        });
+        self.became.insert(q, p);
+        p
+    }
+}
+
+/// Rounds every vertex to the grid, makes vertices within 1 mm one, and drops
+/// consecutive repeats, the closing one included. `None`: a vertex is off the grid.
+/// Rings may still be too short.
 fn snap(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Vec<Vec<Vec<[i64; 3]>>>> {
+    let mut weld = Weld::default();
     let mut out = Vec::with_capacity(faces.len());
     for face in faces {
         let mut rings = Vec::with_capacity(face.len());
@@ -329,6 +369,7 @@ fn snap(faces: &[Vec<Ring>], translate: [f64; 3]) -> Option<Vec<Vec<Vec<[i64; 3]
                     }
                     q[k] = c as i64;
                 }
+                let q = weld.at(q);
                 if r.last() != Some(&q) {
                     r.push(q);
                 }
@@ -515,7 +556,7 @@ fn exported_form(r: &Raw, translate: [f64; 3]) -> Option<(Quant, Vec<Surface>)> 
                 *label
             } else if overhang {
                 let n = normal(&face[0]).map(|c| c as f64);
-                // Integer difference first: no rounding at the 1 mm boundary.
+                // Integer difference first: no rounding at the boundary.
                 classify_at(n, (z_min(face) - low) as f64 * SCALE, 0.0)
             } else {
                 surface(&face[0])
@@ -662,7 +703,7 @@ pub(crate) struct PObject {
     pub building: bool,
     /// 1, 2 or 3.
     pub lod: u8,
-    /// Faces: outer ring then holes, integer 1 mm grid vertices.
+    /// Faces: outer ring then holes, integer grid vertices.
     pub faces: Vec<Vec<Vec<[i64; 3]>>>,
     /// Surface kind of each face.
     pub kinds: Vec<Surface>,
@@ -1014,7 +1055,7 @@ pub enum Warning {
     /// LOD 2 by its attributes, yet no face reads as a roof.
     NoRoofSurface,
     /// Too wide or too many vertices to check exactly (see [`val3d::MAX_SPAN`]), or
-    /// off the 1 mm grid: not checked, not exported.
+    /// off the grid: not checked, not exported.
     TooLarge,
 }
 
@@ -1050,7 +1091,7 @@ fn warnings(attrs: &BTreeMap<String, AttrValue>, kinds: &[Surface]) -> Vec<Warni
 }
 
 /// Runs [`val3d::check`] on every visible solid, open ones included, on the same
-/// 1 mm grid the CityJSON export uses, and notes which ones the export would leave
+/// grid the CityJSON export uses, and notes which ones the export would leave
 /// out. No app solid reports 102: the shared snap drops consecutive repeats exactly
 /// as the export does, so the repeat is never seen (val3dity never sees it either).
 pub fn validate_project(project: &Project) -> Validation {
@@ -1132,6 +1173,19 @@ mod tests {
     }
 
     #[test]
+    fn vertices_within_a_millimetre_become_one_the_same_in_every_face() {
+        let mut w = Weld::default();
+        // On both sides of a cell border, and a vertex between two kept ones.
+        assert_eq!(w.at([19, 0, 0]), [19, 0, 0]);
+        assert_eq!(w.at([21, 0, -1]), [19, 0, 0]);
+        assert_eq!(w.at([29, 0, 0]), [19, 0, 0]);
+        assert_eq!(w.at([30, 0, 0]), [30, 0, 0]);
+        assert_eq!(w.at([5, 0, 0]), [5, 0, 0]);
+        assert_eq!(w.at([13, 0, 0]), w.at([13, 0, 0]));
+        assert_eq!(w.at([21, 0, -1]), [19, 0, 0]);
+    }
+
+    #[test]
     fn an_object_without_faces_is_checked_and_is_301() {
         let g = snap(&[], [0.0; 3]).unwrap();
         assert_eq!(
@@ -1191,12 +1245,13 @@ mod tests {
             [1_003_068, 10_893, 4000],
             [1_002_972, 10_864, 4000],
         ]
+        .map(|p| p.map(|c| c * MM))
         .to_vec();
         assert!(!face_ok(std::slice::from_ref(&ring), false));
         assert!(face_ok(std::slice::from_ref(&ring), true));
         // Bent by 5 mm: flat for neither.
         let mut bent = ring;
-        bent[2][1] += 5;
+        bent[2][1] += 5 * MM;
         assert!(!face_ok(std::slice::from_ref(&bent), true));
     }
 

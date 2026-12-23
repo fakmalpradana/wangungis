@@ -10,7 +10,7 @@ use geo_straight_skeleton::{Skeleton, SkeletonError};
 
 use crate::{
     MIN_FACE_AREA_M2, MIN_SIDE_M, PLANE_TOL_M, Polyhedron, RECT_TOL_M, RoofError, RoofKind, V2,
-    cross, dot, heights_ok, len, rectangle_of, roof_solid, seg_dist,
+    cross, dot, heights_ok, len, near_rectangle, rectangle_of, roof_solid_turned, seg_dist,
     semantics::{GROUND_COS, ROOF_BUILD_MIN_Z, WALL_MAX_Z},
     simplify_ring, sub,
 };
@@ -444,17 +444,37 @@ pub fn roof_solid_polygon(
     ridge_h: f64,
     overhang: f64,
 ) -> Result<Polyhedron, RoofError> {
+    roof_solid_polygon_turned(rings, base_z, eave_z, kind, ridge_h, overhang, 0)
+}
+
+/// [`roof_solid_polygon`] with the roof turned as [`crate::roof_solid_turned`]
+/// does it; `turn` counts only on a footprint that is one rectangle.
+pub fn roof_solid_polygon_turned(
+    rings: &[Vec<[f64; 2]>],
+    base_z: f64,
+    eave_z: f64,
+    kind: RoofKind,
+    ridge_h: f64,
+    overhang: f64,
+    turn: u8,
+) -> Result<Polyhedron, RoofError> {
     if !heights_ok(base_z, eave_z, kind, ridge_h) {
         return Err(RoofError::BadHeight);
     }
     if !crate::overhang_ok(overhang) {
         return Err(RoofError::BadOverhang);
     }
-    if let [outer] = rings
-        && let Some(rect) = rectangle_of(outer)
-    {
-        // `roof_solid` validates its result.
-        return roof_solid(rect, base_z, eave_z, kind, ridge_h, overhang);
+    if let [outer] = rings {
+        // A flat roof needs no rectangle, so it keeps the exact footprint.
+        let rect = if kind == RoofKind::Flat {
+            rectangle_of(outer)
+        } else {
+            near_rectangle(outer)
+        };
+        if let Some(rect) = rect {
+            // `roof_solid_turned` validates its result.
+            return roof_solid_turned(rect, base_z, eave_z, kind, ridge_h, overhang, turn);
+        }
     }
     if kind == RoofKind::Mansard || overhang > 0.0 {
         // Before the skeleton, so a skeleton failure never hides this answer.
