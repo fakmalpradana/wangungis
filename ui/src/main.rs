@@ -17,6 +17,7 @@ mod icons;
 mod menu;
 #[cfg(test)]
 mod smoke;
+mod texture;
 mod toolbar;
 mod validate;
 
@@ -166,6 +167,7 @@ fn default_autosave() -> Option<PathBuf> {
 
 fn ready_paint((name, [r, g, b]): (&str, [u8; 3])) -> Paint {
     Paint {
+        texture: None,
         name: name.into(),
         color: kernel::Rgba8::rgb(r, g, b),
     }
@@ -241,6 +243,7 @@ struct App {
     unit: Unit,
     /// What the Paint Bucket puts on; `None` takes paint off.
     paint: Option<Paint>,
+    texture: texture::Picker,
     /// The sizes last used by the Window and Door tools, by `OpeningKind`. Not
     /// saved: a new run starts at the defaults.
     openings: [OpeningSpec; 2],
@@ -389,6 +392,7 @@ impl App {
             openings: [OpeningKind::Window, OpeningKind::Door].map(OpeningSpec::new),
             parts: Default::default(),
             paint: Some(ready_paint(named_paint(PAINTS[0]))),
+            texture: Default::default(),
             unit_file: None,
             toolbar: Default::default(),
             toolbar_file: None,
@@ -1110,6 +1114,7 @@ impl App {
             Dialog::ImportCloud => self.import_cloud(path),
             Dialog::ImportFootprints => self.open_footprints(&path),
             Dialog::ImportDem => self.open_dem(&path),
+            Dialog::ImportTexture => self.import_texture(&path),
             Dialog::AccountData => {
                 let written = write_atomic(&path, account_data.unwrap_or_default().as_bytes());
                 match written {
@@ -1151,7 +1156,8 @@ impl App {
         };
         match TileMesh::from_document(doc) {
             Ok(mesh) => {
-                self.renderer.add_tile(&self.rs.device, key.center(), &mesh);
+                self.renderer
+                    .add_tile(&self.rs.device, &self.rs.queue, key.center(), &mesh);
                 self.stats.insert(
                     key,
                     TileStats {
@@ -1278,6 +1284,7 @@ impl App {
                 self.set_paint(None);
             }
             ui.label(self.paint.as_ref().map_or(t("paint.none"), |p| &p.name));
+            self.texture_picker(ui);
         });
     }
 
@@ -1286,6 +1293,7 @@ impl App {
         let preset = self
             .paint
             .as_ref()
+            .filter(|p| p.texture.is_none())
             .and_then(|p| PAINTS.iter().find(|(key, _)| t(key) == p.name).copied());
         let face = fonts::cjk_face(wangungis_i18n::current());
         wangungis_i18n::set(lang);
@@ -2363,6 +2371,8 @@ enum Dialog {
     ImportCloud,
     ImportFootprints,
     ImportDem,
+    /// An image for the Paint Bucket.
+    ImportTexture,
     /// Saves the account data the server sent (Help > Account).
     AccountData,
 }
@@ -2519,6 +2529,13 @@ impl Dialog {
             Dialog::ImportDem => window
                 .set_title(t("dialog.dem_title"))
                 .add_filter("GeoTIFF (.tif, .tiff)", &["tif", "tiff", "TIF", "TIFF"])
+                .pick_file(),
+            Dialog::ImportTexture => window
+                .set_title(t("dialog.texture_title"))
+                .add_filter(
+                    t("format.filter_image"),
+                    &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"],
+                )
                 .pick_file(),
             Dialog::Export => window
                 .set_title(t("dialog.export_title"))
@@ -2736,6 +2753,9 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         if self.tool.same_kind(&Tool::paint(0.0)) {
             egui::Panel::top("paints").show(ui, |ui| self.paint_row(ui));
+        }
+        if self.placed().is_some() {
+            egui::Panel::top("texture").show(ui, |ui| self.texture_row(ui));
         }
         self.part_rows(ui);
         egui::Panel::bottom("hint").show(ui, |ui| {

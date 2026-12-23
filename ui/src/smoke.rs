@@ -5855,3 +5855,111 @@ fn a_boxed_group_moves_by_two_clicks() {
         .collect();
     assert!(matches!(tops[..], [kernel::NodeId::Group(_)]), "{tops:?}");
 }
+
+#[test]
+fn a_texture_is_picked_painted_placed_saved_and_exported() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("tekstur");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([200, 60, 30, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    // By content, not by name. A preset's name must not turn it back into a color.
+    let file = dir.join(format!("{}.jpg", t("paint.wood")));
+    std::fs::write(&file, png.into_inner()).unwrap();
+    let damaged = dir.join("rusak.png");
+    std::fs::write(&damaged, b"\x89PNG\r\n\x1a\n").unwrap();
+
+    draw_a_box(&mut d);
+    d.letter(K::B, "b");
+    let before = d.app.paint.clone();
+    d.click_at(d.button(t("paint.texture")).center());
+    assert!(matches!(d.app.dialog, Some(Dialog::ImportTexture)));
+    d.answer_dialog(Some(&damaged));
+    let said = d.app.error.clone().unwrap_or_default();
+    assert!(said.contains(t("error.texture_broken")), "{said}");
+    assert_eq!(d.app.paint, before);
+    d.app.dialog = Some(Dialog::ImportTexture);
+    d.answer_dialog(Some(&dir.join("tidak-ada.png")));
+    assert!(d.app.error.is_some());
+    assert_eq!(d.app.paint, before);
+
+    d.app.set_texture_size([2.0, 1.0]);
+    d.app.dialog = Some(Dialog::ImportTexture);
+    d.answer_dialog(Some(&file));
+    assert_eq!(d.app.error, None);
+    let size = |d: &Driver| {
+        d.app
+            .paint
+            .as_ref()
+            .unwrap()
+            .texture
+            .as_ref()
+            .unwrap()
+            .world_size
+    };
+    assert_eq!(size(&d), [2.0, 1.0]);
+    d.app.set_texture_size([4.0, 2.0]);
+    d.app.set_texture_size([f64::NAN, 2.0]);
+    assert_eq!(size(&d), [4.0, 2.0]);
+    d.app.set_lang(wangungis_i18n::current());
+    assert!(d.app.paint.as_ref().unwrap().texture.is_some());
+    d.frame(vec![]);
+
+    d.click([4.5, 4.0, 3.0]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.renderer.image_count(), 1);
+    d.shot("tekstur-cat", SCREEN);
+    d.letter(K::Space, " ");
+    d.click([4.5, 4.0, 3.0]);
+    d.frame(vec![]);
+    assert!(d.text.contains(t("paint.texture_position")), "{}", d.text);
+    let to = wangungis_tools::TexturePosition {
+        shift: [0.5, 0.25],
+        rotation_deg: 30.0,
+        scale: 2.0,
+    };
+    d.app.place_texture(to);
+    assert_eq!(d.app.error, None);
+    let saved = d.app.scene.project().save();
+    // The row showing it is not itself an edit.
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert_eq!(d.app.scene.project().save(), saved);
+    assert_eq!(
+        d.app.renderer.images_decoded(),
+        1,
+        "one upload, however often"
+    );
+
+    let project = dir.join("t.hew");
+    d.app.save_to(&project);
+    d.app.export_to(&dir.join("t.glb"));
+    d.app.export_to(&dir.join("t.obj"));
+    assert_eq!(d.app.error, None);
+    let glb = std::fs::read(dir.join("t.glb")).unwrap();
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    assert_eq!(json["images"][0]["mimeType"], "image/png");
+    assert!(json.to_string().contains("TEXCOORD_0"));
+    // Our OBJ carries no materials, textured or not.
+    let obj = std::fs::read_to_string(dir.join("t.obj")).unwrap();
+    assert!(!obj.contains("\nvt ") && !obj.contains("usemtl"));
+
+    d.key_with(K::Z, COMMAND);
+    d.key_with(K::Z, COMMAND);
+    d.frame(vec![]);
+    assert_eq!(d.app.renderer.image_count(), 0, "undone: nothing shows it");
+    d.app.open_path(&project);
+    d.frame(vec![]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.project().save(), saved);
+    assert_eq!(d.app.renderer.image_count(), 1);
+    d.letter(K::Space, " ");
+    d.click([4.5, 4.0, 3.0]);
+    d.shot("tekstur-posisi", SCREEN);
+    let _ = std::fs::remove_dir_all(dir);
+}

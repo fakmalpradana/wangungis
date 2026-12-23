@@ -7,7 +7,9 @@
 //! Needs a GPU adapter (CI: Metal, lavapipe, WARP). Without one the tests
 //! skip, unless WANGUNGIS_REQUIRE_GPU is set, in which case they fail.
 
-use kernel::{Document, Material, ObjectId, Plane, Point3, Rgba8, Vec3};
+use kernel::{
+    Document, ImageFormat, Material, ObjectId, Plane, Point3, Rgba8, Texture, UvFrame, Vec3,
+};
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, DrawChunk, Slice};
 use wangungis_render::{Camera, DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
 use wangungis_scene::project::Project;
@@ -106,7 +108,12 @@ fn render(
 ) -> (Vec<u8>, usize) {
     let mut r = Renderer::new(&dq.0, FORMAT);
     for (origin, doc) in tiles {
-        r.add_tile(&dq.0, *origin, &TileMesh::from_document(doc).unwrap());
+        r.add_tile(
+            &dq.0,
+            &dq.1,
+            *origin,
+            &TileMesh::from_document(doc).unwrap(),
+        );
     }
     shoot(dq, &r, cam)
 }
@@ -427,8 +434,18 @@ fn add_tile_replaces_the_tile_at_that_origin() {
     let (a, b) = (box_doc(0.0, 0.0), box_doc(3.0, 0.0));
     let (want, _) = render(&dq, &[([0.0; 3], &b)], &cam);
     let mut r = Renderer::new(&dq.0, FORMAT);
-    r.add_tile(&dq.0, [0.0; 3], &TileMesh::from_document(&a).unwrap());
-    r.add_tile(&dq.0, [0.0; 3], &TileMesh::from_document(&b).unwrap());
+    r.add_tile(
+        &dq.0,
+        &dq.1,
+        [0.0; 3],
+        &TileMesh::from_document(&a).unwrap(),
+    );
+    r.add_tile(
+        &dq.0,
+        &dq.1,
+        [0.0; 3],
+        &TileMesh::from_document(&b).unwrap(),
+    );
     let (got, draws) = shoot(&dq, &r, &cam);
     assert_eq!(draws, 2, "the old tile is gone");
     assert!(diff(&want, &got) <= 0.001);
@@ -449,7 +466,7 @@ fn overlay_draws_on_top_in_its_color() {
         let cam = camera(at);
         let doc = box_doc(0.0, 0.0);
         let mut r = Renderer::new(&dq.0, FORMAT);
-        r.add_tile(&dq.0, at, &TileMesh::from_document(&doc).unwrap());
+        r.add_tile(&dq.0, &dq.1, at, &TileMesh::from_document(&doc).unwrap());
         let (plain, draws) = shoot(&dq, &r, &cam);
         assert_eq!((reds(&plain), draws), (0, 2));
         // Through the middle of the box: the depth test would hide it.
@@ -655,7 +672,7 @@ fn sketch_regions_fill_from_both_sides_around_holes() {
         far: 200.0,
     };
     let mut r = Renderer::new(&dq.0, FORMAT);
-    r.add_tile(&dq.0, [0.0; 3], &mesh);
+    r.add_tile(&dq.0, &dq.1, [0.0; 3], &mesh);
     let (above, _) = shoot(&dq, &r, &eye(20.0));
     let (below, _) = shoot(&dq, &r, &eye(-20.0));
     let solid = |px: &[u8]| coverage(px);
@@ -676,7 +693,7 @@ fn sketch_regions_fill_from_both_sides_around_holes() {
     sk.set_region_faceless(inner, true).unwrap();
     let mesh = TileMesh::from_document(&doc).unwrap();
     let mut r = Renderer::new(&dq.0, FORMAT);
-    r.add_tile(&dq.0, [0.0; 3], &mesh);
+    r.add_tile(&dq.0, &dq.1, [0.0; 3], &mesh);
     let (holed, _) = shoot(&dq, &r, &eye(20.0));
     let (a, b) = (solid(&above), solid(&holed));
     // The hole takes 16 of the 100 square meters, give or take perspective.
@@ -848,7 +865,12 @@ fn points_and_solids_share_the_depth_buffer() {
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
     let (open, _) = shoot(&dq, &r, &cam);
     let doc = box_doc(1.0, 1.0);
-    r.add_tile(&dq.0, [0.0; 3], &TileMesh::from_document(&doc).unwrap());
+    r.add_tile(
+        &dq.0,
+        &dq.1,
+        [0.0; 3],
+        &TileMesh::from_document(&doc).unwrap(),
+    );
     let (hidden, calls) = shoot(&dq, &r, &cam);
     assert_eq!(calls, 3, "faces, edges, one chunk");
     assert!(red(&hidden) < red(&open), "{} {}", red(&hidden), red(&open));
@@ -941,4 +963,182 @@ fn an_offset_is_the_same_as_being_there() {
     assert!(red(&moved) > 500);
     let d = diff(&there, &moved);
     assert!(d <= 0.001, "{:.3}% differ", d * 100.0);
+}
+
+// ---- textures ---------------------------------------------------------------
+
+fn png(img: &image::RgbaImage) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// Red and green over blue and white.
+fn quadrants() -> Vec<u8> {
+    png(&image::RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba(match (x < 32, y < 32) {
+            (true, true) => [220, 20, 20, 255],
+            (false, true) => [20, 200, 20, 255],
+            (true, false) => [20, 20, 220, 255],
+            (false, false) => [230, 230, 230, 255],
+        })
+    }))
+}
+
+fn textured_material(image: Vec<u8>, color: Rgba8) -> Material {
+    let texture = Texture {
+        image,
+        format: ImageFormat::Png,
+        world_size: [2.0, 2.0],
+    };
+    Material::textured("image", color, texture)
+}
+
+/// The box with `material` on its south wall, mapped by `frame`.
+fn box_with(material: Material, frame: Option<UvFrame>) -> Document {
+    let mut doc = Document::new();
+    let object = add_box(&mut doc, 0.0, 0.0);
+    let material = doc.add_material(material);
+    let face = face_with_normal(&doc, object, Vec3::new(0.0, -1.0, 0.0));
+    doc.paint_face(object, face, Some(material)).unwrap();
+    doc.set_face_uv_frame(object, face, frame).unwrap();
+    doc
+}
+
+/// Which quadrant of the image shows at `p`, seen from `camera([0.0; 3])`.
+fn shown(px: &[u8], p: [f64; 3]) -> char {
+    let cam = camera([0.0; 3]);
+    let m = cam.view_proj_at_eye();
+    let rel: [f32; 3] = std::array::from_fn(|k| (p[k] - cam.eye[k]) as f32);
+    let c: [f32; 4] =
+        std::array::from_fn(|r| (0..3).map(|k| m[k][r] * rel[k]).sum::<f32>() + m[3][r]);
+    let x = ((c[0] / c[3] + 1.0) / 2.0 * W as f32) as usize;
+    let y = ((1.0 - c[1] / c[3]) / 2.0 * H as f32) as usize;
+    let [r, g, b] = std::array::from_fn(|k| i32::from(px[(y * W as usize + x) * 4 + k]));
+    match () {
+        _ if r > 2 * g && r > 2 * b => 'r',
+        _ if g > 2 * r && g > 2 * b => 'g',
+        _ if b > 2 * r && b > 2 * g => 'b',
+        _ if (r - g).abs() < 8 && (r - b).abs() < 8 => 'w',
+        _ => '?',
+    }
+}
+
+/// The quadrants at the middles of four 1 m squares of the south wall, with
+/// their lower left corner at x: top pair then bottom pair.
+fn wall_squares(px: &[u8], x: f64) -> String {
+    [(0.5, 2.5), (1.5, 2.5), (0.5, 1.5), (1.5, 1.5)]
+        .map(|(dx, z)| shown(px, [x + dx, 0.0, z]))
+        .iter()
+        .collect()
+}
+
+#[test]
+fn a_texture_repeats_and_follows_its_frame() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let white = Rgba8::rgb(255, 255, 255);
+    // Upright: one image per 2 x 2 m, its top at z = 2.
+    let upright = UvFrame::new(
+        Vec3::new(0.5, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -0.5),
+        0.0,
+        0.0,
+    );
+    let doc = box_with(textured_material(quadrants(), white), Some(upright));
+    let (px, draws) = render(&dq, &[([0.0; 3], &doc)], &camera([0.0; 3]));
+    assert_eq!(draws, 3, "plain faces, one image, edges");
+    // The top row of squares (z 2..3) shows the image's lower half.
+    assert_eq!(wall_squares(&px, 0.0), "bwrg");
+    // Two metres on: the same again.
+    assert_eq!(wall_squares(&px, 2.0), "bwrg");
+
+    // Turned a quarter.
+    let turned = UvFrame::new(
+        Vec3::new(0.0, 0.0, -0.5),
+        Vec3::new(-0.5, 0.0, 0.0),
+        0.0,
+        0.0,
+    );
+    let doc = box_with(textured_material(quadrants(), white), Some(turned));
+    let (px, _) = render(&dq, &[([0.0; 3], &doc)], &camera([0.0; 3]));
+    assert_eq!(wall_squares(&px, 0.0), "wgbr");
+    assert_eq!(wall_squares(&px, 2.0), "wgbr");
+}
+
+/// A one-color image looks exactly like that color; one that cannot be read
+/// shows the material's color, is read only once, and both are let go of.
+#[test]
+fn an_image_is_read_once_and_a_bad_one_shows_the_color() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let color = Rgba8::rgb(200, 90, 40);
+    let flat = box_with(Material::solid("flat", color), None);
+    let cam = camera([0.0; 3]);
+    let (want, _) = render(&dq, &[([0.0; 3], &flat)], &cam);
+
+    let one = png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([200, 90, 40, 255]),
+    ));
+    let plain = box_with(textured_material(one, Rgba8::rgb(255, 255, 255)), None);
+    let (got, _) = render(&dq, &[([0.0; 3], &plain)], &cam);
+    assert_eq!(diff(&want, &got), 0.0);
+
+    let huge = png(&image::RgbaImage::new(8193, 1));
+    for bad in [b"not an image".to_vec(), huge] {
+        let doc = box_with(textured_material(bad, color), None);
+        let mesh = TileMesh::from_document(&doc).unwrap();
+        assert_eq!(mesh.triangle_count(), 12);
+        let mut r = Renderer::new(&dq.0, FORMAT);
+        for _ in 0..3 {
+            r.add_tile(&dq.0, &dq.1, [0.0; 3], &mesh);
+        }
+        // A second tile with the same image shares it.
+        r.add_tile(&dq.0, &dq.1, [5000.0, 0.0, 0.0], &mesh);
+        assert_eq!((r.images_decoded(), r.image_count()), (1, 1));
+        let (got, _) = shoot(&dq, &r, &cam);
+        assert_eq!(diff(&want, &got), 0.0);
+        r.add_tile(
+            &dq.0,
+            &dq.1,
+            [0.0; 3],
+            &TileMesh::from_document(&flat).unwrap(),
+        );
+        assert_eq!(r.image_count(), 1, "still used by the other tile");
+        r.clear_tiles();
+        assert_eq!(r.image_count(), 0);
+    }
+}
+
+/// An image larger than the GPU takes is shrunk to fit.
+#[test]
+fn an_image_over_the_gpu_limit_is_shrunk() {
+    let _serial = gpu_lock();
+    let Some((_, _)) = gpu() else { return };
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let small = [false, true].into_iter().find_map(|fallback| {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: fallback,
+            ..Default::default()
+        }))
+        .ok()?;
+        let mut limits = wgpu::Limits::downlevel_defaults();
+        limits.max_texture_dimension_2d = 512;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        }))
+        .ok()
+    });
+    let dq = small.expect("a device with small limits");
+    let wide = png(&image::RgbaImage::from_pixel(
+        2000,
+        3,
+        image::Rgba([220, 20, 20, 255]),
+    ));
+    let doc = box_with(textured_material(wide, Rgba8::rgb(255, 255, 255)), None);
+    let (px, _) = render(&dq, &[([0.0; 3], &doc)], &camera([0.0; 3]));
+    assert_eq!(wall_squares(&px, 0.0), "rrrr");
 }

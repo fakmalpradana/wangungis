@@ -13,8 +13,8 @@ use crate::opening::{
 };
 use crate::part::{move_scene, repaint};
 use crate::{
-    EditError, IN_PLANE, OpeningKind, OpeningSpec, Scene, check_reach_3d, face_label, label_color,
-    material_color, material_for,
+    EditError, IN_PLANE, Look, OpeningKind, OpeningSpec, Scene, check_reach_3d, face_label,
+    label_color, look, material_for, material_like, texture::paint_new,
 };
 
 /// The most openings one command makes.
@@ -57,7 +57,7 @@ struct New {
     sides: usize,
     kind: Surface,
     color: Rgba8,
-    side_color: Rgba8,
+    side: Look,
 }
 
 /// A wall as the layout sees it.
@@ -189,11 +189,11 @@ impl Scene {
         self.replace_solid(tile, object, scene, |doc, made, faces| {
             repaint(doc, object, made, faces, &from)?;
             let paint = |doc: &mut Document, f: usize, m| {
-                doc.paint_face(made, faces[f], Some(m)).map_err(|_| BROKEN)
+                paint_new(doc, made, faces[f], m, None).map_err(|_| BROKEN)
             };
             for n in &new {
                 let back = material_for(doc, n.kind, n.color);
-                let side = material_for(doc, Surface::Wall, n.side_color);
+                let side = material_like(doc, Surface::Wall, &n.side);
                 paint(doc, n.back, back)?;
                 for f in n.back + 1..=n.back + n.sides {
                     paint(doc, f, side)?;
@@ -328,7 +328,10 @@ impl Scene {
                 sides: cutter.mesh.faces.len() - first - 1,
                 kind,
                 color: o.color.unwrap_or_else(|| label_color(kind)),
-                side_color: material_color(doc, object, wall.id),
+                side: Look {
+                    frame: None,
+                    ..look(doc, object, wall.id)
+                },
             });
             Ok(())
         };

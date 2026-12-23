@@ -38,6 +38,7 @@ Urutan kolom: id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de 
 | sumbu | axis | 轴 | 軸 | 軸 | 축 | محور | eje | eixo | axe | Achse | ось | eksen | trục | แกน | अक्ष |
 | ukur | tape measure | 测量 | 測量 | メジャー | 줄자 | شريط القياس | cinta métrica | trena | mètre ruban | Maßband | рулетка | şerit metre | thước dây | เทปวัด | मापने का फीता |
 | cat | paint | 涂色 | 塗色 | ペイント | 페인트 | طلاء | pintar | pintar | peindre | Malen | покраска | boya | tô màu | ระบายสี | रंग भरें |
+| tekstur | texture | 纹理 | 紋理 | テクスチャ | 텍스처 | نقشة | textura | textura | texture | Textur | текстура | doku | vân bề mặt | เท็กซ์เจอร์ | टेक्सचर |
 | atap | roof | 屋顶 | 屋頂 | 屋根 | 지붕 | سقف | tejado | telhado | toit | Dach | крыша | çatı | mái | หลังคา | छत |
 | atap datar | flat roof | 平屋顶 | 平屋頂 | 陸屋根 | 평지붕 | سقف مسطح | Cubierta plana | Telhado plano | Toit plat | Flachdach | Плоская крыша | Düz çatı | Mái bằng | หลังคาเรียบ | सपाट छत |
 | atap sandar (shed) | shed roof | 单坡屋顶 | 單斜屋頂 | 片流れ屋根 | 외쪽지붕 | سقف مائل | Cubierta de un agua | Telhado de uma água | Toit à un pan | Pultdach | Односкатная крыша | Tek eğimli çatı | Mái một dốc | หลังคาเพิงหมาแหงน | एकल ढलान छत |

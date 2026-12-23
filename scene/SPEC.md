@@ -15,6 +15,8 @@ Menyimpan dan membaca **origin proyek** (kode EPSG + titik origin `f64`) di doku
 - `check_local([f64; 3])`: cek tingkat proyek (±`PROJECT_BOUND_M`). Cek ini **tidak** menjamin titik aman untuk satu `Document`.
 - `OriginError { Malformed, OutOfBound, Attr }`.
 
+- `texture` (ADR-018): pembacaan gambar tekstur, satu tempat untuk `tools`, `render`, dan `ui`. `probe(&[u8]) -> (ImageFormat, lebar, tinggi)` membaca header saja; `decode(&[u8]) -> RgbaImage` menghasilkan RGBA 8 bit dari PNG atau JPEG apa pun. `TextureError { Format, FileTooBig, TooBig, Broken }`; batas `MAX_SIDE_PX = 8192` dan `MAX_BYTES = 64 MB`. Input apa pun tidak membuat panik.
+
 ## Invariant
 - `write` lalu save/load menghasilkan nilai `read` yang **bit-identik**.
 - Atribut yang ada tetapi rusak, atau hanya sebagian (`crs` tanpa `origin`), menghasilkan `Err(Malformed)`, bukan nilai default.

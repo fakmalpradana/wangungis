@@ -16,6 +16,7 @@ i_overlay.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+image.workspace = true
 las.workspace = true
 wangungis-render.workspace = true
 wangungis-io.workspace = true
