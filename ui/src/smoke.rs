@@ -1460,7 +1460,7 @@ fn export_by_the_name_chosen() {
 
     draw_a_box(&mut d);
     for name in ["m.obj", "m.glb", "m.stl", "m.3mf", "m.city.json"] {
-        d.app.dialog = Some(Dialog::Export);
+        d.app.dialog = Some(Dialog::Export("obj"));
         d.answer_dialog(Some(&dir.join(name)));
         assert_eq!(d.app.error, None, "{name}");
         assert!(
@@ -1473,6 +1473,11 @@ fn export_by_the_name_chosen() {
     assert_eq!(city["type"], "CityJSON");
     assert_eq!(city["CityObjects"].as_object().unwrap().len(), 1);
     let saved_obj = std::fs::read(dir.join("m.obj")).unwrap();
+    // A name without an extension gets that of the format chosen.
+    d.app.dialog = Some(Dialog::Export("city.json"));
+    d.answer_dialog(Some(&dir.join("kota")));
+    assert_eq!(d.app.error, None);
+    assert!(dir.join("kota.city.json").exists());
     // The file window asked: replacing is fine.
     d.app.export_to(&dir.join("m.obj"));
     assert_eq!(d.app.error, None);
@@ -1558,7 +1563,41 @@ fn the_formats_window_tells_the_truth() {
             format!(".{format}")
         };
         assert!(FILE_FORMATS.iter().any(|(_, f, _)| *f == ext), "{format}");
+        let offered = |d: &Dialog| matches!(d, Dialog::Export(e) if format!(".{e}") == ext);
+        assert!(EXPORTS.iter().any(|(_, d, _)| offered(d)), "{format}");
     }
+}
+
+/// Export asks for the format first: every one is on screen with what it holds, a click
+/// opens its file window, Cancel and Esc open none.
+#[test]
+fn export_lists_the_formats_first() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    let open = |d: &mut Driver| {
+        d.app.apply(&ctx, Action::Export);
+        d.frame(vec![]);
+        d.frame(vec![]);
+        assert!(d.app.export_open && d.app.dialog.is_none());
+    };
+    for (name, dialog, what) in EXPORTS {
+        open(&mut d);
+        assert!(d.text.contains(name) && d.text.contains(t(what)), "{name}");
+        let at = center_of(&mut d, name);
+        d.click_at(at);
+        assert_eq!(d.app.dialog.take(), Some(dialog), "{name}");
+        assert!(!d.app.export_open, "{name}");
+    }
+    open(&mut d);
+    d.dump("export");
+    let at = center_of(&mut d, t("dialog.cancel"));
+    d.click_at(at);
+    assert!(!d.app.export_open && d.app.dialog.is_none());
+    open(&mut d);
+    d.key(egui::Key::Escape);
+    d.frame(vec![]);
+    assert!(!d.app.export_open && d.app.dialog.is_none());
 }
 
 /// The Model check window opens from the menu, counts the solids, and re-checks
@@ -4817,7 +4856,18 @@ fn a_missing_or_expired_licence_locks_but_the_project_can_be_saved() {
         d.app.apply(&ctx, Action::Save);
         assert_eq!(d.app.dialog.take(), Some(Dialog::SaveAs), "{name}");
         d.app.apply(&ctx, Action::Export);
-        assert_eq!(d.app.dialog.take(), Some(Dialog::Export), "{name}");
+        d.frame(vec![]);
+        d.frame(vec![]);
+        let at = center_of(&mut d, "glTF (.glb)");
+        d.click_at(at);
+        assert_eq!(d.app.dialog.take(), Some(Dialog::Export("glb")), "{name}");
+        // Esc closes it and leaves the lock.
+        d.app.apply(&ctx, Action::Export);
+        d.frame(vec![]);
+        d.key(egui::Key::Escape);
+        d.frame(vec![]);
+        assert!(!d.app.export_open && d.app.dialog.is_none(), "{name}");
+        assert!(d.app.account.locked(), "{name}");
         // And the account window stays closed under the lock.
         assert!(!d.app.account.window_open(), "{name}");
     }
@@ -4860,7 +4910,10 @@ fn the_lock_footer_shows_when_there_is_work_to_save() {
     assert_eq!(d.app.dialog.take(), Some(Dialog::SaveAs));
     let at = center_of(&mut d, t("menu.export"));
     d.click_at(at);
-    assert_eq!(d.app.dialog.take(), Some(Dialog::Export));
+    d.frame(vec![]);
+    let at = center_of(&mut d, "CityJSON (.city.json)");
+    d.click_at(at);
+    assert_eq!(d.app.dialog.take(), Some(Dialog::Export("city.json")));
 }
 
 #[test]

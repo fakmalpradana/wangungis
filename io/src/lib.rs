@@ -29,9 +29,10 @@ pub use footprint::{
     MIN_VERTEX_SPACING_M, SkipReason, Source, read_dxf, read_geojson, read_shapefile, to_local,
 };
 
+use std::borrow::Cow;
 use std::fmt::Write;
 
-use kernel::{Document, InsertOptions, MaterialPalette, NodeId, Transform, Vec3};
+use kernel::{Document, InsertOptions, NodeId, Transform, Vec3};
 use tessellate::{RenderMesh, TessellateError, tessellate};
 use wangungis_scene::project::{Project, def_placements_shown, node_visible};
 
@@ -69,28 +70,46 @@ pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
         "cityjson" => export_cityjson(project, None),
         "gml" => export_citygml(project, None),
         "stl" | "glb" | "3mf" => {
-            if project
-                .tiles
-                .values()
-                .all(|d| d.top_level_nodes().is_empty())
-            {
+            // Hew's writers take one Document: several tiles are merged into a scratch one,
+            // each moved to its place.
+            let doc = match project.single() {
+                Some(d) => shown(d)?,
+                None => Cow::Owned(merge_tiles(project)?),
+            };
+            // A group may be left with nothing in it.
+            let empty =
+                |n| doc.leaf_objects_under(n).is_empty() && doc.leaf_instances_under(n).is_empty();
+            if doc.top_level_nodes().into_iter().all(empty) {
                 return Err(ExportError::NothingToExport);
             }
-            // Hew's writers take one Document: several tiles are merged into a scratch one,
-            // each moved to its place. Hidden state (nodes, tags) is not honored by Hew's
-            // writers for one tile either, so the two paths agree.
-            let merged;
-            let doc = match project.single() {
-                Some(d) => d,
-                None => {
-                    merged = merge_tiles(project)?;
-                    &merged
-                }
-            };
-            mesh_export::export(doc, &format, SEGMENTS_PER_TURN, false).map_err(ExportError::Hew)
+            mesh_export::export(&doc, &format, SEGMENTS_PER_TURN, false).map_err(ExportError::Hew)
         }
         _ => Err(ExportError::UnknownFormat),
     }
+}
+
+/// `doc` without what cannot be seen, open groups closed. Hew's writers take hidden solids
+/// too, so the lower levels of a building would come out inside the highest one.
+// ponytail: hidden members of a component stay in; ceiling = they are rare, upgrade = also
+// walk the definitions, as `tile_meshes` does.
+fn shown(doc: &Document) -> Result<Cow<'_, Document>, ExportError> {
+    let mut closed = doc.session_closed();
+    let mut hidden = Vec::new();
+    let mut left = closed.top_level_nodes();
+    while let Some(node) = left.pop() {
+        if !node_visible(&closed, node) {
+            hidden.push(node);
+        } else if let NodeId::Group(g) = node {
+            left.extend(closed.group_members(g).unwrap_or_default());
+        }
+    }
+    if !hidden.is_empty() {
+        closed
+            .to_mut()
+            .delete_selection(&hidden)
+            .map_err(|e| ExportError::Merge(e.to_string()))?;
+    }
+    Ok(closed)
 }
 
 /// All tiles in one scratch `Document`, each at its tile center.
@@ -109,7 +128,7 @@ fn merge_tiles(project: &Project) -> Result<Document, ExportError> {
             provenance: None,
         };
         merged
-            .insert_document(&doc.session_closed(), &options)
+            .insert_document(&*shown(doc)?, &options)
             .map_err(|e| ExportError::Merge(e.to_string()))?;
     }
     Ok(merged)
@@ -150,7 +169,7 @@ fn tile_meshes(doc: &Document) -> Result<Vec<(RenderMesh, Option<Transform>)>, T
     // An open group or component exports as if closed, as Hew's own writers do.
     let closed = doc.session_closed();
     let doc: &Document = &closed;
-    let palette = MaterialPalette::default();
+    let palette = doc.materials();
     let mut out = Vec::new();
     for node in doc.top_level_nodes() {
         if !node_visible(doc, node) {
@@ -160,7 +179,7 @@ fn tile_meshes(doc: &Document) -> Result<Vec<(RenderMesh, Option<Transform>)>, T
             if node_visible(doc, NodeId::Object(id))
                 && let Some(obj) = doc.object(id)
             {
-                out.push((tessellate(obj, &palette)?, None));
+                out.push((tessellate(obj, palette)?, None));
             }
         }
         for inst in doc.leaf_instances_under(node) {
@@ -174,7 +193,7 @@ fn tile_meshes(doc: &Document) -> Result<Vec<(RenderMesh, Option<Transform>)>, T
             for ((member, local), shown) in doc.expanded_def_placements(def).into_iter().zip(shown)
             {
                 if shown && let Some(obj) = doc.object(member) {
-                    out.push((tessellate(obj, &palette)?, Some(local.then(&pose))));
+                    out.push((tessellate(obj, palette)?, Some(local.then(&pose))));
                 }
             }
         }

@@ -286,6 +286,8 @@ struct App {
     after_save: Option<Leaving>,
     /// The window saying which files go where.
     formats_open: bool,
+    /// The window asking which format to export to.
+    export_open: bool,
     /// The window that checks every solid for geometry errors.
     validation: validate::Check,
     /// The coordinate system window, and the cloud it holds back.
@@ -422,6 +424,7 @@ impl App {
             dialog: None,
             after_save: None,
             formats_open: false,
+            export_open: false,
             validation: validate::Check::default(),
             crs_dialog: None,
             footprint_dialog: None,
@@ -1143,7 +1146,11 @@ impl App {
                     self.do_leave(what);
                 }
             }
-            Dialog::Export => self.export_to(&path),
+            // Not every system's file window adds the extension.
+            Dialog::Export(ext) if path.extension().is_none() => {
+                self.export_to(&path.with_extension(ext));
+            }
+            Dialog::Export(_) => self.export_to(&path),
             Dialog::Export3dTiles => self.export_3dtiles_to(&path),
             Dialog::ImportCloud => self.import_cloud(path),
             Dialog::ImportFootprints => self.open_footprints(&path),
@@ -1793,7 +1800,7 @@ impl App {
             Action::Open => self.leave(Leaving::Open),
             Action::Save => self.save(),
             Action::SaveAs => self.dialog = Some(Dialog::SaveAs),
-            Action::Export => self.dialog = Some(Dialog::Export),
+            Action::Export => self.export_open = true,
             Action::Export3dTiles => self.dialog = Some(Dialog::Export3dTiles),
             Action::ImportCloud => self.dialog = Some(Dialog::ImportCloud),
             Action::ImportFootprints => self.dialog = Some(Dialog::ImportFootprints),
@@ -2511,7 +2518,8 @@ fn save_target(source: &Source, chosen: &Path, single: bool) -> PathBuf {
 enum Dialog {
     Open,
     SaveAs,
-    Export,
+    /// Writes the model; the extension, without its first dot, as in [`EXPORTS`].
+    Export(&'static str),
     /// Picks an empty folder for a 3D Tiles tileset.
     Export3dTiles,
     ImportCloud,
@@ -2644,16 +2652,14 @@ impl Dialog {
                 .set_file_name(format!("{stem}.wangun"))
                 .add_filter(t("format.filter_multi"), &["wangun"])
                 .save_file(),
-            Dialog::Export if single => window
-                .set_title(t("dialog.export_title"))
-                .set_file_name(format!("{stem}.obj"))
-                .add_filter("Wavefront OBJ (.obj)", &["obj"])
-                .add_filter(t("format.filter_glb"), &["glb"])
-                .add_filter("STL (.stl)", &["stl"])
-                .add_filter("3MF (.3mf)", &["3mf"])
-                .add_filter("CityJSON (.city.json)", &["json"])
-                .add_filter("CityGML 2.0 (.gml)", &["gml"])
-                .save_file(),
+            Dialog::Export(ext) => {
+                let name = EXPORTS.iter().find(|e| e.1 == self).map_or(ext, |e| e.0);
+                window
+                    .set_title(t("dialog.export_title"))
+                    .set_file_name(format!("{stem}.{ext}"))
+                    .add_filter(name, &[ext.rsplit('.').next().unwrap_or(ext)])
+                    .save_file()
+            }
             Dialog::Export3dTiles => window
                 .set_title(t("dialog.export_3dtiles_title"))
                 .pick_folder(),
@@ -2690,19 +2696,28 @@ impl Dialog {
                     &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"],
                 )
                 .pick_file(),
-            Dialog::Export => window
-                .set_title(t("dialog.export_title"))
-                .set_file_name(format!("{stem}.obj"))
-                .add_filter("Wavefront OBJ (.obj)", &["obj"])
-                .add_filter("CityJSON (.city.json)", &["json"])
-                .add_filter("CityGML 2.0 (.gml)", &["gml"])
-                .save_file(),
         }
     }
 }
 
+/// What File > Export offers: name, the file window it opens, description key. The macOS file
+/// window shows no list of types, so the choice is made before it opens.
+const EXPORTS: [(&str, Dialog, &str); 7] = [
+    ("glTF (.glb)", Dialog::Export("glb"), "format.glb"),
+    ("3D Tiles 1.1", Dialog::Export3dTiles, "format.3dtiles"),
+    (
+        "CityJSON (.city.json)",
+        Dialog::Export("city.json"),
+        "format.cityjson",
+    ),
+    ("CityGML 2.0 (.gml)", Dialog::Export("gml"), "format.gml"),
+    ("Wavefront OBJ (.obj)", Dialog::Export("obj"), "format.obj"),
+    ("3MF (.3mf)", Dialog::Export("3mf"), "format.3mf"),
+    ("STL (.stl)", Dialog::Export("stl"), "format.stl"),
+];
+
 /// What the file windows can read and write, as the Format window shows it: action key, extension, description key.
-const FILE_FORMATS: [(&str, &str, &str); 11] = [
+const FILE_FORMATS: [(&str, &str, &str); 12] = [
     ("format.action_open_save", ".hew", "format.hew"),
     ("format.action_open_save", ".wangun", "format.wangun"),
     ("format.action_export", ".obj", "format.obj"),
@@ -2711,6 +2726,7 @@ const FILE_FORMATS: [(&str, &str, &str); 11] = [
     ("format.action_export", ".3mf", "format.3mf"),
     ("format.action_export", ".city.json", "format.cityjson"),
     ("format.action_export", ".gml", "format.gml"),
+    ("format.action_export", "3D Tiles", "format.3dtiles"),
     ("format.action_import", ".las, .laz", "format.las"),
     (
         "format.action_import",
@@ -3350,6 +3366,40 @@ impl App {
         self.formats_open = open;
     }
 
+    /// The window asking which format to export to. Modal, and drawn after the lock screen,
+    /// which offers Export too.
+    fn export_window(&mut self, ctx: &egui::Context) {
+        if !self.export_open {
+            return;
+        }
+        let mut picked = None;
+        let modal = egui::Modal::new(egui::Id::NULL.with("export_format")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 560.0));
+            ui.heading(t("dialog.export_title"));
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 160.0).max(120.0))
+                .show(ui, |ui| {
+                    for (name, dialog, what) in EXPORTS {
+                        ui.horizontal(|ui| {
+                            let button = egui::Button::new(name).min_size(egui::vec2(170.0, 0.0));
+                            if ui.add(button).clicked() {
+                                picked = Some(dialog);
+                            }
+                            ui.add(egui::Label::new(t(what)).wrap());
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            ui.separator();
+            ui.button(t("dialog.cancel")).clicked()
+        });
+        if picked.is_some() || modal.inner || modal.should_close() {
+            self.export_open = false;
+            self.dialog = picked.or(self.dialog);
+        }
+    }
+
     /// The account windows: the lock screen, and Help > Account.
     fn account_windows(&mut self, ctx: &egui::Context) {
         self.account.update(ctx);
@@ -3375,6 +3425,7 @@ impl App {
             || self.crs_dialog.is_some()
             || self.footprint_dialog.is_some()
             || self.dem_dialog.is_some()
+            || self.export_open
     }
 
     /// Nothing in the project yet: no file, no edit, no cloud read or coming.
@@ -3810,6 +3861,7 @@ impl App {
         self.dem_window(ctx);
         self.info_window(ctx);
         self.account_windows(ctx);
+        self.export_window(ctx);
         self.poll_cloud_import();
         self.poll_layers();
         self.import_window(ctx);

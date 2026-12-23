@@ -6,7 +6,9 @@ mod common;
 use common::*;
 use kernel::{AttrTarget, AttrValue, EntityRef, GroupId, NodeId, ObjectId, Vec3};
 use serde_json::Value;
-use wangungis_io::{export_cityjson, export_cityjson_report, validate_project};
+use wangungis_io::{
+    ExportError, export, export_cityjson, export_cityjson_report, validate_project,
+};
 use wangungis_scene::project::{Project, TileKey, lod_rep};
 use wangungis_tools::{Part, PartPlace, Prism, Scene, Section, TerrainPatch};
 
@@ -592,4 +594,46 @@ fn a_component_at_a_lower_level_is_written_without_the_parts() {
     };
     assert_eq!((count(1), count(2)), (1, 1));
     assert!(count(3) > 1);
+}
+
+/// The mesh formats of Hew's writers hold what is on screen, as OBJ does: not the lower
+/// levels of a building, not a hidden solid.
+#[test]
+fn mesh_formats_leave_out_what_is_hidden() {
+    let (s, group) = lod_two_house();
+    let mut p = Project::open(&s.project().save()).unwrap();
+    let same = |p: &Project, what: &str| {
+        let obj = String::from_utf8(export(p, "obj").unwrap()).unwrap();
+        let stl = export(p, "stl").unwrap();
+        let faces = obj.lines().filter(|l| l.starts_with("f ")).count();
+        let triangles = u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize;
+        assert!(faces > 0);
+        assert_eq!(triangles, faces, "{what}");
+    };
+    same(&p, "one tile");
+    add_box(
+        p.tile_mut(TileKey { i: 1, j: 0 }).unwrap(),
+        0.0,
+        0.0,
+        2.0,
+        2.0,
+        2.0,
+    );
+    same(&p, "two tiles");
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    doc.set_node_user_hidden(NodeId::Group(group), true);
+    same(&p, "the building hidden");
+    let (s, group) = lod_two_house();
+    let mut p = Project::open(&s.project().save()).unwrap();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    // The group stays shown: only what is in it is hidden.
+    for node in doc.group_members(group).unwrap() {
+        doc.set_node_user_hidden(node, true);
+    }
+    for format in ["stl", "glb", "3mf"] {
+        assert!(
+            matches!(export(&p, format), Err(ExportError::NothingToExport)),
+            "{format}"
+        );
+    }
 }

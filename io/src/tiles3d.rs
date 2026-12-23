@@ -1,8 +1,6 @@
 //! 3D Tiles 1.1 export: one glTF tile per kernel tile, placed on the WGS84 ellipsoid.
 //! See `io/SPEC.md` for the layout, the georeferencing and its limits.
 
-use std::collections::BTreeMap;
-
 use kernel::Point3;
 use serde_json::{Value, json};
 use wangungis_geo::{Crs, Transformer};
@@ -93,11 +91,13 @@ impl Frame {
     }
 }
 
-/// Triangles of one colour, flat-shaded: three vertices per triangle.
+/// Coloured triangles, flat-shaded: three vertices per triangle.
 #[derive(Default)]
 struct Prim {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
+    /// Linear RGB and an alpha of 1, as normalized 16-bit numbers.
+    colors: Vec<[u16; 4]>,
 }
 
 fn srgb_to_linear(c: f32) -> f32 {
@@ -161,7 +161,7 @@ pub fn export_3dtiles(project: &Project) -> Result<Vec<(String, Vec<u8>)>, Expor
         }
         let frame = Frame::at(centre[0][0], centre[0][1], base[2]);
 
-        let mut prims: BTreeMap<[u32; 3], Prim> = BTreeMap::new();
+        let mut prim = Prim::default();
         for (mesh, pose) in &meshes {
             // Vertices, once per mesh: tile-local -> pose -> projected -> lon/lat -> ECEF -> ENU.
             let mut xy = Vec::with_capacity(mesh.positions.len() / 3);
@@ -207,7 +207,7 @@ pub fn export_3dtiles(project: &Project) -> Result<Vec<(String, Vec<u8>)>, Expor
                     }
                     let nf = nrm.map(|v| (v / len) as f32);
                     let col = mesh.colors.get(a * 3..a * 3 + 3).map_or([GREY; 3], |s| {
-                        // glTF wants baseColorFactor in [0, 1]; a bad colour falls back to grey.
+                        // A bad colour falls back to grey.
                         [s[0], s[1], s[2]].map(|c| {
                             if c.is_finite() {
                                 c.clamp(0.0, 1.0)
@@ -216,21 +216,22 @@ pub fn export_3dtiles(project: &Project) -> Result<Vec<(String, Vec<u8>)>, Expor
                             }
                         })
                     });
-                    let prim = prims.entry(col.map(f32::to_bits)).or_default();
+                    let [r, g, b] =
+                        col.map(|c| (srgb_to_linear(c) * f32::from(u16::MAX)).round() as u16);
                     prim.positions.extend(tri);
                     prim.normals.extend([nf; 3]);
+                    prim.colors.extend([[r, g, b, u16::MAX]; 3]);
                 }
             }
         }
-        prims.retain(|_, p| !p.positions.is_empty());
-        if prims.is_empty() {
+        if prim.positions.is_empty() {
             continue;
         }
 
         // Box in the tile's Z-up frame (e, n, u), from the stored vertices.
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
-        for p in prims.values().flat_map(|p| &p.positions) {
+        for p in &prim.positions {
             let enu = [f64::from(p[0]), -f64::from(p[2]), f64::from(p[1])];
             for k in 0..3 {
                 min[k] = min[k].min(enu[k]);
@@ -250,11 +251,7 @@ pub fn export_3dtiles(project: &Project) -> Result<Vec<(String, Vec<u8>)>, Expor
 
         let name = format!("{}_{}", index_name(key.i), index_name(key.j));
         let uri = format!("tiles/{name}.glb");
-        let list: Vec<([f32; 3], &Prim)> = prims
-            .iter()
-            .map(|(bits, p)| (bits.map(|b| srgb_to_linear(f32::from_bits(b))), p))
-            .collect();
-        files.push((uri.clone(), glb(&list)));
+        files.push((uri.clone(), glb(&prim)));
         children.push(json!({
             "boundingVolume": { "box": [
                 mid[0], mid[1], mid[2], half[0], 0.0, 0.0, 0.0, half[1], 0.0, 0.0, 0.0, half[2],
@@ -290,76 +287,52 @@ pub fn export_3dtiles(project: &Project) -> Result<Vec<(String, Vec<u8>)>, Expor
     Ok(files)
 }
 
-/// A binary glTF 2.0 with one mesh: a primitive per `(linear colour, triangles)`.
+/// A binary glTF 2.0 with one mesh of one primitive, coloured per vertex: a primitive per
+/// colour would be a draw call per colour, thousands in a city painted from a point cloud.
 // ponytail: lengths are cast to u32 unchecked; ceiling = a single tile over 4 GiB
-// (~170 M triangles), far beyond a kernel tile; upgrade = split the tile into several GLBs.
-fn glb(prims: &[([f32; 3], &Prim)]) -> Vec<u8> {
+// (~28 M triangles), far beyond a kernel tile; upgrade = split the tile into several GLBs.
+fn glb(p: &Prim) -> Vec<u8> {
+    let n = p.positions.len();
     let mut bin: Vec<u8> = Vec::new();
     let mut views = Vec::new();
-    let mut accessors = Vec::new();
-    let mut primitives = Vec::new();
-    let mut materials = Vec::new();
-    for (k, (colour, p)) in prims.iter().enumerate() {
-        let n = p.positions.len();
-        let mut view = |bytes: Vec<u8>, target: u32| {
-            views.push(json!({
-                "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len(), "target": target,
-            }));
-            bin.extend(bytes);
-            views.len() - 1
-        };
-        let flat = |v: &[[f32; 3]]| -> Vec<u8> {
-            v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect()
-        };
-        let pos = view(flat(&p.positions), 34962);
-        let nor = view(flat(&p.normals), 34962);
-        let idx = view((0..n as u32).flat_map(u32::to_le_bytes).collect(), 34963);
-        let min: Vec<f32> = (0..3)
-            .map(|c| {
-                p.positions
-                    .iter()
-                    .map(|v| v[c])
-                    .fold(f32::INFINITY, f32::min)
-            })
-            .collect();
-        let max: Vec<f32> = (0..3)
-            .map(|c| {
-                p.positions
-                    .iter()
-                    .map(|v| v[c])
-                    .fold(f32::NEG_INFINITY, f32::max)
-            })
-            .collect();
-        let base = accessors.len();
-        accessors.push(json!({
-            "bufferView": pos, "componentType": 5126, "count": n, "type": "VEC3",
-            "min": min, "max": max,
+    let mut view = |bytes: Vec<u8>, target: u32| {
+        views.push(json!({
+            "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len(), "target": target,
         }));
-        accessors.push(json!({
-            "bufferView": nor, "componentType": 5126, "count": n, "type": "VEC3",
-        }));
-        accessors.push(json!({
-            "bufferView": idx, "componentType": 5125, "count": n, "type": "SCALAR",
-        }));
-        primitives.push(json!({
-            "attributes": { "POSITION": base, "NORMAL": base + 1 },
-            "indices": base + 2, "material": k, "mode": 4,
-        }));
-        materials.push(json!({
-            "pbrMetallicRoughness": {
-                "baseColorFactor": [colour[0], colour[1], colour[2], 1.0],
-                "metallicFactor": 0.0, "roughnessFactor": 1.0,
-            },
-        }));
-    }
+        bin.extend(bytes);
+    };
+    let flat =
+        |v: &[[f32; 3]]| -> Vec<u8> { v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect() };
+    view(flat(&p.positions), 34962);
+    view(flat(&p.normals), 34962);
+    let colors = p.colors.iter().flatten().flat_map(|c| c.to_le_bytes());
+    view(colors.collect(), 34962);
+    view((0..n as u32).flat_map(u32::to_le_bytes).collect(), 34963);
+    let bound = |start: f32, pick: fn(f32, f32) -> f32| -> [f32; 3] {
+        std::array::from_fn(|c| p.positions.iter().map(|v| v[c]).fold(start, pick))
+    };
     let doc: Value = json!({
         "asset": { "version": "2.0", "generator": "WangunGIS" },
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
         "nodes": [{ "mesh": 0 }],
-        "meshes": [{ "primitives": primitives }],
-        "materials": materials,
-        "accessors": accessors,
+        "meshes": [{ "primitives": [{
+            "attributes": { "POSITION": 0, "NORMAL": 1, "COLOR_0": 2 },
+            "indices": 3, "material": 0, "mode": 4,
+        }] }],
+        "materials": [{ "pbrMetallicRoughness": { "metallicFactor": 0.0, "roughnessFactor": 1.0 } }],
+        "accessors": [
+            {
+                "bufferView": 0, "componentType": 5126, "count": n, "type": "VEC3",
+                "min": bound(f32::INFINITY, f32::min), "max": bound(f32::NEG_INFINITY, f32::max),
+            },
+            { "bufferView": 1, "componentType": 5126, "count": n, "type": "VEC3" },
+            {
+                "bufferView": 2, "componentType": 5123, "normalized": true, "count": n,
+                "type": "VEC4",
+            },
+            { "bufferView": 3, "componentType": 5125, "count": n, "type": "SCALAR" },
+        ],
         "bufferViews": views,
         "buffers": [{ "byteLength": bin.len() }],
     });
