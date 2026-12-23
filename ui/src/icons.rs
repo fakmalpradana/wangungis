@@ -120,6 +120,8 @@ pub enum Icon {
     Roof,
     Window,
     Door,
+    Facade,
+    Parts,
     Boolean,
     Tape,
     Move,
@@ -150,7 +152,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 36] = [
+    pub const ALL: [Icon; 38] = [
         Icon::Select,
         Icon::Line,
         Icon::Rectangle,
@@ -163,6 +165,8 @@ impl Icon {
         Icon::Roof,
         Icon::Window,
         Icon::Door,
+        Icon::Facade,
+        Icon::Parts,
         Icon::Boolean,
         Icon::Tape,
         Icon::Move,
@@ -301,6 +305,31 @@ impl Icon {
                         path("M6 21V3h12v18"),
                         path("M3 21h18"),
                         circle(14.5, 12.5, 1.3).fill(),
+                    ]
+                }
+            }
+            // A front with two rows of windows and a door.
+            Icon::Facade => {
+                const {
+                    &[
+                        path("M4 21V3h16v18"),
+                        path("M2 21h20"),
+                        rect(7.0, 6.0, 3.0, 3.0).accent(),
+                        rect(14.0, 6.0, 3.0, 3.0).accent(),
+                        rect(7.0, 12.0, 3.0, 3.0).accent(),
+                        rect(14.0, 12.0, 3.0, 3.0).accent(),
+                        rect(10.5, 17.0, 3.0, 4.0).tint(),
+                    ]
+                }
+            }
+            // A balcony: the wall, the slab out of it, and its parapet.
+            Icon::Parts => {
+                const {
+                    &[
+                        path("M5 3v18"),
+                        path("M5 16h15v3H5"),
+                        path("M20 16V9M10 16V9M15 16V9").accent(),
+                        path("M5 9h15").accent(),
                     ]
                 }
             }

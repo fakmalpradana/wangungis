@@ -195,6 +195,8 @@ pub fn tools_of(g: Group) -> Vec<usize> {
             "toolbar.roof",
             "toolbar.window",
             "toolbar.door",
+            "toolbar.facade",
+            "toolbar.parts",
             "toolbar.boolean",
         ],
         Group::Cloud => &["toolbar.cloud_slice", "toolbar.cloud_move"],

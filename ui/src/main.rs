@@ -10,6 +10,7 @@ mod account;
 mod camera;
 mod crs;
 mod dem;
+mod facade;
 mod fonts;
 mod footprint;
 mod icons;
@@ -110,7 +111,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 21] = [
+const TOOLS: [(&str, Icon, ToolMaker); 23] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -132,6 +133,8 @@ const TOOLS: [(&str, Icon, ToolMaker); 21] = [
     ("toolbar.erase", Icon::Eraser, Tool::eraser),
     ("toolbar.window", Icon::Window, Tool::window),
     ("toolbar.door", Icon::Door, Tool::door),
+    ("toolbar.facade", Icon::Facade, facade::facade_tool),
+    ("toolbar.parts", Icon::Parts, facade::parts_tool),
 ];
 
 /// Window, taskbar and Dock icon (ADR-011). The PNG is embedded and tested.
@@ -232,6 +235,8 @@ struct App {
     /// The sizes last used by the Window and Door tools, by `OpeningKind`. Not
     /// saved: a new run starts at the defaults.
     openings: [OpeningSpec; 2],
+    /// Those of the Facade and component tools.
+    parts: facade::Settings,
     /// `None`: the unit is not remembered, as when the home folder is unknown.
     unit_file: Option<PathBuf>,
     /// Same for the language.
@@ -373,6 +378,7 @@ impl App {
             tool: Tool::select(0.01),
             unit: Unit::default(),
             openings: [OpeningKind::Window, OpeningKind::Door].map(OpeningSpec::new),
+            parts: Default::default(),
             paint: Some(ready_paint(named_paint(PAINTS[0]))),
             unit_file: None,
             toolbar: Default::default(),
@@ -1201,6 +1207,9 @@ impl App {
             Ok(()) => {}
             Err(e) => self.error = Some(e.to_string()),
         }
+        if let Some(done) = self.tool.take_notice() {
+            self.notice = Some(done);
+        }
         if let Some(spec) = self.tool.opening_spec() {
             self.openings[spec.kind as usize] = spec;
         }
@@ -1221,6 +1230,7 @@ impl App {
             self.tool
                 .set_opening_spec(self.openings[fresh.kind as usize]);
         }
+        self.apply_part_settings();
         self.tool.carry_selection(&self.scene, picked);
         self.tool.carry_opening(&self.scene, opening);
         self.tool.set_unit(self.unit);
@@ -2674,6 +2684,7 @@ impl App {
         if self.tool.same_kind(&Tool::paint(0.0)) {
             egui::Panel::top("paints").show(ui, |ui| self.paint_row(ui));
         }
+        self.part_rows(ui);
         egui::Panel::bottom("hint").show(ui, |ui| {
             ui.label(self.tool.hint());
         });

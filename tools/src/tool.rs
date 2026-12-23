@@ -18,8 +18,9 @@ use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
 use crate::{
-    BooleanOp, EditError, GUIDE_REACH_M, HalfSpace, Hit, Movable, OpeningKind, OpeningRef,
-    OpeningSpec, Paint, PartKind, PartRef, RoofKind, Scene, mirroring_about,
+    BooleanOp, EditError, FacadeSpec, GUIDE_REACH_M, HalfSpace, Hit, Leaf, Movable, OpeningKind,
+    OpeningRef, OpeningSpec, Paint, Panes, Part, PartKind, PartPlace, PartRef, RoofKind, Scene,
+    Section, mirroring_about,
 };
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
@@ -311,6 +312,25 @@ enum State {
         /// The opening just made, which a typed size replaces.
         last: Option<Made>,
     },
+    /// The Facade tool.
+    Facade {
+        spec: FacadeSpec,
+        all_walls: bool,
+        /// Outlines of what a click would cut.
+        hover: Vec<(Point3, Point3)>,
+        /// The plan for the wall under the pointer: floors, openings made and
+        /// skipped, or why none.
+        found: Option<Result<(usize, usize, usize), EditError>>,
+    },
+    /// The component library tool.
+    Component {
+        part: Part,
+        /// A frame or leaf goes into every opening of its kind in the solid.
+        all: bool,
+        hover: Vec<(Point3, Point3)>,
+        /// Why a click there would be refused.
+        reason: Option<EditError>,
+    },
     Boolean {
         op: BooleanOp,
         /// The first solid clicked: the target, and the one a subtract cuts from.
@@ -363,16 +383,7 @@ fn aim_opening(scene: &mut Scene, ray: PickRay, aperture: f64, spec: OpeningSpec
         direction: ray.direction.normalized().ok()?,
     };
     let at = aimed.origin + aimed.direction * face.depth;
-    let hit = scene.snap(&query(ray, aperture)).filter(|h| {
-        matches!(
-            h.snap.kind,
-            SnapKind::Endpoint
-                | SnapKind::Midpoint
-                | SnapKind::Center
-                | SnapKind::Quadrant
-                | SnapKind::Intersection
-        )
-    });
+    let hit = scene.snap(&query(ray, aperture)).filter(point_snap);
     let point = hit.as_ref().map(|h| local(h.snap.position));
     let [by_point, by_wall] = scene.opening_snaps(wall, at, point, spec.width, &aimed, aperture);
     for (snapped, hit) in [(by_point, hit), (by_wall, None)] {
@@ -394,6 +405,182 @@ fn aim_opening(scene: &mut Scene, ray: PickRay, aperture: f64, spec: OpeningSpec
         hit: None,
         outline: scene.opening_outline(wall.0, wall.1, wall.2, at, spec),
     })
+}
+
+/// The component library with its default sizes (spec v0.4 LOD3, section 3).
+/// The width and height of a frame or leaf are those of its opening, and the
+/// width of a cornice that of its wall.
+pub fn default_parts() -> [Part; 7] {
+    [
+        Part::WindowFrame {
+            width: 1.2,
+            height: 1.2,
+            bar: 0.06,
+            depth: 0.06,
+            panes: Panes::Two,
+        },
+        Part::DoorLeaf {
+            width: 0.9,
+            height: 2.1,
+            bar: 0.10,
+            thickness: 0.05,
+            leaf: Leaf::Solid,
+        },
+        Part::Balcony {
+            width: 2.4,
+            depth: 1.2,
+            slab: 0.15,
+            parapet_height: 1.0,
+            parapet_thickness: 0.10,
+        },
+        Part::Canopy {
+            width: 1.6,
+            depth: 0.8,
+            thickness: 0.10,
+        },
+        Part::Sill {
+            width: 1.3,
+            depth: 0.08,
+            height: 0.05,
+        },
+        Part::Cornice {
+            width: 1.0,
+            depth: 0.20,
+            height: 0.30,
+        },
+        Part::Column {
+            section: Section::Round,
+            diameter: 0.30,
+            height: 3.0,
+        },
+    ]
+}
+
+/// The wall under the ray as the Facade tool takes it.
+fn facade_wall(scene: &mut Scene, ray: PickRay) -> Option<WallId> {
+    let face = scene.openable_face(&ray)?;
+    match face.source.element {
+        ElementRef::Face(id) => Some((face.tile, face.source.object, id)),
+        _ => None,
+    }
+}
+
+/// Where the Component tool would put a part.
+enum Fitting {
+    /// A frame or leaf, into this opening.
+    Opening(OpeningRef, PartPlace, Part),
+    At(PartPlace, Part),
+}
+
+impl Fitting {
+    fn placed(&self) -> (&PartPlace, &Part) {
+        match self {
+            Fitting::Opening(_, place, part) | Fitting::At(place, part) => (place, part),
+        }
+    }
+}
+
+/// What a click would do with `part`, and the snap that drew it there; `None`
+/// over nothing.
+fn aim_part(
+    scene: &mut Scene,
+    ray: PickRay,
+    aperture: f64,
+    part: Part,
+) -> Option<(Result<Fitting, EditError>, Option<Hit>)> {
+    let face = scene.openable_face(&ray);
+    let wanted = match part {
+        Part::WindowFrame { .. } => Some((OpeningKind::Window, "error.part_needs_window")),
+        Part::DoorLeaf { .. } => Some((OpeningKind::Door, "error.part_needs_door")),
+        _ => None,
+    };
+    if let Some((kind, why)) = wanted {
+        let face = face.or_else(|| scene.pick_face(&ray))?;
+        let fitting = scene
+            .opening_at(&face)
+            .filter(|o| o.spec.kind == kind)
+            .ok_or(needs(why))
+            .and_then(|o| {
+                let (place, sized) = scene.opening_part(&o, &part)?;
+                Ok(Fitting::Opening(o, place, sized))
+            });
+        return Some((fitting, None));
+    }
+    let column = matches!(part, Part::Column { .. });
+    let Some(face) = face else {
+        // Something else in the way, or the ground.
+        if scene.pick_face(&ray).is_some() {
+            return Some((Err(needs("error.part_face")), None));
+        }
+        if !column {
+            return None;
+        }
+        let p = ray_on_plane(&ray, &ground())?;
+        // A point on the ground only, not the corner of a roof over it.
+        let hit = scene
+            .snap(&query(ray, aperture))
+            .filter(|h| point_snap(h) && h.snap.position.z.abs() <= IN_PLANE);
+        let p = hit.as_ref().map_or(p, |h| h.snap.position);
+        return Some((Ok(Fitting::At(PartPlace::ground(p), part)), hit));
+    };
+    let ElementRef::Face(id) = face.source.element else {
+        return None;
+    };
+    let c = face.tile.center();
+    let local = |p: Point3| Point3::new(p.x - c[0], p.y - c[1], p.z - c[2]);
+    let aimed = PickRay {
+        origin: local(ray.origin),
+        direction: ray.direction.normalized().ok()?,
+    };
+    let mut at = aimed.origin + aimed.direction * face.depth;
+    let mut hit = scene.snap(&query(ray, aperture)).filter(point_snap);
+    let part = match part {
+        Part::Cornice { depth, height, .. } => Part::Cornice {
+            // Refused below, where there is no wall.
+            width: scene.wall_width(&face).unwrap_or(1.0),
+            depth,
+            height,
+        },
+        other => other,
+    };
+    if column {
+        // On this level only, as on the ground.
+        hit = hit.filter(|h| (local(h.snap.position).z - at.z).abs() <= IN_PLANE);
+        if let Some(h) = &hit {
+            at = local(h.snap.position);
+        }
+    } else {
+        // Sideways only, as the Window tool draws: the height is as aimed.
+        let width = match part {
+            Part::Balcony { width, .. } | Part::Canopy { width, .. } | Part::Sill { width, .. } => {
+                width
+            }
+            _ => 0.0,
+        };
+        let point = hit.as_ref().map(|h| local(h.snap.position));
+        let wall = (face.tile, face.source.object, id);
+        let [by_point, by_wall] = scene.opening_snaps(wall, at, point, width, &aimed, aperture);
+        if by_point.is_none() {
+            hit = None;
+        }
+        at = by_point.or(by_wall).unwrap_or(at);
+    }
+    let at = Point3::new(at.x + c[0], at.y + c[1], at.z + c[2]);
+    let fitting = scene
+        .part_place(&face, at, &part)
+        .map(|place| Fitting::At(place, part));
+    Some((fitting, hit))
+}
+
+fn point_snap(h: &Hit) -> bool {
+    matches!(
+        h.snap.kind,
+        SnapKind::Endpoint
+            | SnapKind::Midpoint
+            | SnapKind::Center
+            | SnapKind::Quadrant
+            | SnapKind::Intersection
+    )
 }
 
 /// `spec` with the typed width, height, and maybe sill and depth.
@@ -738,6 +925,8 @@ pub struct Tool {
     unit: Unit,
     /// What the Paint Bucket puts on; `None` takes paint off.
     paint: Option<Paint>,
+    /// What the last click did, until [`Tool::take_notice`].
+    notice: Option<String>,
     preview: Preview,
 }
 
@@ -1400,6 +1589,7 @@ impl Tool {
             aperture,
             unit: Unit::default(),
             paint: None,
+            notice: None,
             preview: Preview::default(),
         }
     }
@@ -1629,6 +1819,73 @@ impl Tool {
         )
     }
 
+    /// The Facade tool with `spec`, for one wall or all.
+    pub fn facade(aperture: f64, spec: FacadeSpec, all_walls: bool) -> Self {
+        Self::with(
+            State::Facade {
+                spec,
+                all_walls,
+                hover: Vec::new(),
+                found: None,
+            },
+            aperture,
+        )
+    }
+
+    /// The component library tool with `part`; `all`: a frame or leaf goes into
+    /// every opening of its kind.
+    pub fn component(aperture: f64, part: Part, all: bool) -> Self {
+        Self::with(
+            State::Component {
+                part,
+                all,
+                hover: Vec::new(),
+                reason: None,
+            },
+            aperture,
+        )
+    }
+
+    /// What the Facade tool will cut; `None` for any other tool.
+    pub fn facade_settings(&self) -> Option<(FacadeSpec, bool)> {
+        match self.state {
+            State::Facade {
+                spec, all_walls, ..
+            } => Some((spec, all_walls)),
+            _ => None,
+        }
+    }
+
+    /// Changes what the Facade tool will cut; the outlines wait for the next
+    /// hover. Any other tool ignores it.
+    pub fn set_facade(&mut self, spec: FacadeSpec, all_walls: bool) {
+        if matches!(self.state, State::Facade { .. }) {
+            self.state = Self::facade(self.aperture, spec, all_walls).state;
+            self.preview = Preview::default();
+        }
+    }
+
+    /// What the component tool will place; `None` for any other tool.
+    pub fn component_settings(&self) -> Option<(Part, bool)> {
+        match self.state {
+            State::Component { part, all, .. } => Some((part, all)),
+            _ => None,
+        }
+    }
+
+    /// As [`Tool::set_facade`], for the component tool.
+    pub fn set_component(&mut self, part: Part, all: bool) {
+        if matches!(self.state, State::Component { .. }) {
+            self.state = Self::component(self.aperture, part, all).state;
+            self.preview = Preview::default();
+        }
+    }
+
+    /// What the last click did, once.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
     /// The size the Window or Door tool will cut; `None` for any other tool.
     pub fn opening_spec(&self) -> Option<OpeningSpec> {
         match self.state {
@@ -1708,6 +1965,27 @@ impl Tool {
                 "tool.hint.boolean_second"
             };
             return tf(key, &[&boolean_name(*op)]);
+        }
+        if let State::Facade { found, .. } = &self.state {
+            return match found {
+                None => t("tool.hint.facade").into(),
+                Some(Ok((floors, made, skipped))) => {
+                    tf("tool.hint.facade_plan", &[floors, made, skipped])
+                }
+                Some(Err(why)) => why.to_string(),
+            };
+        }
+        if let State::Component { part, reason, .. } = &self.state {
+            if let Some(why) = reason {
+                return why.to_string();
+            }
+            return t(match part {
+                Part::WindowFrame { .. } => "tool.hint.component_window",
+                Part::DoorLeaf { .. } => "tool.hint.component_door",
+                Part::Column { .. } => "tool.hint.component_column",
+                _ => "tool.hint.component_wall",
+            })
+            .into();
         }
         if let State::Opening { spec, reason, .. } = &self.state {
             if let Some(why) = reason {
@@ -1797,7 +2075,11 @@ impl Tool {
             State::Tape { .. } => t("tool.hint.tape_move"),
             State::Follow { profile: None, .. } => t("tool.hint.follow_profile"),
             State::Follow { .. } => t("tool.hint.follow_path"),
-            State::Roof { .. } | State::Opening { .. } | State::Boolean { .. } => "",
+            State::Roof { .. }
+            | State::Opening { .. }
+            | State::Facade { .. }
+            | State::Component { .. }
+            | State::Boolean { .. } => "",
         };
         s.into()
     }
@@ -1875,7 +2157,11 @@ impl Tool {
             State::Rotate { turning, .. } => turning.is_some(),
             State::Scale { scaling, .. } => scaling.is_some(),
             State::Mirror { picked, .. } => picked.is_some(),
-            State::Erase { .. } | State::Paint { .. } | State::Opening { .. } => false,
+            State::Erase { .. }
+            | State::Paint { .. }
+            | State::Opening { .. }
+            | State::Facade { .. }
+            | State::Component { .. } => false,
             State::Round { center, .. } => center.is_some(),
             State::Arc { start, .. } => start.is_some(),
             State::Offset { armed, .. } => armed.is_some(),
@@ -1923,6 +2209,10 @@ impl Tool {
             State::Follow { .. } => Self::follow_me(aperture),
             State::Roof { kind, .. } => Self::roof_of(kind, aperture),
             State::Opening { spec, .. } => Self::opening_of(spec, aperture),
+            State::Facade {
+                spec, all_walls, ..
+            } => Self::facade(aperture, spec, all_walls),
+            State::Component { part, all, .. } => Self::component(aperture, part, all),
             State::Boolean { op, .. } => Self::boolean_of(op, aperture),
         };
         self.unit = unit;
@@ -2136,6 +2426,8 @@ impl Tool {
             State::Follow { .. } => self.handle_follow(scene, input),
             State::Roof { .. } => self.handle_roof(scene, input),
             State::Opening { .. } => self.handle_opening(scene, input),
+            State::Facade { .. } => self.handle_facade(scene, input),
+            State::Component { .. } => self.handle_component(scene, input),
             State::Boolean { .. } => self.handle_boolean(scene, input),
         };
         if done.is_ok() && !hovering {
@@ -3028,6 +3320,13 @@ impl Tool {
             },
             Input::Click(ray) => match armed {
                 None => {
+                    if scene
+                        .pick_face(&ray)
+                        .filter(|f| f.source.instance.is_none())
+                        .is_some_and(|f| scene.in_building(f.tile, f.source.object))
+                    {
+                        return Err(needs("error.roof_in_building"));
+                    }
                     if let Some(a) = Self::roof_pick(scene, ray) {
                         if *kind == RoofKind::Flat {
                             Self::commit_roof(scene, &a, *kind, 0.0, 0.0)?;
@@ -3175,6 +3474,88 @@ impl Tool {
         Ok(())
     }
 
+    fn handle_facade(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let State::Facade {
+            spec,
+            all_walls,
+            hover,
+            found,
+        } = &mut self.state
+        else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => {
+                hover.clear();
+                *found = facade_wall(scene, ray).map(|(tile, object, wall)| {
+                    let plan = scene.plan_facade(tile, object, wall, spec, *all_walls)?;
+                    *hover = plan.lines;
+                    Ok((plan.floors, plan.made, plan.skipped))
+                });
+            }
+            Input::Click(ray) => {
+                if let Some((tile, object, wall)) = facade_wall(scene, ray) {
+                    let made = scene.add_facade(tile, object, wall, spec, *all_walls)?;
+                    self.notice = Some(tf("status.facade_made", &[&made.made, &made.skipped]));
+                    hover.clear();
+                    *found = None;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_component(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let State::Component {
+            part,
+            all,
+            hover,
+            reason,
+        } = &mut self.state
+        else {
+            unreachable!("dispatched on state")
+        };
+        match input {
+            Input::Hover(ray) => {
+                hover.clear();
+                *reason = None;
+                self.preview.snap = None;
+                if let Some((fitting, hit)) = aim_part(scene, ray, aperture, *part) {
+                    let lines = fitting.and_then(|f| {
+                        let (place, part) = f.placed();
+                        scene.ghost_lines(place, part)
+                    });
+                    match lines {
+                        Ok(lines) => {
+                            *hover = lines;
+                            self.preview.snap = hit;
+                        }
+                        Err(e) => *reason = Some(e),
+                    }
+                }
+            }
+            Input::Click(ray) => {
+                if let Some((fitting, _)) = aim_part(scene, ray, aperture, *part) {
+                    match fitting? {
+                        Fitting::Opening(o, _, _) => {
+                            let n = scene.fit_opening_parts(&o, part, *all)?;
+                            self.notice = Some(tf("status.parts_fitted", &[&n]));
+                        }
+                        Fitting::At(place, part) => {
+                            scene.add_part(&place, &part)?;
+                        }
+                    }
+                    hover.clear();
+                    *reason = None;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn handle_boolean(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
         let aperture = self.aperture;
         let State::Boolean {
@@ -3196,6 +3577,10 @@ impl Tool {
                 let Some(hit) = scene.pick_face(&ray) else {
                     return Ok(());
                 };
+                if hit.source.instance.is_none() && scene.in_building(hit.tile, hit.source.object) {
+                    hover.clear();
+                    return Err(needs("error.boolean_in_building"));
+                }
                 if scene.session().is_some() {
                     *first = None;
                     first_lines.clear();
@@ -4008,7 +4393,9 @@ impl Tool {
             State::Follow { outline, .. } => outline.clone(),
             State::Roof { armed: Some(a), .. } => ring(&a.outline),
             State::Roof { hover, .. } => hover.clone(),
-            State::Opening { hover, .. } => hover.clone(),
+            State::Opening { hover, .. }
+            | State::Facade { hover, .. }
+            | State::Component { hover, .. } => hover.clone(),
             State::Boolean {
                 first_lines, hover, ..
             } => first_lines.iter().chain(hover).copied().collect(),

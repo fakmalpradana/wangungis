@@ -14,7 +14,7 @@ use wangungis_scene::project::TileKey;
 
 use crate::{
     EditError, FaceHit, IN_PLANE, OpeningKind, OpeningRef, Scene, check_reach_3d, face_label,
-    kernel_err,
+    in_scope, kernel_err,
 };
 
 /// On a group: it is one building.
@@ -94,7 +94,7 @@ fn attr<'a>(doc: &'a Document, on: EntityRef, key: &str) -> Option<&'a AttrValue
         .get(key)
 }
 
-fn part_name(doc: &Document, on: EntityRef) -> Option<&str> {
+pub(crate) fn part_name(doc: &Document, on: EntityRef) -> Option<&str> {
     match attr(doc, on, PART)? {
         AttrValue::Text(name) => Some(name),
         _ => None,
@@ -580,6 +580,16 @@ pub(crate) fn refit(part: Part, o: &OpeningRef) -> Result<Source, EditError> {
 }
 
 impl Scene {
+    /// Whether `object` is in a building group, closed or open: Roof and Solid
+    /// Tools take a solid on its own only.
+    pub fn in_building(&self, tile: TileKey, object: ObjectId) -> bool {
+        self.project.tiles.get(&tile).is_some_and(|doc| {
+            let node = NodeId::Object(object);
+            (session_in_building(doc) && in_scope(doc, node))
+                || doc.node_parent(node).is_some_and(|g| is_building(doc, g))
+        })
+    }
+
     /// The face under `ray` for the Window, Door and Component tools and for
     /// selecting openings: [`Scene::editable_face`], and also the faces of
     /// solids in closed building groups. A frame or leaf counts as the back of

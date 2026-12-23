@@ -18,7 +18,7 @@ Satu bangunan bisa memiliki bagian (kusen, balkon) dan beberapa LOD. Semuanya di
 
 ## 2. Template fasad (#77)
 
-`FacadeSpec { floor_height, windows: OpeningSpec, gap, margin, door: Option<OpeningSpec> }`, meter.
+`FacadeSpec { floor_height, window: OpeningSpec, gap, margin, door: Option<OpeningSpec> }`, meter.
 
 - Masukan ditolak kecuali semuanya finite, `floor_height`, `w`, `h` > 0, dan `gap`, `margin`, `sill` >= 0; `sill + h` jendela dan tinggi pintu harus kurang dari `floor_height` sedikitnya `lod::MIN_SIDE_M`.
 - Lantai: `n = floor((tinggi dinding + IN_PLANE) / floor_height)`, sedikitnya 1. Tinggi dinding = tepi atas terendah dinding dikurangi titik terendahnya (dinding pelana: sampai tepi atap; segitiga pelana dibiarkan kosong).
@@ -27,7 +27,7 @@ Satu bangunan bisa memiliki bagian (kusen, balkon) dan beberapa LOD. Semuanya di
 - Pintu: di tengah dinding yang diklik saja, tidak bergantung pada `k`, jadi juga mungkin saat `k` = 0. Jendela lantai dasar yang bertumpuk atau terlalu dekat dengan pintu dilewati.
 - Jendela yang akan bertumpuk atau terlalu dekat dengan bukaan lama, atau keluar dari bentuk dinding, dilewati dan dihitung; sisanya tetap dibuat. Bila tidak ada satu pun yang bisa dibuat: ditolak.
 - Cakupan: dinding ini, atau semua dinding tegak datar solid itu. Satu langkah undo. Batas 5.000 bukaan per perintah.
-- UI: alat **Fasad** di toolbar (kelompok Bangunan) dan menu Gambar: klik dinding, lalu jendela isian dengan tiga preset (Rumah, Kantor, Ruko), jumlah lantai dan jendela dihitung langsung, tombol **Dinding ini** dan **Semua dinding**. Nilai terakhir diingat selama aplikasi terbuka.
+- UI: alat **Fasad** di toolbar (kelompok Bangunan) dan menu Alat: baris isian di bawah toolbar dengan tiga preset (Rumah, Kantor, Ruko) dan pilihan **Dinding ini** atau **Semua dinding**; hover pada dinding menampilkan garis bukaan dan jumlah lantai serta bukaan, klik membuatnya. Nilai terakhir diingat selama aplikasi terbuka.
 
 ## 3. Library komponen (#78, #79)
 
@@ -43,7 +43,7 @@ Bentuk dibuat oleh fungsi murni di `lod::parts` dari parameter, jadi tidak ada a
 | `cornice`: profil dua undak, selebar dinding | dinding | tinggi 0,30; kedalaman 0,20 |
 | `column`: bulat (16 sisi) atau persegi, dengan alas dan kepala | permukaan mendatar mana pun atau tanah | diameter 0,30; tinggi 3,0 |
 
-- Alat **Komponen** di toolbar dan menu Gambar. Panel kecil memilih jenis dan parameternya; hover menampilkan garis bentuknya; klik menempatkan. Kusen dan daun pintu punya pilihan **Semua bukaan sejenis di bangunan ini**.
+- Alat **Pustaka komponen** di toolbar dan menu Alat (nama "Komponen" sudah dipakai tombol pembuat komponen Hew). Baris isian memilih jenis dan parameternya; hover menampilkan garis bentuknya; klik menempatkan. Kusen dan daun pintu punya pilihan **Semua bukaan sejenis di bangunan ini**.
 - Setiap ukuran menjadi satu definisi komponen Hew; penempatan berikutnya dengan parameter sama memakai definisi yang sama.
 - Kusen dan daun pintu mengikuti bukaannya: memindah, menyalin, dan menghapus bukaan melakukan hal yang sama pada isinya, dalam langkah undo yang sama. Hubungannya dibaca dari letak, bukan disimpan: titik tengah sisi belakang bukaan dalam 1 mm **dan** arah luar yang sama (hasil kali titik > 0,99), jadi dua bukaan yang saling membelakangi tidak tertukar. Menempatkan kusen di bukaan yang sudah berisi menggantikan isinya. Bila dinding digeser dengan Push/Pull, kusen tidak ikut; menempatkan ulang memperbaikinya (batas yang ditulis di dokumen pengguna).
 - Komponen buatan pengguna: komponen Hew biasa yang ditempatkan pengguna di dalam grup bangunan tidak bertanda `part` dan diekspor seperti sekarang. Library berkas antarproyek tidak termasuk v0.4.
