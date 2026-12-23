@@ -21,7 +21,7 @@ Read the `SPEC.md` of the crate you work in before changing it. Each one states 
 | `render` | wgpu renderer, per-tile batching, relative-to-center (RTC) rendering, golden-image tests |
 | `tools` | Editing layer without GPU or UI: tools, snapping, picking, groups, tags, paint, undo/redo |
 | `io` | Mesh export (`.obj`, `.stl`, `.glb`, `.3mf`) |
-| `pointcloud` | LAS import, cache, slice box |
+| `pointcloud` | LAS and LAZ import, cache, slice box |
 | `i18n` | UI text: `t()`, `tf()`, the 16 catalogs in `locales/` |
 | `ui` | The eframe app: toolbar, icons, value input box, menus, fonts; binary `wangungis` |
 

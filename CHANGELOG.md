@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.4.0] - unreleased
 
 ### Added
+- Compressed point clouds: `.laz` files can now be imported just like `.las`, with the same reprojection, classes, colours and cache.
 - Point cloud colours: each cloud in the panel can be shown with the file's colours, by height, or by LAS class, and the class list shows each class's colour.
 - Textures: **Texture…** in the Paint Bucket row loads a PNG or JPEG image (up to 8192 pixels a side and 64 MB) with its width and height in metres; with Select, a textured face shows fields to shift, rotate and scale the image. Textures are saved in the project and go into `.glb` exports, not into `.obj`, CityJSON or CityGML.
 - Roof from points: with the Roof tool on a selected building block, **From points** fits the roof to the visible point clouds (building-class points first) or to a DSM GeoTIFF, shows the roof kind, heights, error and coverage with an outline, and **Apply** sets the wall height and roof as one undo step.

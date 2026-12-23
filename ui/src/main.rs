@@ -2530,7 +2530,7 @@ impl Dialog {
                 .pick_folder(),
             Dialog::ImportCloud => window
                 .set_title(t("dialog.import_title"))
-                .add_filter(t("format.filter_las"), &["las", "LAS"])
+                .add_filter(t("format.filter_las"), &["las", "laz", "LAS", "LAZ"])
                 .pick_file(),
             Dialog::ImportFootprints => window
                 .set_title(t("dialog.footprint_title"))
@@ -2582,7 +2582,7 @@ const FILE_FORMATS: [(&str, &str, &str); 11] = [
     ("format.action_export", ".3mf", "format.3mf"),
     ("format.action_export", ".city.json", "format.cityjson"),
     ("format.action_export", ".gml", "format.gml"),
-    ("format.action_import", ".las", "format.las"),
+    ("format.action_import", ".las, .laz", "format.las"),
     (
         "format.action_import",
         ".geojson, .shp, .dxf",

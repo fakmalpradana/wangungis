@@ -6,7 +6,7 @@ Istilah inti untuk 14 terjemahan WangunGIS. Daftar ini disusun Claude (Opus) pad
 - **Tetap seperti aslinya, tidak diterjemahkan:**
   - Nama tool **Push/Pull** dan **Follow Me**, serta tampilan **Iso**.
   - Huruf shortcut di dalam kurung, seperti `(P)` atau `(Space)`. `Cmd/Ctrl` dan nama tombol `Esc`, `Shift`, `Enter` juga tetap.
-  - Nama format dan ekstensi berkas (`.hew`, `.wangun`, `.las`, `.obj`), EPSG, LAS, satuan (`m`, `mm`, `ft`), contoh ketikan (`5;4`, `30d`, `x10`, `/5`, `8s`), dan placeholder `{0}`, `{1}`.
+  - Nama format dan ekstensi berkas (`.hew`, `.wangun`, `.las`, `.laz`, `.obj`), EPSG, LAS, LAZ, satuan (`m`, `mm`, `ft`), contoh ketikan (`5;4`, `30d`, `x10`, `/5`, `8s`), dan placeholder `{0}`, `{1}`.
   - Nama-nama di atas boleh diberi padanan dalam kurung bila perlu, misalnya `Push/Pull (押し出し)`. Cukup pada tooltip, bukan pada label pendek.
 - **Gaya bahasa:** UI ringkas, sopan, dan netral. Pakai bentuk perintah yang lazim di perangkat lunak bahasa itu, misalnya bentuk kamus atau suru di Jepang, 하세요/합니다 di Korea, imperatif di Eropa, dan `कृपया` dihindari di Hindi.
 - **Kata yang tidak ada di daftar:** pakai istilah CAD atau BIM yang lazim di bahasa itu. Jangan menyalin istilah merek perangkat lunak lain.
