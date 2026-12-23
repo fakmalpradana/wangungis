@@ -2631,6 +2631,44 @@ fn a_window_through_the_app() {
     assert_eq!(d.counts(), before);
 }
 
+#[test]
+fn delete_a_window_through_the_app() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let plain = d.counts();
+    let button = d.button(t("toolbar.window")).center();
+    d.click_at(button);
+    d.click([3.5, 2.0, 1.5]);
+    assert_eq!(d.app.error, None);
+    let cut = d.counts();
+    assert!(cut.1 > plain.1);
+
+    d.letter(K::Space, " ");
+    d.click([3.5, 2.0, 1.5]);
+    assert!(d.app.tool.selected_opening().is_some());
+    let rows = d.app.entity_rows().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].1, t("toolbar.window"));
+    assert_eq!(rows[1].1, "1.200 m");
+    d.key(K::Delete);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts(), plain);
+    assert!(d.app.tool.selected_opening().is_none());
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(d.counts(), cut);
+
+    // Undo while it is picked lets go of it.
+    d.click([3.5, 2.0, 1.5]);
+    assert!(d.app.tool.selected_opening().is_some());
+    d.key_with(K::Z, COMMAND);
+    assert!(d.app.tool.selected_opening().is_none());
+    d.key(K::Delete);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts(), plain);
+}
+
 /// The Boolean tool through the app: the letters pick the operation, two clicks
 /// join two boxes into one solid, one undo gives both boxes back.
 #[test]

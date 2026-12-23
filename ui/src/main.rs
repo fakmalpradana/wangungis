@@ -43,7 +43,7 @@ use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
 use wangungis_tools::vcb::Unit;
-use wangungis_tools::{OpeningKind, OpeningSpec, OutlineRow, Paint, Scene};
+use wangungis_tools::{OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Scene};
 
 /// egui-wgpu 0.37 `register_native_texture` requires Rgba8Unorm; the golden
 /// tests in `render` use the same format.
@@ -1214,6 +1214,7 @@ impl App {
 
     fn switch_tool(&mut self, make: fn(f64) -> Tool) {
         let picked = self.tool.picked_nodes();
+        let opening = self.selected_opening();
         self.cancel_gesture();
         self.tool = make(0.01);
         if let Some(fresh) = self.tool.opening_spec() {
@@ -1221,6 +1222,7 @@ impl App {
                 .set_opening_spec(self.openings[fresh.kind as usize]);
         }
         self.tool.carry_selection(&self.scene, picked);
+        self.tool.carry_opening(&self.scene, opening);
         self.tool.set_unit(self.unit);
         self.tool.set_paint(self.paint.clone());
         self.typed.clear();
@@ -1610,8 +1612,23 @@ impl App {
         Some(tf("status.editing", &[&names.join(" > ")]))
     }
 
+    /// The window or door picked, if it is still there.
+    fn selected_opening(&self) -> Option<OpeningRef> {
+        self.scene.opening_now(&self.tool.selected_opening()?)
+    }
+
     fn delete_picked(&mut self) {
-        if self.tool.picked_nodes().is_some() {
+        if let Some(o) = self.selected_opening() {
+            self.notice = None;
+            match self.scene.remove_opening(&o) {
+                Ok(()) => {
+                    self.error = None;
+                    self.tool.reset();
+                    self.sync_edits();
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        } else if self.tool.picked_nodes().is_some() {
             self.on_picked(|s, t, n| s.delete_nodes(t, n).map(|()| None));
         }
     }
@@ -1724,7 +1741,7 @@ impl App {
             save: free && (self.unsaved || self.source.path.is_none()),
             undo: typing || (editing && self.scene.can_undo()),
             redo: typing || (editing && self.scene.can_redo()),
-            delete: editing && !typing && picked,
+            delete: editing && !typing && (picked || self.selected_opening().is_some()),
             group: editing && !typing && (picked || drawing),
         }
     }
@@ -3333,6 +3350,23 @@ impl App {
 
     /// What the one selected object says about itself: its `wangungis` attributes.
     fn entity_rows(&self) -> Option<Vec<(String, String)>> {
+        if let Some(OpeningRef { spec, .. }) = self.selected_opening() {
+            let kind = match spec.kind {
+                OpeningKind::Window => t("toolbar.window"),
+                OpeningKind::Door => t("toolbar.door"),
+            };
+            let mut rows = vec![(t("info.opening_kind").to_owned(), kind.to_owned())];
+            rows.extend(
+                [
+                    ("info.width", spec.width),
+                    ("info.height", spec.height),
+                    ("info.sill", spec.sill),
+                    ("info.depth", spec.depth),
+                ]
+                .map(|(key, m)| (t(key).to_owned(), self.unit.format(m))),
+            );
+            return Some(rows);
+        }
         let (tile, nodes) = self.tool.picked_nodes()?;
         let [node] = nodes[..] else {
             return None;
@@ -3341,7 +3375,8 @@ impl App {
         Some(footprint::entity_rows(doc, node))
     }
 
-    /// Entity Info: shown while exactly one object is selected. Read-only.
+    /// Entity Info: shown while exactly one object, window or door is selected.
+    /// Read-only.
     fn info_window(&mut self, ctx: &egui::Context) {
         let Some(rows) = self.entity_rows() else {
             return;

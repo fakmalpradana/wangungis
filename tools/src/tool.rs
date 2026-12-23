@@ -204,6 +204,8 @@ enum State {
         outline: Vec<(Point3, Point3)>,
         /// Whole things picked, for grouping and deleting.
         nodes: Vec<(TileKey, NodeId)>,
+        /// A window or door picked instead of them.
+        opening: Option<OpeningRef>,
     },
     Line {
         chain: Option<Chain>,
@@ -231,7 +233,7 @@ enum State {
         keep: bool,
     },
     Move {
-        moving: Option<Moving>,
+        moving: Option<Box<Moving>>,
         /// Edges of what a click would pick up.
         hover: Vec<(Point3, Point3)>,
         /// The part a click would pick up, for the hint.
@@ -241,9 +243,12 @@ enum State {
         picked: Option<(TileKey, Vec<NodeId>)>,
         /// Their outline.
         picked_lines: Vec<(Point3, Point3)>,
+        /// A window or door carried over from Select, likewise.
+        opening: Option<OpeningRef>,
         copy: bool,
-        /// The copy just made, which a typed count turns into an array.
-        last: Option<(Grab, Vec3)>,
+        /// The copy just made, which a typed count turns into an array, and
+        /// the undo steps there were once it was.
+        last: Option<(Grab, Vec3, usize)>,
     },
     Rotate {
         turning: Option<Turning>,
@@ -369,7 +374,7 @@ fn aim_opening(scene: &mut Scene, ray: PickRay, aperture: f64, spec: OpeningSpec
         )
     });
     let point = hit.as_ref().map(|h| local(h.snap.position));
-    let [by_point, by_wall] = scene.opening_snaps(wall, at, point, &aimed, aperture);
+    let [by_point, by_wall] = scene.opening_snaps(wall, at, point, spec.width, &aimed, aperture);
     for (snapped, hit) in [(by_point, hit), (by_wall, None)] {
         if let Some(at) = snapped {
             let outline = scene.opening_outline(wall.0, wall.1, wall.2, at, spec);
@@ -448,6 +453,7 @@ enum Grab {
     Whole(Movable),
     Nodes(TileKey, Vec<NodeId>),
     Part(PartRef),
+    Opening(OpeningRef),
 }
 
 impl Grab {
@@ -458,7 +464,11 @@ impl Grab {
         hit: Option<&Hit>,
         copy: bool,
         picked: Option<&(TileKey, Vec<NodeId>)>,
+        opening: Option<OpeningRef>,
     ) -> Option<Grab> {
+        if let Some(o) = opening {
+            return Some(Grab::Opening(o));
+        }
         if let Some((tile, nodes)) = picked {
             return Some(Grab::Nodes(*tile, nodes.clone()));
         }
@@ -477,6 +487,7 @@ impl Grab {
             Grab::Nodes(tile, nodes) => picked_outline(scene, *tile, nodes),
             // Only its own points move: the attached lines stretch.
             Grab::Part(p) => scene.part_lines(p, d),
+            Grab::Opening(o) => scene.opening_lines(o),
         }
     }
 
@@ -489,6 +500,7 @@ impl Grab {
                 Some(Movable::Node { tile: t, node }) if t == *tile && nodes.contains(&node)
             ),
             Grab::Part(p) => scene.on_part(p, hit),
+            Grab::Opening(o) => scene.on_opening(o, hit.snap.position),
         }
     }
 }
@@ -515,6 +527,8 @@ fn refresh_picked(
 #[derive(Debug, Clone, PartialEq)]
 struct Moving {
     what: Grab,
+    /// The sill a dragged opening is snapped to.
+    sill: Option<f64>,
     /// The snap it was taken at, so that the copy toggle can take it again.
     hit: Option<Box<Hit>>,
     base: Point3,
@@ -1072,6 +1086,68 @@ fn move_point(
     ray_on_plane(&ray, &plane).map(|p| (p, None))
 }
 
+/// Where a dragged window or door lands: a snap to a point, the locked axis or
+/// the wall's plane through the base, all taken along the wall. Returns the base
+/// moved by that much, the snap, and the sill snapped to.
+fn drag_point(
+    scene: &mut Scene,
+    ray: PickRay,
+    m: &Moving,
+    o: &OpeningRef,
+    copy: bool,
+    aperture: f64,
+) -> Option<(Point3, Option<Hit>, Option<f64>)> {
+    let q = SnapQuery {
+        anchor: Some(m.base),
+        lock: m.lock.map(SnapLock::Axis),
+        ..query(ray, aperture)
+    };
+    let hit = scene.snap(&q).filter(|h| {
+        matches!(
+            h.snap.kind,
+            SnapKind::Endpoint
+                | SnapKind::Midpoint
+                | SnapKind::Center
+                | SnapKind::Quadrant
+                | SnapKind::Intersection
+        ) && !m.what.holds(scene, h)
+    });
+    let normal = scene.wall_inward(o)?;
+    let along = |v: Vec3| v - normal * v.dot(normal);
+    // `None` for a lock along the wall's normal: nothing can move.
+    let dir = m.lock.and_then(|axis| along(axis.unit()).normalized().ok());
+    let to = match (hit, dir) {
+        (Some(h), _) => h.snap.position,
+        (None, Some(u)) => m.base + u * along_line(&ray, m.base, u)?,
+        (None, None) => {
+            let plane = Plane::from_point_normal(m.base, normal).ok()?;
+            ray_on_plane(&ray, &plane)?
+        }
+    };
+    let mut d = along(to - m.base);
+    if m.lock.is_some() {
+        d = dir.map_or(Vec3::new(0.0, 0.0, 0.0), |u| u * d.dot(u));
+    }
+    let mut sill = None;
+    if hit.is_none() && d.length() >= MIN_LEN {
+        let c = o.tile.center();
+        let eye = Point3::new(
+            ray.origin.x - c[0],
+            ray.origin.y - c[1],
+            ray.origin.z - c[2],
+        );
+        let free = match m.lock {
+            None => (true, true),
+            Some(Axis::Z) => (false, true),
+            Some(_) => (true, false),
+        };
+        let (at, snapped) = scene.drag_snaps(o, o.at + d, !copy, free, eye, aperture);
+        d = at - o.at;
+        sill = snapped;
+    }
+    Some((m.base + d, hit, sill))
+}
+
 /// The offset that brings a moved cloud's base to `to`.
 fn moved_offset(m: &MovingCloud, to: Point3) -> [f64; 3] {
     let d = to - m.base;
@@ -1334,6 +1410,7 @@ impl Tool {
                 selected: None,
                 outline: Vec::new(),
                 nodes: Vec::new(),
+                opening: None,
             },
             aperture,
         )
@@ -1408,6 +1485,7 @@ impl Tool {
                 hover_part: None,
                 picked: None,
                 picked_lines: Vec::new(),
+                opening: None,
                 copy: false,
                 last: None,
             },
@@ -1785,8 +1863,11 @@ impl Tool {
             State::CloudMove { moving, .. } => moving.is_some(),
             State::CloudSlice { first, holding, .. } => first.is_some() || holding.is_some(),
             State::Select {
-                selected, nodes, ..
-            } => selected.is_some() || !nodes.is_empty(),
+                selected,
+                nodes,
+                opening,
+                ..
+            } => selected.is_some() || !nodes.is_empty() || opening.is_some(),
             State::Line { chain } => chain.is_some(),
             State::Rectangle { first, .. } => first.is_some(),
             State::PushPull { armed, .. } => armed.is_some(),
@@ -1859,6 +1940,7 @@ impl Tool {
             selected: None,
             outline: scene.movable_lines(&Movable::Node { tile, node }),
             nodes: vec![(tile, node)],
+            opening: None,
         };
         self.preview.snap = None;
         self.refresh_lines();
@@ -1879,6 +1961,7 @@ impl Tool {
             selected,
             outline,
             nodes,
+            opening,
         } = &mut self.state
         else {
             return false;
@@ -1905,6 +1988,7 @@ impl Tool {
             return !found.is_empty();
         }
         *selected = None;
+        *opening = None;
         *outline = lines_of(scene, nodes);
         self.preview.snap = None;
         self.refresh_lines();
@@ -1937,6 +2021,62 @@ impl Tool {
             _ => return,
         }
         self.refresh_lines();
+    }
+
+    /// The window or door Select has picked.
+    pub fn selected_opening(&self) -> Option<OpeningRef> {
+        match &self.state {
+            State::Select { opening, .. } => *opening,
+            _ => None,
+        }
+    }
+
+    /// [`Tool::carry_selection`] for a window or door: Move takes it over.
+    pub fn carry_opening(&mut self, scene: &Scene, from: Option<OpeningRef>) {
+        let Some(o) = from.and_then(|o| scene.opening_now(&o)) else {
+            return;
+        };
+        if let State::Move {
+            opening,
+            picked_lines,
+            ..
+        } = &mut self.state
+        {
+            *opening = Some(o);
+            *picked_lines = scene.opening_lines(&o);
+            self.refresh_lines();
+        }
+    }
+
+    /// Lets go of a window or door that an edit or an undo has made stale.
+    fn drop_stale(&mut self, scene: &Scene) {
+        let stale = |o: &OpeningRef| scene.opening_now(o).is_none();
+        match &mut self.state {
+            State::Select {
+                opening, outline, ..
+            } if opening.as_ref().is_some_and(stale) => {
+                *opening = None;
+                outline.clear();
+            }
+            State::Move {
+                moving,
+                opening,
+                picked_lines,
+                ..
+            } => {
+                if moving
+                    .as_ref()
+                    .is_some_and(|m| matches!(&m.what, Grab::Opening(o) if stale(o)))
+                {
+                    *moving = None;
+                }
+                if opening.as_ref().is_some_and(stale) {
+                    *opening = None;
+                    picked_lines.clear();
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn picked_nodes(&self) -> Option<(TileKey, Vec<NodeId>)> {
@@ -1974,6 +2114,7 @@ impl Tool {
             self.reset();
             return Ok(());
         }
+        self.drop_stale(scene);
         let hovering = matches!(input, Input::Hover(_));
         let done = match &self.state {
             State::CloudMove { .. } => self.handle_cloud_move(scene, input),
@@ -2036,14 +2177,32 @@ impl Tool {
                 Movable::Node { tile, node } => Some((tile, node)),
                 Movable::Island { .. } => None,
             });
+        // The back face of a window or door takes it instead of the solid.
+        let back = (!adding)
+            .then(|| scene.editable_face(&ray))
+            .flatten()
+            .and_then(|f| scene.opening_at(&f))
+            .and_then(|o| scene.opening_now(&o));
         let State::Select {
             selected,
             outline,
             nodes,
+            opening,
         } = &mut self.state
         else {
             unreachable!("dispatched on state")
         };
+        // Shift on nothing adds nothing.
+        if adding && picked.is_none() && opening.is_some() {
+            return Ok(());
+        }
+        *opening = back;
+        if let Some(o) = back {
+            nodes.clear();
+            *selected = None;
+            *outline = scene.opening_lines(&o);
+            return Ok(());
+        }
         // Hew groups within one document, so Shift cannot reach into another tile.
         if adding && node.is_some_and(|n| nodes.first().is_some_and(|f| f.0 != n.0)) {
             return Err(EditError::Unsupported("error.pick_one_tile"));
@@ -3148,16 +3307,24 @@ impl Tool {
             hover_part,
             picked,
             picked_lines,
+            opening,
             copy,
             last,
         } = &mut self.state
         else {
             unreachable!("dispatched on state")
         };
+        let held = picked.is_some() || opening.is_some();
         match input {
             Input::Hover(ray) => match moving {
                 Some(m) => {
-                    let next = move_point(scene, ray, m, aperture);
+                    let next = if let Grab::Opening(o) = m.what {
+                        let next = drag_point(scene, ray, m, &o, *copy, aperture);
+                        m.sill = next.and_then(|n| n.2);
+                        next.map(|n| (n.0, n.1))
+                    } else {
+                        move_point(scene, ray, m, aperture)
+                    };
                     m.cursor = next.map(|n| n.0);
                     self.preview.snap = next.and_then(|n| n.1);
                     // A whole thing keeps the lines it was lifted with: walking
@@ -3172,8 +3339,8 @@ impl Tool {
                     self.preview.snap = hit;
                     // What is picked is already shown.
                     let what = hit
-                        .filter(|h| picked.is_none() && (*copy || scene.check_part_at(h).is_ok()))
-                        .and_then(|h| Grab::at(scene, Some(&h), *copy, None));
+                        .filter(|h| !held && (*copy || scene.check_part_at(h).is_ok()))
+                        .and_then(|h| Grab::at(scene, Some(&h), *copy, None, None));
                     *hover_part = match &what {
                         Some(Grab::Part(p)) => Some(p.kind.clone()),
                         _ => None,
@@ -3185,69 +3352,110 @@ impl Tool {
             Input::Click(ray) => match moving {
                 None => {
                     let hit = scene.snap(&query(ray, aperture));
-                    if let Some(hit) = hit.as_ref().filter(|_| picked.is_none() && !*copy) {
+                    if let Some(hit) = hit.as_ref().filter(|_| !held && !*copy) {
                         scene.check_part_at(hit)?;
                     }
                     // With things picked any point will do, the ground among them.
+                    // For an opening the wall itself comes first.
                     let base = hit.map(|h| h.snap.position).or_else(|| {
-                        picked.as_ref()?;
+                        if let Some(f) = opening.and_then(|_| scene.editable_face(&ray)) {
+                            let dir = ray.direction.normalized().ok()?;
+                            return Some(ray.origin + dir * f.depth);
+                        }
+                        held.then_some(())?;
                         let up = Vec3::new(0.0, 0.0, 1.0);
                         let ground = Plane::from_point_normal(Point3::ORIGIN, up).ok()?;
                         ray_on_plane(&ray, &ground)
                     });
                     if let Some(base) = base
-                        && let Some(what) = Grab::at(scene, hit.as_ref(), *copy, picked.as_ref())
+                        && let Some(what) =
+                            Grab::at(scene, hit.as_ref(), *copy, picked.as_ref(), *opening)
                     {
-                        *moving = Some(Moving {
+                        *moving = Some(Box::new(Moving {
                             lines: what.lines(scene, Vec3::new(0.0, 0.0, 0.0)),
                             what,
                             hit: hit.map(Box::new),
                             base,
                             cursor: None,
                             lock: None,
-                        });
+                            sill: None,
+                        }));
                         *last = None;
                         hover.clear();
                         *hover_part = None;
                     }
                 }
                 Some(m) => {
-                    if let Some((p, _)) = move_point(scene, ray, m, aperture) {
+                    let next = if let Grab::Opening(o) = m.what {
+                        let next = drag_point(scene, ray, m, &o, *copy, aperture);
+                        m.sill = next.and_then(|n| n.2);
+                        next.map(|n| n.0)
+                    } else {
+                        move_point(scene, ray, m, aperture).map(|n| n.0)
+                    };
+                    if let Some(p) = next {
                         let delta = p - m.base;
-                        if Self::finish_move(scene, m, delta, *copy, last)? {
+                        if Self::finish_move(scene, m, delta, *copy, opening, last)? {
                             *moving = None;
                             *copy = false;
                             refresh_picked(scene, picked.as_ref(), picked_lines);
+                            if let Some(o) = opening {
+                                *picked_lines = scene.opening_lines(o);
+                            }
                         }
                     }
                 }
             },
-            Input::Typed(text) => match (&*moving, vcb::parse_in(&text, self.unit)) {
+            Input::Typed(text) => match (moving.as_mut(), vcb::parse_in(&text, self.unit)) {
                 (Some(m), Some(Vcb::One(len))) => {
+                    // A typed distance is not a snapped height.
+                    m.sill = None;
                     let cursor = m.cursor.ok_or(needs("error.aim_first"))?;
                     let toward = match &m.what {
                         // The cursor may rest on something off the drawing.
                         Grab::Part(p) if m.lock.is_none() => scene.along_part(p, cursor - m.base),
+                        Grab::Opening(o) => scene
+                            .along_wall(o, cursor - m.base)
+                            .ok_or(needs("error.aim_first"))?,
                         _ => cursor - m.base,
                     };
                     // Under a lock the cursor only says which way along the axis:
                     // it may predate the lock.
-                    let dir = match m.lock {
-                        Some(axis) if toward.dot(axis.unit()) < 0.0 => axis.unit() * -1.0,
-                        Some(axis) => axis.unit(),
+                    let along = m.lock.map(|axis| match &m.what {
+                        Grab::Opening(o) => scene
+                            .along_wall(o, axis.unit())
+                            .and_then(|u| u.normalized().ok())
+                            .unwrap_or(Vec3::new(0.0, 0.0, 0.0)),
+                        _ => axis.unit(),
+                    });
+                    let dir = match along {
+                        Some(u) if toward.dot(u) < 0.0 => u * -1.0,
+                        Some(u) => u,
                         None => toward.normalized().map_err(|_| needs("error.aim_first"))?,
                     };
-                    if Self::finish_move(scene, m, dir * len, *copy, last)? {
+                    if Self::finish_move(scene, m, dir * len, *copy, opening, last)? {
                         *moving = None;
                         *copy = false;
                         refresh_picked(scene, picked.as_ref(), picked_lines);
+                        if let Some(o) = opening {
+                            *picked_lines = scene.opening_lines(o);
+                        }
                     }
                 }
                 (None, Some(v @ (Vcb::Copies(_) | Vcb::Divide(_)))) => {
-                    let (what, step) = last.as_ref().ok_or(needs("error.copy_first"))?;
+                    let (what, step, depth) = last.as_ref().ok_or(needs("error.copy_first"))?;
                     let (n, part) = typed_array(v).expect("matched above");
-                    let step = Transform::translation(*step * part);
+                    let along = *step * part;
+                    let step = Transform::translation(along);
                     match what {
+                        Grab::Opening(from) => {
+                            opening
+                                .filter(|o| scene.just_made(o, *depth))
+                                .ok_or(needs("error.copy_first"))?;
+                            let made = scene.respace_opening(from, along, n.get())?;
+                            *opening = Some(made);
+                            *picked_lines = scene.opening_lines(&made);
+                        }
                         Grab::Whole(m) => scene.respace_copy(m, &step, n)?,
                         Grab::Nodes(tile, nodes) => scene.respace_nodes(*tile, nodes, &step, n)?,
                         // A copy always takes the whole thing.
@@ -3269,7 +3477,8 @@ impl Tool {
             Input::ToggleCopy => {
                 *copy = !*copy;
                 if let Some(m) = moving
-                    && let Some(what) = Grab::at(scene, m.hit.as_deref(), *copy, picked.as_ref())
+                    && let Some(what) =
+                        Grab::at(scene, m.hit.as_deref(), *copy, picked.as_ref(), *opening)
                 {
                     let d = m.cursor.map_or(Vec3::new(0.0, 0.0, 0.0), |c| c - m.base);
                     m.lines = what.lines(scene, d);
@@ -3291,8 +3500,34 @@ impl Tool {
         m: &Moving,
         delta: Vec3,
         copy: bool,
-        last: &mut Option<(Grab, Vec3)>,
+        opening: &mut Option<OpeningRef>,
+        last: &mut Option<(Grab, Vec3, usize)>,
     ) -> Result<bool, EditError> {
+        if let Grab::Opening(o) = m.what {
+            let delta = scene
+                .along_wall(&o, delta)
+                .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+            if delta.length() < MIN_LEN {
+                return Ok(false);
+            }
+            let at = o.at + delta;
+            let made = match (copy, m.sill) {
+                (false, sill) => scene.place_opening(&o, at, sill)?,
+                (true, Some(sill)) => {
+                    let spec = OpeningSpec { sill, ..o.spec };
+                    scene.add_opening(o.tile, o.object, o.wall, at, spec)?
+                }
+                (true, None) => scene
+                    .add_openings(o.tile, o.object, o.wall, &[at], o.spec)?
+                    .pop()
+                    .ok_or(EditError::Unsupported("error.opening_changed"))?,
+            };
+            *opening = Some(made);
+            if copy {
+                *last = Some((m.what.clone(), delta, scene.undo_depth()));
+            }
+            return Ok(true);
+        }
         if delta.length() < MIN_LEN {
             return Ok(false);
         }
@@ -3305,9 +3540,10 @@ impl Tool {
             }
             Grab::Nodes(tile, nodes) => scene.transform_nodes(*tile, nodes, &t)?,
             Grab::Part(p) => scene.move_part(p, delta)?,
+            Grab::Opening(_) => unreachable!("placed above"),
         }
         if copy {
-            *last = Some((m.what.clone(), delta));
+            *last = Some((m.what.clone(), delta, scene.undo_depth()));
         }
         Ok(true)
     }

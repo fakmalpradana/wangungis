@@ -58,6 +58,7 @@ Shell aplikasi desktop F0. Membuka `.hew` atau proyek `.wangun`, menampilkannya 
 - Status bar: nilai yang diketik, jenis snap, galat, jumlah tile/objek/segitiga, EPSG + origin, status simpan, waktu per frame.
 - Galat baca/simpan/edit ditampilkan di status bar, di samping info model yang masih terbuka, dan tidak membuat aplikasi crash.
 - **Jendela dan Pintu:** ukuran terakhir tiap tool diingat `App` selama aplikasi berjalan (tidak ditulis ke disk) dan diberikan kembali saat tool dipilih lagi. Tidak ada tombol pintasan. Perilaku tool ada di SPEC `tools`.
+- **Bukaan terpilih:** klik Pilih pada face belakang memilih jendela atau pintu. Delete dan menu Hapus pilihan memanggil `remove_opening` (penolakan menampilkan pesan dan pilihan tetap); Grup dan Tag tidak berlaku. Info entitas memuat jenis, lebar, tinggi, ambang, dan kedalaman dalam satuan yang dipakai, hanya baca. Pindah ke Move membawa pilihan itu.
 
 ## Struktur
 - `camera.rs`: `Orbit`, logika kamera murni `f64`, dengan test unit tanpa GPU (jarak mata, batas pitch, pan mengikuti kursor, sinar lewat pikselnya, batas zoom, fit).

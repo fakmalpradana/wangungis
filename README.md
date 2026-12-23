@@ -43,6 +43,10 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Boolean tool: union, subtract and intersect two solids into one, in one undo step
 - File > Check model: geometry check with val3dity error codes, re-checked after each edit while the window is open
 
+**Windows and doors (LOD3)**
+- Window and Door tools: click a flat vertical wall to cut the opening, type `width;height;sill;depth` to size it
+- Select an opening to move, copy (`3x` for a row) or delete it on its wall
+
 **Point clouds**
 - Import `.las` with a progress window, cached for fast re-import
 - Snap to points while drawing, per-cloud point size, translate the cloud to align it
@@ -57,7 +61,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Entity Info panel lists the attributes of the selected building
 
 **Files**
-- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`, CityJSON 2.0 (`.city.json`, LOD1 and LOD2 with ground, wall and roof surfaces), CityGML 2.0 (`.gml`) and 3D Tiles 1.1 (a folder with `tileset.json`)
+- Native `.hew` format; export to `.obj`, `.stl`, `.glb`, `.3mf`, CityJSON 2.0 (`.city.json`, LOD1 to LOD3 with ground, wall, roof, window and door surfaces), CityGML 2.0 (`.gml`) and 3D Tiles 1.1 (a folder with `tileset.json`)
 - Autosave every 60 seconds with crash recovery, and prompts before discarding unsaved changes
 
 **Languages**
