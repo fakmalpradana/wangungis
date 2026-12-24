@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] - unreleased
+## [0.4.0] - 2026-12-24
 
 ### Added
 - `wangungis-automodel`, a command-line tool that finds the buildings of a classified point cloud, models each in LOD 1, 2 and 3 with colours from the points, and puts them into one project and one CityJSON file. Windows and doors are assumed from a facade style, not measured. It is built from source and not part of the release archives yet.

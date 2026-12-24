@@ -4,7 +4,7 @@ WangunGIS is built in milestones. A milestone is done when its exit criteria are
 
 ## Where we are
 
-- **v0.1 (core modeling): in beta.** `v0.1.0-rc.2` is tagged for testing by a 3D engineer. Findings from that test decide what lands before `v0.1.0`.
+- **v0.4 (LOD3) is the current version.** v0.1 to v0.3 were published as release candidates only. Next is v0.5.
 - The geometry kernel is not ours. We use the crates `kernel`, `inference`, `tessellate` and `mesh-export` from Hew, pinned to one commit ([ADR-000](docs/adr/ADR-000-strategi-hew.md), [ADR-004](docs/adr/ADR-004-kernel-geometri.md)). Our crates wrap Hew and add what it lacks. Changing the pin needs the owner's approval.
 
 ## Milestones
@@ -40,7 +40,7 @@ Also in v0.3: sign-in with a WangunGIS account (Google or GitHub), at most two d
 ### v0.4 — LOD3
 Openings (windows, doors) as components, facade templates per floor, balconies and columns, multi-LOD per building with automatic generalization, textures, roof fitting from DSM or point cloud.
 
-Exit criteria: LOD3 passes `val3dity` on ≥ 98% of a 50-building test set.
+Exit criteria: LOD3 passes `val3dity` on ≥ 98% of a 50-building test set. Met with `--overlap_tol 0.001` (50 of 50); without it 41 of 50, because a component on a turned wall can reach less than 1 mm into the wall after rounding.
 
 ### v0.5+ — Remaining modeling parity, Python API, AI assist
 Face styles (wireframe, X-ray), section planes, geolocated shadows, scenes, dimensions and text, mirror, protractor, PDF/SVG export, IFC export, a Python API as a separate process ([ADR-007](docs/adr/ADR-007-plugin.md)), then local ONNX roof and facade segmentation.
@@ -54,7 +54,7 @@ Open tasks are GitHub issues labelled [`help wanted`](https://github.com/fakmalp
 | Rendering | `render` | Solid Push/Pull preview, wireframe and X-ray face styles (#35), culling and instancing (#71), section planes (#39) |
 | Tools and inference | `tools` | Drawing on planes across group boundaries, mirror (#18), customizable shortcuts (#97) |
 | Components | `tools`, `render` | Show other copies while one component is being edited |
-| Point clouds | `pointcloud` | Per-class filtering, cache cleanup, LAZ (needs an ADR) |
+| Point clouds | `pointcloud` | Cache cleanup |
 | Packaging | `ui`, CI | macOS `.app` bundle with `icon.icns`, Linux `.desktop` file ([ADR-011](docs/adr/ADR-011-ikon-aplikasi.md)) |
 | Performance | all | Benchmark harness and a regression threshold (the project has none yet) |
 | Geospatial I/O | `io`, `geo` | CityJSON import (#74), OSM import (#75), DXF lines and blocks (#67), headless CLI (#72) |

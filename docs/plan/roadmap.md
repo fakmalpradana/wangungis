@@ -141,7 +141,7 @@ Kriteria keluar:
 - Opening jendela/pintu sebagai komponen; template fasad per lantai. **Tercapai.**
 - Satu bangunan menyimpan LOD1/LOD2/LOD3; generalisasi otomatis LOD3→LOD2→LOD1 lolos val3dity. **Tercapai**: job CI `validate-lod`.
 - LOD3 lolos val3dity ≥ 98% pada set uji 50 bangunan. **Tercapai dengan `--overlap_tol 0.001`**: 50 dari 50. Tanpa opsi itu 41 dari 50, karena komponen pada dinding yang diputar dapat menembus dindingnya kurang dari 1 mm setelah pembulatan (galat 601). Toleransi ini disetujui pemilik 2026-12-23.
-- Rilis `v0.4.0`.
+- Rilis `v0.4.0`. `v0.4.0-rc.1` publik 2026-12-23; pemilik menyatakan uji beta lolos 2026-12-24, tag final setelah persetujuan pemilik.
 
 ## v0.5+ — Paritas lainnya, lalu AI-assist
 
