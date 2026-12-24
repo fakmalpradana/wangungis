@@ -3644,11 +3644,15 @@ version = "0.4.0"
 dependencies = [
  "bytemuck",
  "image",
+ "inference",
  "kernel",
+ "las",
  "pollster 1.0.1",
  "tessellate",
+ "wangungis-lod",
  "wangungis-pointcloud",
  "wangungis-scene",
+ "wangungis-tools",
  "wgpu",
 ]
 
