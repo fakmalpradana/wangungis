@@ -14,7 +14,7 @@
 
 WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LOD3. It follows a SketchUp-like workflow: draw faces, then Push/Pull them into solids. It runs on Windows, macOS and Linux from one Rust codebase (egui/eframe for the UI, wgpu for rendering). LAS and LAZ point clouds can be imported and used as a reference to model on top of.
 
-**Status: pre-release / beta (v0.4.0).** Expect rough edges, and keep backups of anything that matters.
+**Status: beta (v0.4.0).** Expect rough edges, and keep backups of anything that matters.
 
 ## Features
 
