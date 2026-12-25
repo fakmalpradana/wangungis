@@ -67,16 +67,18 @@ fn clip_ring(h: HalfSpace, ring: &[Point3]) -> Vec<Point3> {
 }
 
 /// Where the plane runs across a face: the crossings of its rings, in order
-/// along the common line, taken in pairs.
+/// along the common line, taken in pairs. What only touches the plane from the
+/// removed side is not cut, so a corner on the plane counts as removed here.
 fn face_cut(h: HalfSpace, rings: &[Vec<Point3>]) -> Vec<(Point3, Point3)> {
     let mut at = Vec::new();
     for ring in rings {
         for (k, &a) in ring.iter().enumerate() {
             let b = ring[(k + 1) % ring.len()];
-            if visible(h, a) != visible(h, b)
+            let (ka, kb) = (depth_in(h, a) > CUT_ON_M, depth_in(h, b) > CUT_ON_M);
+            if ka != kb
                 && let Some((p, q)) = clip(h, a, b)
             {
-                at.push(if visible(h, a) { q } else { p });
+                at.push(if ka { q } else { p });
             }
         }
     }
@@ -111,7 +113,7 @@ fn basis(n: Vec3) -> (Vec3, Vec3) {
 }
 
 /// Even-odd: whether `q`, on the plane, is inside the closed `segments`.
-fn within(n: Vec3, segments: &[(Point3, Point3)], q: Point3) -> bool {
+pub(crate) fn within(n: Vec3, segments: &[(Point3, Point3)], q: Point3) -> bool {
     let (u, v) = basis(n);
     let mut inside = false;
     for &(a, b) in segments {
@@ -285,7 +287,7 @@ impl CutCell {
     }
 }
 
-fn closed(ring: &[Point3]) -> Vec<(Point3, Point3)> {
+pub(crate) fn closed(ring: &[Point3]) -> Vec<(Point3, Point3)> {
     (0..ring.len())
         .map(|k| (ring[k], ring[(k + 1) % ring.len()]))
         .collect()

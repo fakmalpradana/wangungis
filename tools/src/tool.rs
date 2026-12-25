@@ -216,6 +216,8 @@ enum State {
         /// The placed plane, as the scene had it last.
         shown: Option<SectionPlane>,
         lines: Vec<(Point3, Point3)>,
+        /// The last eye, to size the handle the same on screen.
+        eye: Option<Point3>,
     },
     Select {
         selected: Option<Target>,
@@ -1125,17 +1127,13 @@ fn plane_at(
         let p = ray.origin + dir * f.depth;
         Some((p, scene.face_normal(&f, p)?))
     });
-    let corner = hit
-        .as_ref()
-        .filter(|h| point_snap(h))
-        .map(|h| h.snap.position);
+    // Only a point the plane goes through: the marker shows what a click takes.
+    let hit = hit.filter(|h| {
+        point_snap(h) && on_face.is_none_or(|(p, n)| (h.snap.position - p).dot(n).abs() <= 1e-6)
+    });
+    let corner = hit.as_ref().map(|h| h.snap.position);
     let found = match on_face {
-        Some((p, n)) => Some((
-            corner
-                .filter(|c| (*c - p).dot(n).abs() <= 1e-6)
-                .unwrap_or(p),
-            n,
-        )),
+        Some((p, n)) => Some((corner.unwrap_or(p), n)),
         None => corner
             .or_else(|| ray_on_plane(&ray, &ground()))
             .map(|p| (p, Vec3::new(0.0, 0.0, 1.0))),
@@ -1152,7 +1150,13 @@ fn plane_at(
 }
 
 /// The plane as drawn: a square as wide as the model, and the handle.
-fn plane_lines(scene: &mut Scene, s: SectionPlane, aperture: Aperture) -> Vec<(Point3, Point3)> {
+/// `eye` is where it is seen from, to draw the handle as large as its reach.
+fn plane_lines(
+    scene: &mut Scene,
+    s: SectionPlane,
+    aperture: Aperture,
+    eye: Option<Point3>,
+) -> Vec<(Point3, Point3)> {
     let [x, y, z] = s.point;
     let [i, j, k] = s.normal;
     let (at, n) = (Point3::new(x, y, z), Vec3::new(i, j, k));
@@ -1180,7 +1184,8 @@ fn plane_lines(scene: &mut Scene, s: SectionPlane, aperture: Aperture) -> Vec<(P
     let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(a, b)| mid + u * (a * half) + v * (b * half));
     let mut lines: Vec<_> = (0..4).map(|c| (corners[c], corners[(c + 1) % 4])).collect();
-    let r = aperture.at(diag.max(1.0)) * 0.8;
+    let far = eye.map_or(diag.max(1.0), |e| (at - e).length());
+    let r = aperture.at(far) * 0.8;
     lines.extend([u, v, n].map(|a| (at - a * r, at + a * r)));
     lines
 }
@@ -1799,6 +1804,7 @@ impl Tool {
                 again: false,
                 shown: None,
                 lines: Vec::new(),
+                eye: None,
             },
             aperture,
         )
@@ -2513,6 +2519,22 @@ impl Tool {
         }
     }
 
+    /// Shows the plane that is there already when the Section tool is picked up,
+    /// seen from `eye`.
+    pub fn show_section(&mut self, scene: &mut Scene, seen_from: Option<Point3>) {
+        let aperture = self.aperture;
+        let State::Section {
+            shown, lines, eye, ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        *eye = seen_from;
+        *shown = scene.project().section().filter(|s| s.active);
+        *lines = shown.map_or_else(Vec::new, |s| plane_lines(scene, s, aperture, seen_from));
+        self.refresh_lines();
+    }
+
     /// [`Tool::carry_selection`] for a window or door: Move takes it over.
     pub fn carry_opening(&mut self, scene: &Scene, from: Option<OpeningRef>) {
         let Some(o) = from.and_then(|o| scene.opening_now(&o)) else {
@@ -2596,16 +2618,23 @@ impl Tool {
             if let State::Section {
                 holding,
                 again,
+                shown,
                 lines,
-                ..
+                eye,
             } = &mut self.state
             {
                 // Put a slid plane back; else let go of the placed one.
                 match holding.take() {
-                    Some(before) => scene.set_section(Some(before))?,
-                    None => *again = true,
+                    Some(before) => {
+                        scene.set_section(Some(before))?;
+                        *shown = Some(before);
+                        *lines = plane_lines(scene, before, self.aperture, *eye);
+                    }
+                    None => {
+                        *again = true;
+                        lines.clear();
+                    }
                 }
-                lines.clear();
                 self.preview.snap = None;
                 self.refresh_lines();
                 return Ok(());
@@ -4374,10 +4403,14 @@ impl Tool {
             again,
             shown,
             lines,
+            eye,
         } = &mut self.state
         else {
             unreachable!("dispatched on state")
         };
+        if let Input::Hover(ray) | Input::Click(ray) | Input::ClickAdd(ray) = &input {
+            *eye = Some(ray.origin);
+        }
         let placed = scene.project().section().filter(|s| s.active);
         let mut preview = None;
         match input {
@@ -4390,8 +4423,10 @@ impl Tool {
                 }
             }
             Input::Click(ray) | Input::ClickAdd(ray) => {
-                if let Some(before) = holding.take() {
+                if let Some(before) = *holding {
+                    // Still held when it cannot go there, so that Esc puts it back.
                     slide(scene, ray, aperture, before)?;
+                    *holding = None;
                 } else if placed.is_none() || *again {
                     if let Some(plane) = plane_at(scene, ray, aperture).0 {
                         scene.set_section(Some(plane))?;
@@ -4425,7 +4460,7 @@ impl Tool {
         *shown = scene.project().section().filter(|s| s.active);
         // A candidate, else the placed plane with its handle.
         let drawn = preview.or(shown.filter(|_| !*again || holding.is_some()));
-        *lines = drawn.map_or_else(Vec::new, |s| plane_lines(scene, s, aperture));
+        *lines = drawn.map_or_else(Vec::new, |s| plane_lines(scene, s, aperture, *eye));
         Ok(())
     }
 

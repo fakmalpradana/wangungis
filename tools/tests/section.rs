@@ -297,6 +297,64 @@ fn the_cut_outline_snaps_exactly_and_names_its_solid() {
 }
 
 #[test]
+fn a_solid_that_only_rests_on_the_plane_is_not_cut() {
+    let mut s = scene_at_utm();
+    add(&mut s, &[([10.0, 10.0, 0.0], [20.0, 16.0, 3.0])]);
+    s.set_section(Some(plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0])))
+        .unwrap();
+    assert!(s.cut_outline().is_empty());
+}
+
+#[test]
+fn a_face_in_the_plane_is_itself_from_any_angle() {
+    let mut s = scene_at_utm();
+    // The taller box is cut inside the lower one's roof.
+    add(
+        &mut s,
+        &[
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 5.0]),
+            ([2.0, 2.0, 0.0], [8.0, 8.0, 8.0]),
+        ],
+    );
+    s.set_section(Some(plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0])))
+        .unwrap();
+    for eye in [
+        [5.0, 5.0, 40.0],
+        [-15.0, 5.0, 12.0],
+        [-95.0, 5.0, 10.0],
+        [-395.0, 5.0, 9.0],
+    ] {
+        let f = s.pick_face(&ray(eye, [5.0, 5.0, 5.0])).unwrap();
+        assert!(
+            matches!(f.source.element, ElementRef::Face(_)),
+            "{eye:?}: {f:?}"
+        );
+    }
+}
+
+#[test]
+fn a_locked_axis_takes_its_length_from_a_cut_wall() {
+    let mut s = scene_at_utm();
+    add(&mut s, &[([10.0, 10.0, 0.0], [20.0, 16.0, 6.0])]);
+    let q = SnapQuery {
+        anchor: Some(Point3::new(0.0, 0.0, 0.0)),
+        lock: Some(inference::SnapLock::Axis(inference::Axis::X)),
+        ..query(
+            ray([15.0, -20.0, 12.0], [14.0, 10.0, 2.0]),
+            ApertureMode::Cone,
+        )
+    };
+    let whole = s.snap(&q).unwrap().snap;
+    assert_eq!(whole.kind, SnapKind::OnFace);
+    s.set_section(Some(plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0])))
+        .unwrap();
+    let cut = s.snap(&q).unwrap().snap;
+    assert_eq!(cut.kind, SnapKind::OnFace);
+    assert!((cut.position - whole.position).length() < 1e-9);
+    assert!((cut.position - Point3::new(14.0, 0.0, 0.0)).length() < 1e-9);
+}
+
+#[test]
 fn a_box_takes_what_shows_of_an_object() {
     let mut s = scene_at_utm();
     add(
@@ -436,6 +494,7 @@ fn a_placed_plane_slides_by_its_handle_and_by_typing() {
         .unwrap();
     assert!((z(&s) - 2.5).abs() < 0.2, "{}", z(&s));
     tool.handle(&mut s, Input::Cancel).unwrap();
+    assert!(!tool.preview().lines.is_empty(), "the plane still shows");
     assert!((z(&s) - 5.0).abs() < 1e-5);
     // Onto a point: the top corner, typed from there, then a second plane.
     tool.handle(&mut s, Input::Click(ray(eye, [x, y, h])))
@@ -448,6 +507,10 @@ fn a_placed_plane_slides_by_its_handle_and_by_typing() {
     assert!((z(&s) - 8.0).abs() < 1e-5);
     tool.handle(&mut s, Input::Cancel).unwrap();
     assert!(tool.busy());
+    // Picked up again, it shows the plane at once.
+    let mut again = Tool::section(0.01);
+    again.show_section(&mut s, None);
+    assert!(again.busy() && !again.preview().lines.is_empty());
     tool.handle(&mut s, Input::Cancel).unwrap();
     assert!(!tool.busy());
     let wall = ray([-30.0, 5.0, 3.0], [0.0, 5.0, 3.0]);

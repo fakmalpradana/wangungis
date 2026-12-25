@@ -1339,6 +1339,9 @@ impl App {
         self.apply_part_settings();
         self.tool.carry_selection(&self.scene, picked);
         self.tool.carry_opening(&self.scene, opening);
+        let [x, y, z] = self.orbit.eye();
+        self.tool
+            .show_section(&mut self.scene, Some(Point3::new(x, y, z)));
         self.tool.set_unit(self.unit);
         self.tool.set_paint(self.paint.clone());
         self.typed.clear();

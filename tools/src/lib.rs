@@ -1550,7 +1550,8 @@ impl Scene {
     }
 
     /// The unit normal of the face `hit` names, project-local; `at` tells the
-    /// placements of a component apart. `None` for a cut fill.
+    /// placements of a component apart. Its sign is not to be relied on: a mirrored
+    /// placement turns it. `None` for a cut fill.
     pub(crate) fn face_normal(&self, hit: &FaceHit, at: Point3) -> Option<Vec3> {
         let inference::ElementRef::Face(id) = hit.source.element else {
             return None;
@@ -1566,15 +1567,19 @@ impl Scene {
         doc.expanded_def_placements(doc.instance_def(inst)?)
             .into_iter()
             .filter(|(m, _)| *m == hit.source.object)
-            .find_map(|(_, local)| {
+            .filter_map(|(_, local)| {
                 let t = local.then(&pose);
                 let ring: Vec<_> = object
                     .loop_positions(face.outer_loop)
                     .map(|p| t.apply_point(p))
                     .collect();
                 let n = section::newell(&ring)?;
-                ((at - ring[0]).dot(n).abs() <= 1e-3).then_some(n)
+                let near = (at - ring[0]).dot(n).abs() <= 1e-3;
+                // Another placement's plane may run through `at` too.
+                near.then(|| (section::within(n, &section::closed(&ring), at), n))
             })
+            .max_by_key(|(on, _)| *on)
+            .map(|(_, n)| n)
     }
 
     /// Places, moves or removes the section plane. View state: no undo step.
@@ -1980,7 +1985,12 @@ impl Scene {
                     .sketch_region_source
                     .is_some_and(|s| s.0 == SketchId::default())
                 {
-                    return None;
+                    if !locked {
+                        return None;
+                    }
+                    // Only a point to project on the locked line, nobody's face.
+                    snap.sketch_region_source = None;
+                    return Some(snap);
                 }
                 if snap.source.is_none()
                     && snap.sketch_source.is_none()
@@ -2225,8 +2235,13 @@ impl Scene {
             }
         });
         let targets = geometry || self.face_policy.faces_are_targets();
-        // A face lying in the plane is itself, not the fill.
-        let beyond = best.is_none_or(|b| b.depth > from + 2.0 * section::CUT_ON_M);
+        // A face lying in the plane is itself, not the fill: measured across the
+        // plane, as a low ray takes a long way through the tolerance.
+        let beyond = best.is_none_or(|b| {
+            cut.is_none_or(|(_, n)| {
+                (b.depth - from) * ray.direction.dot(n) > 2.0 * section::CUT_ON_M
+            })
+        });
         if let Some((o, n)) = cut
             && from > 0.0
             && targets
