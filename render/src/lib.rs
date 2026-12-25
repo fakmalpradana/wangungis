@@ -2103,23 +2103,6 @@ impl Renderer {
         calls
     }
 
-    fn draw_clouds(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
-        let mut calls = 0;
-        if !self.cloud_draws.is_empty() {
-            pass.set_pipeline(&self.cloud);
-        }
-        for d in &self.cloud_draws {
-            let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
-                continue;
-            };
-            pass.set_bind_group(0, &c.bg, &[]);
-            pass.set_vertex_buffer(0, c.vb.slice(..));
-            pass.draw(0..4, 0..d.count.min(c.n));
-            calls += 1;
-        }
-        calls
-    }
-
     /// Records the draws: per tile the faces, one per image, and the edges; then one per overlay
     /// group; empty buffers, and tiles and layers out of view, are skipped. Returns the number of draw calls issued.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
