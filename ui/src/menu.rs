@@ -5,6 +5,7 @@
 
 use eframe::egui;
 use wangungis_i18n::{Lang, t};
+use wangungis_render::FaceStyle;
 
 /// Fixed text in both languages, so that anyone can find it.
 pub const LANG_MENU: &str = "Bahasa / Language";
@@ -44,6 +45,8 @@ pub enum Action {
     View(usize),
     /// Parallel projection, or perspective: a checked pair.
     Parallel(bool),
+    /// How faces are drawn and picked: one of four checked entries.
+    Style(FaceStyle),
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
     ResetToolbar,
@@ -105,6 +108,7 @@ impl Action {
         .chain((0..=3).map(ShowLod))
         .chain(THEMES.map(|(choice, _)| SetTheme(choice)))
         .chain([false, true].map(Parallel))
+        .chain(STYLES.map(|(style, _)| Style(style)))
         .chain(Lang::ALL.into_iter().map(SetLang))
         .collect()
     }
@@ -140,6 +144,14 @@ impl Accel {
         }
     }
 }
+
+/// The View menu's face style group, with each entry's catalog key.
+const STYLES: [(FaceStyle, &str); 4] = [
+    (FaceStyle::Shaded, "view.style_shaded"),
+    (FaceStyle::Textured, "view.style_textured"),
+    (FaceStyle::XRay, "view.style_xray"),
+    (FaceStyle::Wireframe, "view.style_wireframe"),
+];
 
 /// The View menu's theme group, with each entry's catalog key.
 const THEMES: [(egui::ThemePreference, &str); 3] = [
@@ -257,6 +269,8 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         I(Item::new(Action::Parallel(false), "view.perspective")),
         I(Item::new(Action::Parallel(true), "view.parallel")),
     ]);
+    view.push(Sep);
+    view.extend(STYLES.map(|(style, key)| I(Item::new(Action::Style(style), key))));
     view.extend([
         Sep,
         I(Item::new(Action::ShowLod(1), "menu.show_lod1")),
@@ -343,6 +357,8 @@ pub struct Enabled {
     pub theme: egui::ThemePreference,
     /// Which projection is checked.
     pub parallel: bool,
+    /// Which face style is checked.
+    pub face_style: FaceStyle,
 }
 
 impl Enabled {
@@ -412,6 +428,13 @@ pub fn show(ui: &mut egui::Ui, on: Enabled) -> Option<Action> {
 fn item(ui: &mut egui::Ui, it: &Item, on: Enabled) -> Option<Action> {
     if let Action::SetTheme(choice) = it.action {
         let clicked = ui.radio(on.theme == choice, t(it.label)).clicked();
+        return clicked.then(|| {
+            ui.close();
+            it.action
+        });
+    }
+    if let Action::Style(style) = it.action {
+        let clicked = ui.radio(on.face_style == style, t(it.label)).clicked();
         return clicked.then(|| {
             ui.close();
             it.action
@@ -540,6 +563,7 @@ mod native {
         themes: Vec<(egui::ThemePreference, CheckMenuItem)>,
         /// The projection pair, by whether it is the parallel one.
         projections: Vec<(bool, CheckMenuItem)>,
+        styles: Vec<(FaceStyle, CheckMenuItem)>,
         on: Option<Enabled>,
         shown: Lang,
         /// Menu clicks, filled by muda's handler.
@@ -564,6 +588,7 @@ mod native {
                 langs: Vec::new(),
                 themes: Vec::new(),
                 projections: Vec::new(),
+                styles: Vec::new(),
                 on: None,
                 shown: wangungis_i18n::current(),
                 queue: Arc::default(),
@@ -583,6 +608,18 @@ mod native {
                                 CheckMenuItem::with_id(action.id(), t(label), true, false, None);
                             let appended = sub.append(&c);
                             b.themes.push((*choice, c));
+                            appended
+                        }
+                        Entry::Item(Item {
+                            action: action @ Action::Style(style),
+                            label,
+                            ..
+                        }) => {
+                            let c =
+                                CheckMenuItem::with_id(action.id(), t(label), true, false, None);
+                            let appended = sub.append(&c);
+                            b.styles.push((*style, c.clone()));
+                            b.texts.push((Text::Check(c), label));
                             appended
                         }
                         Entry::Item(it) if matches!(it.action, Action::Parallel(_)) => {
@@ -749,6 +786,11 @@ mod native {
             for (parallel, c) in &b.projections {
                 if c.is_checked() != (*parallel == on.parallel) {
                     c.set_checked(*parallel == on.parallel);
+                }
+            }
+            for (style, c) in &b.styles {
+                if c.is_checked() != (*style == on.face_style) {
+                    c.set_checked(*style == on.face_style);
                 }
             }
             for (l, c) in &b.langs {

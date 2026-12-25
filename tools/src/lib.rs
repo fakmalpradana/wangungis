@@ -35,8 +35,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use inference::{
-    ApertureMode, Axis, InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock,
-    SnapQuery, SnapSource, rank_distance_bucket,
+    ApertureMode, Axis, FacePolicy, InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind,
+    SnapLock, SnapQuery, SnapSource, rank_distance_bucket,
 };
 use kernel::{
     AttrValue, Document, ImportAttrTarget, ImportNode, ImportScene, KernelOp, Material, MeshExtra,
@@ -1229,6 +1229,8 @@ pub struct Scene {
     cells: BTreeMap<TileKey, Cells>,
     /// No geometry: answers pure-direction snaps (project axes, axis locks).
     base: InferenceScene,
+    /// The view's face style, as every cell's scene gets it.
+    face_policy: FacePolicy,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// A cloud changed place since [`Scene::take_clouds_moved`] last asked.
@@ -1463,6 +1465,7 @@ impl Scene {
             project,
             cells: BTreeMap::new(),
             base: InferenceScene::new(),
+            face_policy: FacePolicy::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             clouds_moved: false,
@@ -1474,6 +1477,17 @@ impl Scene {
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// Whether faces hide what is behind them, and whether they can be picked:
+    /// Hew's rule per cell, and the same across cells. Indexes stay as they are.
+    pub fn set_face_policy(&mut self, policy: FacePolicy) {
+        self.face_policy = policy;
+        for cell in self.cells.values_mut().flat_map(Cells::values_mut) {
+            if let Some(scene) = &mut cell.scene {
+                scene.set_face_policy(policy);
+            }
+        }
     }
 
     /// Tiles changed since the last call, for the renderer to rebuild.
@@ -1688,6 +1702,7 @@ impl Scene {
         spread: [f64; 2],
         mut visit: impl FnMut(TileKey, &InferenceScene),
     ) {
+        let policy = self.face_policy;
         for key in self.tiles_near(ray, spread) {
             let doc = &self.project.tiles[&key];
             let origin = offset(ray.origin, key.center());
@@ -1695,7 +1710,9 @@ impl Scene {
             for cell in cells.values_mut() {
                 if cell.near(origin, ray.direction, spread) {
                     if cell.scene.is_none() {
-                        cell.scene = Some(build_cell(doc, cell));
+                        let mut scene = build_cell(doc, cell);
+                        scene.set_face_policy(policy);
+                        cell.scene = Some(scene);
                     }
                     visit(key, cell.scene.as_ref().expect("just built"));
                 }
@@ -1931,6 +1948,9 @@ impl Scene {
     // ponytail: sketch regions do not occlude across cells; they are flat
     // drawings on the way to becoming solids.
     fn is_occluded(&mut self, eye: Point3, point: Point3) -> bool {
+        if !self.face_policy.occludes() {
+            return false;
+        }
         let to = point - eye;
         let dist = to.length();
         let Ok(direction) = to.normalized() else {
@@ -1940,18 +1960,24 @@ impl Scene {
             origin: eye,
             direction,
         };
-        self.nearest_face(&ray)
+        self.nearest_face(&ray, false)
             .is_some_and(|f| f.depth < dist - (1e-6 * dist).max(1e-3))
     }
 
-    fn nearest_face(&mut self, ray: &PickRay) -> Option<FaceHit> {
+    /// `geometry`: also the faces that are no pick targets.
+    fn nearest_face(&mut self, ray: &PickRay, geometry: bool) -> Option<FaceHit> {
         let mut best: Option<FaceHit> = None;
         self.for_cells_near(ray, [0.0, 0.0], |key, scene| {
             let local = PickRay {
                 origin: offset(ray.origin, key.center()),
                 direction: ray.direction,
             };
-            if let Some((source, depth)) = scene.pick_face(&local)
+            let hit = if geometry {
+                scene.pick_face_geometry_from(&local, &|_| None)
+            } else {
+                scene.pick_face(&local)
+            };
+            if let Some((source, depth)) = hit
                 && best.is_none_or(|b| depth < b.depth)
             {
                 best = Some(FaceHit {
@@ -1964,13 +1990,24 @@ impl Scene {
         best
     }
 
+    /// How far along a project-local ray the nearest solid face is, whether or
+    /// not faces can be picked: for the camera, which zooms towards it.
+    pub fn surface_depth(&mut self, ray: &PickRay) -> Option<f64> {
+        let unit = PickRay {
+            origin: ray.origin,
+            direction: ray.direction.normalized().ok()?,
+        };
+        self.nearest_face(&unit, true).map(|f| f.depth)
+    }
+
     /// The nearest solid face under a project-local ray, whatever it belongs to.
+    /// `None` while faces are no targets ([`FacePolicy::Absent`]).
     pub fn pick_face(&mut self, ray: &PickRay) -> Option<FaceHit> {
         let unit = PickRay {
             origin: ray.origin,
             direction: ray.direction.normalized().ok()?,
         };
-        self.nearest_face(&unit)
+        self.nearest_face(&unit, false)
     }
 
     /// [`Scene::pick_face`], when that face may be edited now. A face that may

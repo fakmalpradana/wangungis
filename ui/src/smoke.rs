@@ -7435,3 +7435,40 @@ fn drawing_and_box_select_work_in_a_parallel_view() {
     d.frame(vec![]);
     assert!(!d.app.orbit.parallel);
 }
+
+/// View > face style: drawn and picked that way, also in the next project.
+#[test]
+fn face_styles_change_what_is_drawn_and_picked() {
+    use wangungis_render::FaceStyle;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    draw_a_box(&mut d);
+    let down = || PickRay {
+        origin: Point3::new(4.0, 4.0, 50.0),
+        direction: Vec3::new(0.0, 0.0, -1.0),
+    };
+    for (style, pickable) in [
+        (FaceStyle::Wireframe, false),
+        (FaceStyle::XRay, true),
+        (FaceStyle::Shaded, true),
+        (FaceStyle::Textured, true),
+    ] {
+        d.app.apply(&ctx, Action::Style(style));
+        d.frame(vec![]);
+        assert_eq!(d.app.menu_state(&ctx).face_style, style);
+        assert_eq!(d.app.scene.pick_face(&down()).is_some(), pickable);
+    }
+
+    let filled = d.pixels().2;
+    d.app.apply(&ctx, Action::Style(FaceStyle::Wireframe));
+    d.frame(vec![]);
+    assert!(d.pixels().2 != filled, "no faces drawn");
+    // Another project's scene gets the style too.
+    let project = Project::open(&d.app.scene.project().save()).unwrap();
+    d.app.adopt(Scene::new(project));
+    d.frame(vec![]);
+    assert_eq!(d.app.menu_state(&ctx).face_style, FaceStyle::Wireframe);
+    assert!(d.app.scene.pick_face(&down()).is_none());
+    assert!(d.app.scene.surface_depth(&down()).is_some());
+}

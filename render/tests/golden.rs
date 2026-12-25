@@ -14,8 +14,8 @@ use kernel::{
 };
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, class_color};
 use wangungis_render::{
-    Camera, DEPTH_FORMAT, LayerMesh, LayerPolygon, OverlayLines, Projection, Renderer, TileMesh,
-    ViewColors,
+    Camera, DEPTH_FORMAT, FaceStyle, LayerMesh, LayerPolygon, OverlayLines, Projection, Renderer,
+    TileMesh, ViewColors,
 };
 use wangungis_scene::project::Project;
 
@@ -1553,4 +1553,98 @@ fn from_the_top_in_parallel_walls_are_only_lines() {
     parallel.near = 0.5;
     let (colours, ..) = shown(&render(&dq, &[([0.0; 3], &doc)], &parallel).0);
     assert!(colours > 1, "perspective shows walls: {colours}");
+}
+
+/// A box with an image on its south wall, and behind it a red one.
+fn styled_boxes(textured: bool) -> Document {
+    let mut material = textured_material(quadrants(), Rgba8::rgb(255, 255, 255));
+    if !textured {
+        material.texture = None;
+    }
+    let upright = UvFrame::new(
+        Vec3::new(0.5, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -0.5),
+        0.0,
+        0.0,
+    );
+    let mut doc = box_with(material, Some(upright));
+    let behind = add_box(&mut doc, 1.0, 7.0);
+    let red = doc.add_material(Material::solid("Red", Rgba8::rgb(200, 0, 0)));
+    for face in doc
+        .object(behind)
+        .unwrap()
+        .faces()
+        .keys()
+        .collect::<Vec<_>>()
+    {
+        doc.paint_face(behind, face, Some(red)).unwrap();
+    }
+    doc
+}
+
+fn pixels_where(px: &[u8], test: impl Fn(&[u8]) -> bool) -> usize {
+    px.chunks(4).filter(|p| test(p)).count()
+}
+
+/// One renderer through the four styles and back: nothing is uploaded again.
+#[test]
+fn every_face_style_draws_its_own_way() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let cam = camera([0.0; 3]);
+    let upload = |doc: &Document| {
+        let mut r = Renderer::new(&dq.0, FORMAT);
+        r.add_tile(
+            &dq.0,
+            &dq.1,
+            [0.0; 3],
+            &TileMesh::from_document(doc).unwrap(),
+        );
+        r
+    };
+    let mut r = upload(&styled_boxes(true));
+    let mut styled = |style| {
+        r.set_face_style(style);
+        let shot = shoot(&dq, &mut r, &cam);
+        assert_eq!(r.images_decoded(), 1, "{style:?}");
+        shot
+    };
+    let (textured, draws) = styled(FaceStyle::Textured);
+    let (shaded, shaded_draws) = styled(FaceStyle::Shaded);
+    let (xray, xray_draws) = styled(FaceStyle::XRay);
+    let (wire, wire_draws) = styled(FaceStyle::Wireframe);
+    let (again, _) = styled(FaceStyle::Textured);
+    assert!(textured == again);
+    assert_eq!((draws, shaded_draws, xray_draws, wire_draws), (3, 3, 3, 1));
+
+    // The image shows textured only; shaded is the box that never had one.
+    assert_eq!(wall_squares(&textured, 0.0), "bwrg");
+    assert_eq!(wall_squares(&shaded, 0.0), "wwww");
+    let (bare, _) = shoot(&dq, &mut upload(&styled_boxes(false)), &cam);
+    assert!(shaded == bare, "exactly as a face without an image");
+
+    // X-ray: the red box shows through the near one, and hidden edges with it.
+    let dark = |p: &[u8]| p[0] < 100 && p[1] < 100 && p[2] < 100;
+    let reddish = |p: &[u8]| p[0] > p[1].saturating_add(20) && p[0] > p[2].saturating_add(20);
+    assert!(pixels_where(&xray, reddish) > pixels_where(&shaded, reddish) + 300);
+    assert!(pixels_where(&xray, dark) > pixels_where(&shaded, dark) + 100);
+    assert!(coverage(&xray) > coverage(&wire) + 0.1);
+
+    // Wireframe: lines and nothing else, hidden ones too.
+    let line = |p: &[u8]| p[..3] == [26, 26, 26];
+    let blank = |p: &[u8]| p[..3] == [255, 255, 255];
+    assert_eq!(pixels_where(&wire, |p| !line(p) && !blank(p)), 0);
+    assert!(pixels_where(&wire, line) > pixels_where(&shaded, line) + 100);
+
+    // On a dark theme the wireframe takes the light line color.
+    r.set_colors(ViewColors {
+        background: [0.12, 0.13, 0.15],
+        line: [0.45, 0.46, 0.48],
+    });
+    r.set_face_style(FaceStyle::Wireframe);
+    let clear = r.clear_color();
+    let (night, draws) = shoot_on(&dq, &mut r, &cam, clear);
+    assert_eq!(draws, 1);
+    assert_eq!(pixels_where(&night, line), 0);
+    assert!(pixels_where(&night, |p| p[..3] == [115, 117, 122]) > 100);
 }
