@@ -43,7 +43,7 @@ use wangungis_pointcloud::{
     MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, class_color,
     needs_reprojection, saved_clouds_path,
 };
-use wangungis_render::{DEPTH_FORMAT, FaceStyle, OverlayLines, Projection, Renderer, TileMesh};
+use wangungis_render::{FaceStyle, OverlayLines, Projection, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
@@ -96,6 +96,15 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // A stencil beside 32-bit depth, where the GPU has one: cut solids are filled.
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        let base = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut wanted = base(adapter);
+            wanted.required_features |= adapter.features() & wgpu::Features::DEPTH32FLOAT_STENCIL8;
+            wanted
+        });
+    }
     // Tests have the stand-in `Bar`, which has no hook.
     #[cfg(all(target_os = "windows", not(test)))]
     bar.hook(&mut options);
@@ -323,6 +332,8 @@ struct App {
     error: Option<String>,
     /// What just succeeded, until the next input replaces it.
     notice: Option<String>,
+    /// This GPU cannot fill a cut, and the user has been told.
+    no_fill_told: bool,
     /// `None`: autosave is off, as when the home folder is unknown.
     autosave: Option<PathBuf>,
     /// When the last autosave ran, and whether anything changed since.
@@ -456,6 +467,7 @@ impl App {
             ctrl_chord: false,
             error: None,
             notice: None,
+            no_fill_told: false,
             autosave: None,
             autosaved_at: 0.0,
             autosave_stale: false,
@@ -2379,8 +2391,11 @@ impl App {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
         );
-        let depth = tex(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)
-            .create_view(&Default::default());
+        let depth = tex(
+            self.renderer.depth_format(),
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        )
+        .create_view(&Default::default());
         let cv = color.create_view(&Default::default());
         let mut egui_renderer = self.rs.renderer.write();
         let id = match &self.view {
@@ -2412,6 +2427,12 @@ impl App {
             self.orbit.cover(lo, hi);
         }
         let cam = self.orbit.camera(size[0] as f32 / size[1] as f32);
+        let section = self.scene.project().section();
+        self.renderer.set_section(section);
+        if section.is_some_and(|s| s.active) && !self.renderer.can_fill() && !self.no_fill_told {
+            self.no_fill_told = true;
+            self.notice = Some(t("status.no_section_fill").into());
+        }
         self.update_clouds(&cam, size);
         let Some(v) = &self.view else { return };
         self.renderer.prepare(&self.rs.queue, &cam);
@@ -2429,14 +2450,7 @@ impl App {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &v.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
+                depth_stencil_attachment: Some(self.renderer.depth_attachment(&v.depth)),
                 ..Default::default()
             });
             self.renderer.draw(&mut pass);

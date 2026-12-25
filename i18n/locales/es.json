@@ -263,6 +263,7 @@
   "status.editing": "Editando: {0}",
   "status.guide_made": "Guía creada: una línea rosa, el ajuste se pega a ella.",
   "status.box_one_tile": "Solo se seleccionaron los objetos de una tesela; los de otras teselas quedaron fuera.",
+  "status.no_section_fill": "Esta GPU no puede rellenar el corte: el modelo se sigue cortando, sin relleno.",
   "status.exported": "Exportado a {0}",
   "status.exported_3dtiles": "Se exportaron {1} teselas como 3D Tiles a {0}",
   "status.exported_skipped": "Exportado a {0}. Se omitieron {1} sólidos por estar abiertos o colapsar en la cuadrícula de 1 mm.",

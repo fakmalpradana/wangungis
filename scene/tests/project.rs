@@ -9,7 +9,9 @@ use std::io::{Cursor, Read, Write};
 
 use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, ObjectId, Plane, Point3, Vec3};
 use proptest::prelude::*;
-use wangungis_scene::project::{MANIFEST, Project, ProjectError, TileKey, horizontal_reach};
+use wangungis_scene::project::{
+    MANIFEST, Project, ProjectError, Section, TileKey, horizontal_reach,
+};
 use wangungis_scene::{KERNEL_FRAME_BOUND_M, NS, ProjectOrigin};
 
 const MM: f64 = 1e-3;
@@ -450,4 +452,72 @@ fn split_keeps_paint() {
         })
         .collect();
     assert_eq!(colors, vec![kernel::Rgba8::rgb(200, 0, 0)]);
+}
+
+/// The section plane lives in Hew's own field of every tile, tile-local, and a
+/// project without one saves as before.
+#[test]
+fn section_plane_round_trips_through_every_tile() {
+    let mut doc = Document::new();
+    add_box(&mut doc, 0.0, 0.0, 5.0, 4.0, 1);
+    add_box(&mut doc, 3_000.0, -2_000.0, 5.0, 4.0, 2);
+    let mut p = Project::from_document(doc).unwrap();
+    assert_eq!(p.section(), None);
+    let plain = p.save();
+
+    let plane = Section {
+        point: [1_234.5, -678.25, 1.5],
+        normal: [0.6, 0.0, 0.8],
+        active: false,
+    };
+    p.set_section(Some(plane)).unwrap();
+    // A tile made afterwards, holding something so that it is saved.
+    let key = TileKey { i: -4, j: 1 };
+    add_box(p.tile_mut(key).unwrap(), 0.0, 0.0, 2.0, 2.0, 3);
+    let bytes = p.save();
+    let q = Project::open(&bytes).unwrap();
+    assert_eq!(q.section(), Some(plane));
+    assert!(q.tiles.len() >= 3);
+    for (k, d) in &q.tiles {
+        let s = d.section_plane().expect("every tile has the plane");
+        let c = k.center();
+        assert_eq!(
+            [s.origin.x + c[0], s.origin.y + c[1], s.origin.z + c[2]],
+            plane.point
+        );
+        assert!(!s.active);
+    }
+    assert_eq!(q.save(), bytes, "resave is byte-identical");
+
+    p.set_section(None).unwrap();
+    p.tiles.remove(&key);
+    assert_eq!(p.save(), plain, "removed: as if it was never there");
+}
+
+#[test]
+fn section_plane_of_a_one_tile_project_is_a_plain_hew() {
+    let mut p = Project::new(Some(UTM49S)).unwrap();
+    add_box(p.tile_mut(TileKey::ORIGIN).unwrap(), 0.0, 0.0, 5.0, 4.0, 1);
+    let plane = Section {
+        // Not on the storage grid: rounded once, then stable.
+        point: [0.1, 0.2, 0.3],
+        normal: [0.0, 0.0, -1.0],
+        active: true,
+    };
+    let bad = Section {
+        normal: [0.0, 0.0, 2.0],
+        ..plane
+    };
+    assert!(p.set_section(Some(bad)).is_err());
+    assert_eq!(p.section(), None);
+    p.set_section(Some(plane)).unwrap();
+    let got = p.section().unwrap();
+    assert!((0..3).all(|k| (got.point[k] - plane.point[k]).abs() < 1e-6));
+    let bytes = p.save();
+    assert!(!Project::is_container(&bytes));
+    let stored = Document::load(&bytes).unwrap().section_plane().unwrap();
+    assert_eq!(stored.normal, Vec3::new(0.0, 0.0, -1.0), "Hew reads it");
+    let q = Project::open(&bytes).unwrap();
+    assert_eq!(q.section(), Some(got));
+    assert_eq!(q.save(), bytes);
 }

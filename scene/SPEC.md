@@ -58,6 +58,7 @@ Satu kota = `Project { origin, tiles }`. Satu tile = satu `Document` Hew, beruku
 - `Project::save()`: proyek satu tile disimpan sebagai `.hew` biasa. Selain itu disimpan sebagai wadah zip byte-stable berisi `wangungis-project.json` + `tiles/<i>_<j>.hew`.
 - `horizontal_reach(doc)`: jarak horizontal vertex world terjauh (objek dan geometri instance) dari origin dokumen.
 - `ProjectError { Origin, Kernel, Container, TooFar }`.
+- `Project::section()` dan `set_section(Option<Section>)`: satu bidang potong per proyek. `Section { point, normal, active }` dalam `f64` lokal-proyek; `normal` satuan dan menunjuk ke sisi yang dibuang (sama seperti `SectionPlaneState` Hew). Disimpan lewat `Document::set_section_plane` di setiap tile, dalam koordinat lokal tile; tile yang dibuat sesudahnya mendapatkannya saat `save`. Saat membuka, bidang tile pertama menurut urutan nomor tile dipakai dan sisanya diabaikan. Titik dibulatkan ke kisi 2⁻²⁰ m (sekitar 1 µm) agar pindah ke koordinat tile dan kembali bersifat eksak, sehingga simpan ulang menghasilkan byte yang sama. Normal yang tidak satuan atau nilai tidak finite ditolak tanpa mengubah apa pun. Tidak masuk undo. Proyek tanpa bidang potong tersimpan sama seperti sebelumnya.
 
 Invariant (diuji di `tests/project.rs`):
 - Setelah dipecah, setiap objek muncul tepat satu kali, di tile milik jangkarnya, dengan posisi world bergeser ≤ 1 mm dan atribut tetap (property test, kotak acak ±5 km).

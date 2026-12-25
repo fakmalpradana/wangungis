@@ -10,12 +10,13 @@
 //! Projects of two or more tiles are saved as a byte-stable zip holding
 //! [`MANIFEST`] plus `tiles/<i>_<j>.hew`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use kernel::{
     AttrTarget, AttrValue, ComponentId, Document, EntityRef, InsertOptions, NodeId, Point3,
-    Transform, Vec3,
+    SectionPlaneState, Transform, Vec3,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,9 @@ const VERSION: u32 = 1;
 const KEY_TILE: &str = "tile";
 /// Transient marker: a moved root was user-hidden (see `copy_to_tile`).
 const KEY_HIDDEN: &str = "split-hidden";
+/// Steps per metre of a stored section point (about 1 µm): coarse enough that
+/// moving it into a tile frame and back is exact, so a resave is byte-identical.
+const SECTION_GRID: f64 = (1u32 << 20) as f64;
 /// Manifest origin vs a tile's own stored origin.
 const ORIGIN_MATCH_M: f64 = 1e-3;
 
@@ -99,12 +103,58 @@ fn container(msg: impl Into<String>) -> ProjectError {
     ProjectError::Container(msg.into())
 }
 
+/// The project's one section plane, project-local. `normal` is unit length and
+/// points at the side the cut removes (Hew's `SectionPlaneState`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Section {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    /// A plane that is off keeps its place.
+    pub active: bool,
+}
+
+impl Section {
+    /// The plane as Hew keeps it in the document of tile `key`.
+    fn in_tile(self, key: TileKey) -> SectionPlaneState {
+        let c = key.center();
+        let [x, y, z]: [f64; 3] = std::array::from_fn(|k| self.point[k] - c[k]);
+        let [i, j, l] = self.normal;
+        SectionPlaneState {
+            origin: Point3::new(x, y, z),
+            normal: Vec3::new(i, j, l),
+            active: self.active,
+        }
+    }
+
+    /// The plane stored in the document of tile `key`.
+    fn of_tile(doc: &Document, key: TileKey) -> Option<Self> {
+        let (s, c) = (doc.section_plane()?, key.center());
+        Some(Section {
+            point: [s.origin.x + c[0], s.origin.y + c[1], s.origin.z + c[2]],
+            normal: [s.normal.x, s.normal.y, s.normal.z],
+            active: s.active,
+        })
+    }
+}
+
+/// Puts `section` in the document of tile `key`, or takes it out.
+fn stamp(doc: &mut Document, key: TileKey, section: Option<Section>) -> Result<(), ProjectError> {
+    match section {
+        Some(s) => doc.set_section_plane(s.in_tile(key)).map_err(kernel),
+        None => {
+            doc.clear_section_plane();
+            Ok(())
+        }
+    }
+}
+
 /// A city as kernel tiles. Tile documents hold geometry relative to their
 /// own center; [`TileKey::center`] places them in the project.
 #[derive(Debug)]
 pub struct Project {
     pub origin: Option<ProjectOrigin>,
     pub tiles: BTreeMap<TileKey, Document>,
+    section: Option<Section>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -359,6 +409,8 @@ impl Project {
     /// Every point must lie within the project bound.
     pub fn from_document(mut doc: Document) -> Result<Self, ProjectError> {
         let origin = ProjectOrigin::read(&doc)?;
+        // Read before the split: the new tiles do not carry it.
+        let section = Section::of_tile(&doc, TileKey::ORIGIN);
         let mut moves: BTreeMap<TileKey, Vec<NodeId>> = BTreeMap::new();
         let mut reach = 0.0f64;
         for node in doc.top_level_nodes() {
@@ -393,7 +445,12 @@ impl Project {
                 *tile = Document::load(&tile.save()).map_err(kernel)?;
             }
         }
-        let p = Project { origin, tiles };
+        let mut p = Project {
+            origin,
+            tiles,
+            section: None,
+        };
+        p.set_section(section)?;
         p.check_reach()?;
         Ok(p)
     }
@@ -403,7 +460,32 @@ impl Project {
         Ok(Project {
             origin,
             tiles: BTreeMap::from([(TileKey::ORIGIN, new_tile(TileKey::ORIGIN, origin)?)]),
+            section: None,
         })
+    }
+
+    pub fn section(&self) -> Option<Section> {
+        self.section
+    }
+
+    /// Places, moves or removes the section plane, in every tile. View state:
+    /// no undo. The point is rounded to about 1 µm. Refuses, changing nothing,
+    /// a normal that is not unit length or a value that is not finite.
+    pub fn set_section(&mut self, section: Option<Section>) -> Result<(), ProjectError> {
+        let section = section.map(|s| Section {
+            // Plus zero: a negative zero would not survive the way into a tile and back.
+            point: s
+                .point
+                .map(|v| (v * SECTION_GRID).round() / SECTION_GRID + 0.0),
+            ..s
+        });
+        // A plane Hew refuses, it refuses for every tile: try one that is not kept.
+        stamp(&mut Document::new(), TileKey::ORIGIN, section)?;
+        for (key, doc) in &mut self.tiles {
+            stamp(doc, *key, section)?;
+        }
+        self.section = section;
+        Ok(())
     }
 
     /// The document of tile `key`, created empty when the project has none yet.
@@ -454,8 +536,17 @@ impl Project {
     /// Byte-stable: the same project saves to the same bytes. A group or
     /// component open for editing saves as if closed.
     pub fn save(&self) -> Vec<u8> {
+        // A tile made after the plane was set gets it here.
+        let stored = |key: TileKey, doc: &Document| {
+            let want = self.section.map(|s| s.in_tile(key));
+            let mut doc = Cow::Borrowed(doc);
+            if doc.section_plane() != want {
+                stamp(doc.to_mut(), key, self.section).expect("checked by set_section");
+            }
+            doc.save_for_persistence()
+        };
         if let Some(doc) = self.single() {
-            return doc.save_for_persistence();
+            return stored(TileKey::ORIGIN, doc);
         }
         let manifest = Manifest {
             format: FORMAT.into(),
@@ -486,7 +577,7 @@ impl Project {
             &serde_json::to_vec_pretty(&manifest).expect("manifest serializes"),
         );
         for (key, doc) in self.occupied() {
-            add(&key.file(), &doc.save_for_persistence());
+            add(&key.file(), &stored(*key, doc));
         }
         zip.finish().expect("in-memory zip").into_inner()
     }
@@ -546,7 +637,12 @@ impl Project {
                 return Err(container(format!("tile {key:?} listed twice")));
             }
         }
-        let p = Project { origin, tiles };
+        let section = tiles.iter().find_map(|(k, d)| Section::of_tile(d, *k));
+        let p = Project {
+            origin,
+            tiles,
+            section,
+        };
         p.check_reach()?;
         Ok(p)
     }

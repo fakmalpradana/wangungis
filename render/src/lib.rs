@@ -16,33 +16,74 @@ use image::RgbaImage;
 use wangungis_pointcloud::{
     CLASS_COLORS, ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, box_in_view,
 };
+pub use wangungis_scene::project::Section;
 use wangungis_scene::project::{def_placements_shown, node_visible};
 use wgpu::util::DeviceExt;
 
-pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// How far past the section plane, on the removed side, a fragment still draws:
+/// a face lying in the plane stays visible. Drawing only, not a tolerance. Its half
+/// again is in `fs_count`.
+const CUT_BIAS_M: f64 = 1e-3;
+/// The color of a cut solid.
+const CUT_FILL: [f32; 3] = [0.62, 0.36, 0.30];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32>, background: vec4<f32>, line: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32>, background: vec4<f32>, line: vec4<f32>, cut: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
-struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) color: vec4<f32> };
+// `side` is how far into the removed side of the section plane: over 0 is cut.
+struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) color: vec4<f32>, @location(3) side: f32 };
+struct E { @builtin(position) p: vec4<f32>, @location(3) side: f32 };
 @vertex fn vs(@location(0) pos: vec3<f32>, @location(1) n: vec3<f32>, @location(2) color: vec4<f32>) -> O {
-  var o: O; o.p = u.view_proj * vec4<f32>(pos + u.offset.xyz, 1.0); o.n = n; o.color = color; return o;
+  let rel = pos + u.offset.xyz;
+  var o: O; o.p = u.view_proj * vec4<f32>(rel, 1.0); o.n = n; o.color = color;
+  o.side = dot(u.cut.xyz, rel) - u.cut.w; return o;
 }
 @fragment fn fs(i: O) -> @location(0) vec4<f32> {
+  if (i.side > 0.0) { discard; }
   let l = 0.35 + 0.65 * max(dot(normalize(i.n), u.light.xyz), 0.0);
   // Alpha is how solid the face looks, towards the view's background: geometry
   // outside an open group fades. Never blended, so depth stays right.
   return vec4<f32>(mix(u.background.xyz, i.color.rgb * l, i.color.a), 1.0);
 }
-@vertex fn vs_edge(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
-  return u.view_proj * vec4<f32>(pos + u.offset.xyz, 1.0);
+fn line_at(pos: vec3<f32>) -> E {
+  let rel = pos + u.offset.xyz;
+  return E(u.view_proj * vec4<f32>(rel, 1.0), dot(u.cut.xyz, rel) - u.cut.w);
 }
-@fragment fn fs_edge() -> @location(0) vec4<f32> { return vec4<f32>(0.1, 0.1, 0.1, 1.0); }
+@vertex fn vs_edge(@location(0) pos: vec3<f32>) -> E { return line_at(pos); }
+// For no section plane. An edge shader that may discard takes about a third more GPU
+// time on a city; measured, the face shaders do not mind.
+@fragment fn fs_edge_whole() -> @location(0) vec4<f32> { return vec4<f32>(0.1, 0.1, 0.1, 1.0); }
+@fragment fn fs_edge(i: E) -> @location(0) vec4<f32> {
+  if (i.side > 0.0) { discard; }
+  return vec4<f32>(0.1, 0.1, 0.1, 1.0);
+}
 // Lines with the background behind them, not a face: see `ViewColors::line`.
-@fragment fn fs_line() -> @location(0) vec4<f32> { return vec4<f32>(u.line.xyz, 1.0); }
-// Overlay lines carry their flat color in the `light` slot of the uniform.
+@fragment fn fs_line(i: E) -> @location(0) vec4<f32> {
+  if (i.side > 0.0) { discard; }
+  return vec4<f32>(u.line.xyz, 1.0);
+}
+// Overlay lines carry their flat color in the `light` slot of the uniform, and
+// so does the cut fill. Neither is cut.
 @fragment fn fs_overlay() -> @location(0) vec4<f32> { return vec4<f32>(u.light.xyz, 1.0); }
-@fragment fn fs_layer() -> @location(0) vec4<f32> { return vec4<f32>(0.15, 0.45, 0.85, 0.25); }
+@fragment fn fs_layer(i: E) -> @location(0) vec4<f32> {
+  if (i.side > 0.0) { discard; }
+  return vec4<f32>(0.15, 0.45, 0.85, 0.25);
+}
+// Counting crossings for the cut fill. Depth is mid-range whatever the distance,
+// so neither the near nor the far plane drops one from the count.
+@vertex fn vs_count(@location(0) pos: vec3<f32>) -> E {
+  var o = line_at(pos);
+  o.p.z = 0.5 * o.p.w;
+  return o;
+}
+// Counts the faces beyond the plane from the eye (`light.w`: the eye is on the kept
+// side), as the eye itself may be inside a solid. A face lying in the plane is taken
+// as removed, here without the drawing's bias: a solid that only touches the plane
+// from the removed side then counts to nothing.
+@fragment fn fs_count(i: E) {
+  let removed = i.side > -0.0015;
+  if (removed != (u.light.w > 0.0)) { discard; }
+}
 "#;
 
 /// Point cloud chunks: one quad per point, its corners from the vertex index. The
@@ -55,7 +96,7 @@ struct C {
   view_proj: mat4x4<f32>, offset: vec4<f32>, scale: vec4<f32>,
   slice_min: vec4<f32>, slice_max: vec4<f32>, half_px: vec4<f32>,
   hidden: array<vec4<u32>, 2>, ramp: vec4<f32>,
-  classes: array<vec4<u32>, 5>,
+  classes: array<vec4<u32>, 5>, cut: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> c: C;
 struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
@@ -75,7 +116,8 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
   }
   let word = k / 32u;
   let hidden = ((c.hidden[word / 4u][word % 4u] >> (k % 32u)) & 1u) == 1u;
-  if (hidden || (c.slice_min.w > 0.0 && (any(rel < c.slice_min.xyz) || any(rel > c.slice_max.xyz)))) {
+  // A point is cut whole, by where it is, as the slice does.
+  if (hidden || dot(c.cut.xyz, rel) > c.cut.w || (c.slice_min.w > 0.0 && (any(rel < c.slice_min.xyz) || any(rel > c.slice_max.xyz)))) {
     o.p = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return o;
   }
@@ -91,16 +133,19 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
 /// Faces with an image: the plain faces' shading, times the image, which is
 /// laid over the material color by its own alpha.
 const TEXTURE_SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32>, background: vec4<f32>, line: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32>, background: vec4<f32>, line: vec4<f32>, cut: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var wrap: sampler;
-struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32> };
+struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32>, @location(3) side: f32 };
 @vertex fn vs_tex(@location(0) pos: vec3<f32>, @location(1) n: vec3<f32>, @location(2) color: vec4<f32>, @location(3) uv: vec2<f32>) -> O {
-  var o: O; o.p = u.view_proj * vec4<f32>(pos + u.offset.xyz, 1.0); o.n = n; o.color = color; o.uv = uv; return o;
+  let rel = pos + u.offset.xyz;
+  var o: O; o.p = u.view_proj * vec4<f32>(rel, 1.0); o.n = n; o.color = color; o.uv = uv;
+  o.side = dot(u.cut.xyz, rel) - u.cut.w; return o;
 }
 @fragment fn fs_tex(i: O) -> @location(0) vec4<f32> {
   let t = textureSample(image, wrap, i.uv);
+  if (i.side > 0.0) { discard; }
   let l = 0.35 + 0.65 * max(dot(normalize(i.n), u.light.xyz), 0.0);
   let rgb = mix(i.color.rgb, i.color.rgb * t.rgb, t.a);
   return vec4<f32>(mix(u.background.xyz, rgb * l, i.color.a), 1.0);
@@ -127,6 +172,28 @@ struct Uniform {
     light: [f32; 4],
     background: [f32; 4],
     line: [f32; 4],
+    /// See [`cut_for`].
+    cut: [f32; 4],
+}
+
+/// Nothing is cut.
+const NO_CUT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The section plane for positions relative to `eye`: the normal, and past how
+/// far along it a fragment is cut. The `f64` part is done here.
+fn cut_for(section: Option<Section>, eye: [f64; 3]) -> [f32; 4] {
+    let Some(s) = section else { return NO_CUT };
+    let n = s.normal.map(|v| v as f32);
+    let d = dot(s.normal, sub(s.point, eye)) + CUT_BIAS_M;
+    [n[0], n[1], n[2], d as f32]
+}
+
+/// Whether the plane is looked at from the side it removes.
+fn seen_from_removed(s: Section, camera: &Camera) -> bool {
+    match camera.projection {
+        Projection::Perspective { .. } => dot(s.normal, sub(camera.eye, s.point)) > 0.0,
+        Projection::Parallel { .. } => dot(s.normal, sub(camera.target, camera.eye)) < 0.0,
+    }
 }
 
 /// The color of solid edges, which lie on faces: the same on every background.
@@ -150,6 +217,20 @@ pub enum FaceStyle {
 // ponytail: no sorting, so where faces stack the color depends a little on draw
 // order; sorting every frame costs too much on a city.
 const XRAY_ALPHA: f64 = 0.4;
+/// By the pass's constant, the target's alpha kept. Used without writing depth:
+/// what is behind still draws.
+const XRAY_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Constant,
+        dst_factor: wgpu::BlendFactor::OneMinusConstant,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 /// What of a view follows the theme. Values are written to the target as they are.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -183,6 +264,7 @@ struct CloudUniform {
     ramp: [f32; 4],
     /// `CLASS_COLORS`, four bytes each; the shader reads them as five `vec4<u32>`.
     classes: [[u8; 4]; 20],
+    cut: [f32; 4],
 }
 
 #[repr(C)]
@@ -196,6 +278,10 @@ struct TexVertex {
 struct TexBatch {
     image: Vec<u8>,
     verts: Vec<TexVertex>,
+    /// The first `solid` vertices are of watertight objects.
+    solid: usize,
+    /// The rest, until the tile is all read.
+    open: Vec<TexVertex>,
 }
 
 /// CPU-side merged geometry of one tile, in the tile's own frame.
@@ -208,6 +294,15 @@ pub struct TileMesh {
     sketch_from: usize,
     /// Faces with an image: not in `indices`.
     textured: Vec<TexBatch>,
+    /// The first `solid` of `indices` are of watertight objects: what a cut
+    /// fills. Other shapes follow.
+    solid: usize,
+    /// Triangles of open objects, until the tile is all read.
+    open: Vec<u32>,
+}
+
+fn is_solid(obj: &kernel::Object) -> bool {
+    obj.watertight() == kernel::WatertightState::Watertight
 }
 
 /// A region as a sheet object: its outer ring, with each hole imprinted so that
@@ -244,7 +339,8 @@ impl TileMesh {
                     continue;
                 }
                 if let Some(obj) = doc.object(oid) {
-                    m.push(&tessellate::tessellate(obj, palette)?, None, faded, palette);
+                    let t = tessellate::tessellate(obj, palette)?;
+                    m.push(&t, None, faded, is_solid(obj), palette);
                 }
             }
             for inst in doc.leaf_instances_under(node) {
@@ -261,12 +357,19 @@ impl TileMesh {
                 {
                     if shown && let Some(obj) = doc.object(member) {
                         let t = tessellate::tessellate(obj, palette)?;
-                        m.push(&t, Some(local.then(&pose)), faded, palette);
+                        let pose = Some(local.then(&pose));
+                        m.push(&t, pose, faded, is_solid(obj), palette);
                     }
                 }
             }
         }
         m.sketch_from = m.edges.len();
+        m.solid = m.indices.len();
+        m.indices.append(&mut m.open);
+        for b in &mut m.textured {
+            b.solid = b.verts.len();
+            b.verts.append(&mut b.open);
+        }
         for id in doc.visible_sketch_ids() {
             let Some(sk) = doc.sketch(id) else { continue };
             for e in sk.edges().values() {
@@ -336,6 +439,7 @@ impl TileMesh {
         t: &tessellate::RenderMesh,
         pose: Option<kernel::Transform>,
         faded: bool,
+        solid: bool,
         palette: &kernel::MaterialPalette,
     ) {
         let at = |p: &[f32]| match &pose {
@@ -385,9 +489,13 @@ impl TileMesh {
                 .and_then(|id| palette.get(id))
                 .and_then(|m| m.texture.as_ref());
             let Some(texture) = image else {
+                let to = if solid {
+                    &mut self.indices
+                } else {
+                    &mut self.open
+                };
                 for tri in t.indices[run].chunks(3) {
-                    self.indices
-                        .extend([tri[0] + base, tri[b] + base, tri[c] + base]);
+                    to.extend([tri[0] + base, tri[b] + base, tri[c] + base]);
                 }
                 continue;
             };
@@ -400,6 +508,8 @@ impl TileMesh {
                     self.textured.push(TexBatch {
                         image: texture.image.clone(),
                         verts: Vec::new(),
+                        solid: 0,
+                        open: Vec::new(),
                     });
                     self.textured.len() - 1
                 });
@@ -408,10 +518,16 @@ impl TileMesh {
                     // A damaged file may map a face by any numbers.
                     let uv = [t.uvs[i * 2], t.uvs[i * 2 + 1]]
                         .map(|v| if v.is_finite() { v } else { 0.0 });
-                    self.textured[at].verts.push(TexVertex {
+                    let v = TexVertex {
                         base: self.verts[base as usize + i],
                         uv,
-                    });
+                    };
+                    let batch = &mut self.textured[at];
+                    if solid {
+                        batch.verts.push(v);
+                    } else {
+                        batch.open.push(v);
+                    }
                 }
             }
         }
@@ -680,6 +796,9 @@ fn visible_span(view_proj: &[[f32; 4]; 4], a: [f64; 3], b: [f64; 3]) -> Option<(
     (t0 < t1).then_some((t0, t1))
 }
 
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -719,6 +838,12 @@ impl Content {
             seen: true,
         }
     }
+
+    /// Wholly on the side `section` removes.
+    fn cut_away(&self, s: Section) -> bool {
+        let spread: f64 = (0..3).map(|k| (s.normal[k] * self.size[k]).min(0.0)).sum();
+        dot(s.normal, sub(self.min, s.point)) + spread > CUT_BIAS_M
+    }
 }
 
 struct Tile {
@@ -728,6 +853,8 @@ struct Tile {
     ib: wgpu::Buffer,
     eb: wgpu::Buffer,
     n_idx: u32,
+    /// Of `n_idx`, the first ones: watertight objects.
+    n_solid: u32,
     n_edge: u32,
     n_solid_edge: u32,
     ub: wgpu::Buffer,
@@ -741,6 +868,21 @@ struct TileImage {
     image: Arc<wgpu::BindGroup>,
     vb: wgpu::Buffer,
     n: u32,
+    n_solid: u32,
+}
+
+/// What fills the cut through solids: the pipelines that count crossings in the
+/// stencil, the one that paints where the count is not zero, and its quad.
+struct Fill {
+    count: wgpu::RenderPipeline,
+    count_textured: wgpu::RenderPipeline,
+    paint: wgpu::RenderPipeline,
+    paint_xray: wgpu::RenderPipeline,
+    quad: wgpu::Buffer,
+    ub: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+    /// Set by `prepare`: this view shows a fill.
+    on: bool,
 }
 
 /// Uploaded images by their file bytes. One that cannot be read is held as
@@ -835,6 +977,8 @@ pub struct Renderer {
     xray_textured: wgpu::RenderPipeline,
     style: FaceStyle,
     edge: wgpu::RenderPipeline,
+    /// `edge`, for while there is a section plane.
+    edge_cut: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     free: wgpu::RenderPipeline,
     colors: ViewColors,
@@ -851,10 +995,16 @@ pub struct Renderer {
     tiles: Vec<Tile>,
     overlays: Vec<Overlay>,
     culling: bool,
+    section: Option<Section>,
+    depth_format: wgpu::TextureFormat,
+    /// `None`: the device has no stencil with 32-bit depth.
+    fill: Option<Fill>,
 }
 
 impl Renderer {
-    /// Pipelines for a color target of `format` with a [`DEPTH_FORMAT`] depth buffer.
+    /// Pipelines for a color target of `format` with a depth buffer of
+    /// [`Renderer::depth_format`]. A device with `DEPTH32FLOAT_STENCIL8` enabled
+    /// also fills cut solids.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tile"),
@@ -878,10 +1028,19 @@ impl Renderer {
             bind_group_layouts: &[Some(&bgl)],
             ..Default::default()
         });
+        // 24-bit depth with stencil is too coarse for a city, so no fill instead.
+        let stencil = device
+            .features()
+            .contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
+        let depth_format = if stencil {
+            wgpu::TextureFormat::Depth32FloatStencil8
+        } else {
+            wgpu::TextureFormat::Depth32Float
+        };
         // Faces are pushed slightly back so coplanar edges win the depth test.
         let depth = |write: bool, bias| {
             Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
+                format: depth_format,
                 depth_write_enabled: Some(write),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
@@ -943,17 +1102,19 @@ impl Renderer {
             },
             depth(true, face_bias),
         );
-        let edge = pipeline(
-            "vs_edge",
-            "fs_edge",
-            12,
-            &edge_attrs,
-            wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth(false, Default::default()),
-        );
+        let [edge, edge_cut] = ["fs_edge_whole", "fs_edge"].map(|fs| {
+            pipeline(
+                "vs_edge",
+                fs,
+                12,
+                &edge_attrs,
+                wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth(false, Default::default()),
+            )
+        });
         let free = pipeline(
             "vs_edge",
             "fs_line",
@@ -976,7 +1137,7 @@ impl Renderer {
                 ..Default::default()
             },
             Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
+                format: depth_format,
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: Default::default(),
@@ -1124,20 +1285,6 @@ impl Renderer {
                       stride: u64,
                       attrs: &[wgpu::VertexAttribute],
                       xray: bool| {
-            // Blended by the pass's constant, the target's alpha kept, and no
-            // depth written: what is behind still draws.
-            let blend = xray.then_some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Constant,
-                    dst_factor: wgpu::BlendFactor::OneMinusConstant,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                },
-            });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("style"),
                 layout: Some(layout),
@@ -1157,7 +1304,7 @@ impl Renderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend,
+                        blend: xray.then_some(XRAY_BLEND),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -1189,6 +1336,140 @@ impl Renderer {
             &tex_attrs,
             true,
         );
+        let fill = stencil.then(|| {
+            // Back faces count up and front faces down, wrapping, so overlapping
+            // solids add up.
+            // ponytail: 8 bits; 256 solids inside one another read as none.
+            let face = |pass_op| wgpu::StencilFaceState {
+                pass_op,
+                ..wgpu::StencilFaceState::IGNORE
+            };
+            let count = |layout, module, stride| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("count"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs_count"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: stride,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &edge_attrs,
+                        })],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some("fs_count"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        })],
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: wgpu::StencilState {
+                            front: face(wgpu::StencilOperation::DecrementWrap),
+                            back: face(wgpu::StencilOperation::IncrementWrap),
+                            read_mask: 0xff,
+                            write_mask: 0xff,
+                        },
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let painted = wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::NotEqual,
+                ..wgpu::StencilFaceState::IGNORE
+            };
+            let paint = |xray: bool| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cut"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_edge"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: 12,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &edge_attrs,
+                        })],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_overlay"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: xray.then_some(XRAY_BLEND),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: Some(!xray),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: wgpu::StencilState {
+                            front: painted,
+                            back: painted,
+                            read_mask: 0xff,
+                            write_mask: 0,
+                        },
+                        // Further back than faces: one lying in the plane wins.
+                        bias: wgpu::DepthBiasState {
+                            constant: 4,
+                            slope_scale: 2.0,
+                            clamp: 0.0,
+                        },
+                    }),
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let ub = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cut"),
+                size: std::mem::size_of::<Uniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cut"),
+                layout: &bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ub.as_entire_binding(),
+                }],
+            });
+            Fill {
+                count: count(&layout, &module, 28),
+                count_textured: count(&layout, &module, std::mem::size_of::<TexVertex>() as u64),
+                paint: paint(false),
+                paint_xray: paint(true),
+                quad: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cut"),
+                    size: 4 * 12,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                ub,
+                bg,
+                on: false,
+            }
+        });
         let image_format = if format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
@@ -1209,6 +1490,7 @@ impl Renderer {
             xray_textured,
             style: FaceStyle::default(),
             edge,
+            edge_cut,
             over,
             free,
             colors: ViewColors::LIGHT,
@@ -1218,7 +1500,45 @@ impl Renderer {
             tiles: Vec::new(),
             overlays: Vec::new(),
             culling: true,
+            section: None,
+            depth_format,
+            fill,
         }
+    }
+
+    /// The format of the depth buffer [`Renderer::draw`] needs.
+    pub fn depth_format(&self) -> wgpu::TextureFormat {
+        self.depth_format
+    }
+
+    /// Whether cut solids are filled on this device.
+    pub fn can_fill(&self) -> bool {
+        self.fill.is_some()
+    }
+
+    /// The depth attachment of a pass for [`Renderer::draw`], cleared.
+    pub fn depth_attachment<'a>(
+        &self,
+        view: &'a wgpu::TextureView,
+    ) -> wgpu::RenderPassDepthStencilAttachment<'a> {
+        wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: self.fill.is_some().then_some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0),
+                store: wgpu::StoreOp::Store,
+            }),
+        }
+    }
+
+    /// Cuts the view at `section`; `None`, or a plane that is off, cuts nothing.
+    /// Takes effect at the next [`Renderer::prepare`] and
+    /// [`Renderer::prepare_clouds`]. Uploads nothing.
+    pub fn set_section(&mut self, section: Option<Section>) {
+        self.section = section.filter(|s| s.active);
     }
 
     /// Takes effect at the next [`Renderer::prepare`].
@@ -1226,7 +1546,7 @@ impl Renderer {
         self.colors = colors;
     }
 
-    /// Takes effect at the next [`Renderer::draw`]. Nothing is uploaded again.
+    /// Takes effect at the next [`Renderer::prepare`]. No mesh is uploaded again.
     pub fn set_face_style(&mut self, style: FaceStyle) {
         self.style = style;
     }
@@ -1306,6 +1626,7 @@ impl Renderer {
                     usage: wgpu::BufferUsages::VERTEX,
                 }),
                 n: b.verts.len() as u32,
+                n_solid: b.solid as u32,
             })
             .collect();
         self.tiles
@@ -1338,6 +1659,7 @@ impl Renderer {
                 wgpu::BufferUsages::VERTEX,
             ),
             n_idx: mesh.indices.len() as u32,
+            n_solid: mesh.solid as u32,
             n_edge: mesh.edges.len() as u32,
             n_solid_edge: mesh.sketch_from as u32,
             ub,
@@ -1540,6 +1862,7 @@ impl Renderer {
         };
         let (slice_min, slice_max) =
             slice.map_or(([0.0; 4], [0.0; 4]), |s| (at(s.min, 1.0), at(s.max, 1.0)));
+        let cut = cut_for(self.section, camera.eye);
         self.cloud_draws.clear();
         for d in draws {
             let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
@@ -1581,6 +1904,7 @@ impl Renderer {
                 hidden: d.hidden_classes,
                 ramp: [t0 as f32, t1 as f32, mode, 0.0],
                 classes: CLASS_COLORS.map(|[r, g, b]| [r, g, b, 255]),
+                cut,
             };
             queue.write_buffer(&c.ub, 0, bytemuck::bytes_of(&u));
             self.cloud_draws.push(*d);
@@ -1601,8 +1925,13 @@ impl Renderer {
         let wide = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let (background, line) = (wide(self.colors.background), wide(self.colors.line));
         let culling = self.culling;
+        let section = self.section;
+        let cut = cut_for(section, camera.eye);
+        let from_kept = f32::from(section.is_some_and(|s| !seen_from_removed(s, camera)));
         let see = |c: &mut Content| {
-            c.seen = !culling || box_in_view(&view_proj, camera.eye, c.min, c.size);
+            c.seen = !culling
+                || box_in_view(&view_proj, camera.eye, c.min, c.size)
+                    && !section.is_some_and(|s| c.cut_away(s));
             c.seen
         };
         for t in &mut self.tiles {
@@ -1615,9 +1944,10 @@ impl Renderer {
                 view_proj,
                 offset: [o[0], o[1], o[2], 0.0],
                 // Unit vector; lights the two walls facing -x and -y differently.
-                light: [-0.4, -0.6, 0.6928, 0.0],
+                light: [-0.4, -0.6, 0.6928, from_kept],
                 background,
                 line,
+                cut,
             };
             queue.write_buffer(&t.ub, 0, bytemuck::bytes_of(&u));
         }
@@ -1632,6 +1962,7 @@ impl Renderer {
                 light: [0.0; 4],
                 background,
                 line,
+                cut,
             };
             queue.write_buffer(&l.ub, 0, bytemuck::bytes_of(&u));
         }
@@ -1644,6 +1975,7 @@ impl Renderer {
                 light: [c[0], c[1], c[2], 0.0],
                 background,
                 line,
+                cut: NO_CUT,
             };
             queue.write_buffer(&o.ub, 0, bytemuck::bytes_of(&u));
             // Cut to the view here rather than leave it to the driver: lavapipe
@@ -1668,6 +2000,98 @@ impl Renderer {
                 .collect();
             queue.write_buffer(&o.vb, 0, bytemuck::cast_slice(&verts));
         }
+        self.prepare_fill(queue, camera, view_proj);
+    }
+
+    /// Places the quad that paints the cut over what the solids in view reach.
+    fn prepare_fill(&mut self, queue: &wgpu::Queue, camera: &Camera, view_proj: [[f32; 4]; 4]) {
+        let Some(fill) = &mut self.fill else { return };
+        fill.on = false;
+        let Some(s) = self.section else { return };
+        if self.style == FaceStyle::Wireframe {
+            return;
+        }
+        // Seen from the side that is kept, a cut is inside its solid: no fill, but
+        // in X-ray it shows through.
+        let towards = seen_from_removed(s, camera);
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for t in &self.tiles {
+            let solid = t.n_solid > 0 || t.textured.iter().any(|i| i.n_solid > 0);
+            if t.content.seen && solid {
+                let c = &t.content;
+                lo = std::array::from_fn(|k| lo[k].min(c.min[k]));
+                hi = std::array::from_fn(|k| hi[k].max(c.min[k] + c.size[k]));
+            }
+        }
+        if !(towards || self.style == FaceStyle::XRay) || lo[0] > hi[0] {
+            return;
+        }
+        // A square in the plane, around the box's center dropped onto it, as
+        // wide as the box's diagonal to every side.
+        let mid: [f64; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+        let off = dot(s.normal, sub(mid, s.point));
+        let half = dot(sub(hi, lo), sub(hi, lo)).sqrt() / 2.0 + 1.0;
+        if off.abs() > half {
+            return;
+        }
+        let axis = if s.normal[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let u = norm_or(cross(axis, s.normal), [1.0, 0.0, 0.0]);
+        let v = cross(s.normal, u);
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(a, b)| {
+            std::array::from_fn::<f32, 3, _>(|k| {
+                (mid[k] - off * s.normal[k] - camera.eye[k] + half * (a * u[k] + b * v[k])) as f32
+            })
+        });
+        queue.write_buffer(&fill.quad, 0, bytemuck::cast_slice(&corners));
+        let [r, g, b] = CUT_FILL;
+        let uniform = Uniform {
+            view_proj,
+            offset: [0.0; 4],
+            light: [r, g, b, 0.0],
+            background: [0.0; 4],
+            line: [0.0; 4],
+            cut: NO_CUT,
+        };
+        queue.write_buffer(&fill.ub, 0, bytemuck::bytes_of(&uniform));
+        fill.on = true;
+    }
+
+    /// The fill of cut solids: counts the kept faces over and under each pixel,
+    /// then paints the plane where the count says it is inside.
+    fn draw_fill(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
+        let Some(fill) = self.fill.as_ref().filter(|f| f.on) else {
+            return 0;
+        };
+        let mut calls = 0;
+        for t in self.tiles.iter().filter(|t| t.content.seen) {
+            pass.set_bind_group(0, &t.bg, &[]);
+            if t.n_solid > 0 {
+                pass.set_pipeline(&fill.count);
+                pass.set_vertex_buffer(0, t.vb.slice(..));
+                pass.set_index_buffer(t.ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..t.n_solid, 0, 0..1);
+                calls += 1;
+            }
+            for i in t.textured.iter().filter(|i| i.n_solid > 0) {
+                pass.set_pipeline(&fill.count_textured);
+                pass.set_vertex_buffer(0, i.vb.slice(..));
+                pass.draw(0..i.n_solid, 0..1);
+                calls += 1;
+            }
+        }
+        pass.set_pipeline(if self.style == FaceStyle::XRay {
+            &fill.paint_xray
+        } else {
+            &fill.paint
+        });
+        pass.set_bind_group(0, &fill.bg, &[]);
+        pass.set_vertex_buffer(0, fill.quad.slice(..));
+        pass.draw(0..4, 0..1);
+        calls + 1
     }
 
     fn draw_clouds(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
@@ -1750,7 +2174,12 @@ impl Renderer {
             } else {
                 t.n_solid_edge
             };
-            for (pipeline, run) in [(&self.edge, 0..solid), (&self.free, solid..t.n_edge)] {
+            let edge = if self.section.is_some() {
+                &self.edge_cut
+            } else {
+                &self.edge
+            };
+            for (pipeline, run) in [(edge, 0..solid), (&self.free, solid..t.n_edge)] {
                 if !run.is_empty() {
                     pass.set_pipeline(pipeline);
                     pass.set_vertex_buffer(0, t.eb.slice(..));
@@ -1759,6 +2188,8 @@ impl Renderer {
                 }
             }
         }
+        // After every tile's faces, as the count runs over all of them.
+        calls += self.draw_fill(pass);
         if self.style != FaceStyle::XRay {
             calls += self.draw_clouds(pass);
         }

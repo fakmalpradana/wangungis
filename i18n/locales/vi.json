@@ -263,6 +263,7 @@
   "status.editing": "Đang sửa: {0}",
   "status.guide_made": "Đã tạo đường gióng: một đường màu hồng, điểm bắt sẽ dính vào đó.",
   "status.box_one_tile": "Chỉ các đối tượng trong một ô được chọn; đối tượng ở ô khác không được chọn.",
+  "status.no_section_fill": "GPU này không thể tô mặt cắt: mô hình vẫn được cắt, không có tô.",
   "status.exported": "Đã xuất ra {0}",
   "status.exported_3dtiles": "Đã xuất {1} ô dưới dạng 3D Tiles vào {0}",
   "status.exported_skipped": "Đã xuất ra {0}. Bỏ qua {1} khối đặc vì hở hoặc suy biến trên lưới 1 mm.",

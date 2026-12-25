@@ -14,7 +14,7 @@ use kernel::{
 };
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, class_color};
 use wangungis_render::{
-    Camera, DEPTH_FORMAT, FaceStyle, LayerMesh, LayerPolygon, OverlayLines, Projection, Renderer,
+    Camera, FaceStyle, LayerMesh, LayerPolygon, OverlayLines, Projection, Renderer, Section,
     TileMesh, ViewColors,
 };
 use wangungis_scene::project::Project;
@@ -41,7 +41,12 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
         }))
         .ok()?;
         let info = adapter.get_info();
-        let dq = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        // As the app asks: with it, cut solids are filled.
+        let dq = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::DEPTH32FLOAT_STENCIL8,
+            ..Default::default()
+        }))
+        .ok()?;
         eprintln!("adapter: {} ({:?})", info.name, info.backend);
         Some(dq)
     });
@@ -156,7 +161,7 @@ fn shoot_on(
         FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let depth = tex(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let depth = tex(r.depth_format(), wgpu::TextureUsages::RENDER_ATTACHMENT);
     let (cv, dv) = (
         color.create_view(&Default::default()),
         depth.create_view(&Default::default()),
@@ -182,14 +187,7 @@ fn shoot_on(
                     store: wgpu::StoreOp::Store,
                 },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &dv,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: Some(r.depth_attachment(&dv)),
             ..Default::default()
         });
         r.draw(&mut pass)
@@ -1657,4 +1655,565 @@ fn every_face_style_draws_its_own_way() {
     assert_eq!(draws, 1);
     assert_eq!(pixels_where(&night, line), 0);
     assert!(pixels_where(&night, |p| p[..3] == [115, 117, 122]) > 100);
+}
+
+// ---- Section plane ----
+
+fn plane(point: [f64; 3], normal: [f64; 3]) -> Option<Section> {
+    Some(Section {
+        point,
+        normal,
+        active: true,
+    })
+}
+
+/// A plane at height `z` that removes what is above it.
+fn level(z: f64) -> Option<Section> {
+    plane([0.0, 0.0, z], [0.0, 0.0, 1.0])
+}
+
+/// A solid over `lo`..`hi`, `h` high, as its own object.
+fn add_prism(doc: &mut Document, lo: [f64; 2], hi: [f64; 2], h: f64) -> ObjectId {
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let ring = [
+        p(lo[0], lo[1]),
+        p(hi[0], lo[1]),
+        p(hi[0], hi[1]),
+        p(lo[0], hi[1]),
+    ];
+    let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
+    let s = doc.sketch_mut(sk).unwrap();
+    for k in 0..4 {
+        s.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+    }
+    let r = doc.extrudable_regions(sk).unwrap();
+    doc.extrude_region(sk, r[0], h).unwrap().0
+}
+
+/// Metres the square view shows from the top, at [`CUT_Z`] in perspective.
+const SPAN: f64 = 16.0;
+const CUT_Z: f64 = 1.5;
+
+/// Straight down onto `at`, in parallel or in perspective, [`SPAN`] wide at
+/// height [`CUT_Z`].
+fn top(at: [f64; 2], parallel: bool) -> Camera {
+    let height = 30.0;
+    Camera {
+        eye: [at[0], at[1], height],
+        target: [at[0], at[1], 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: if parallel {
+            Projection::Parallel {
+                height: SPAN as f32,
+            }
+        } else {
+            Projection::Perspective {
+                fovy: (2.0 * (SPAN / 2.0 / (height - CUT_Z)).atan()) as f32,
+            }
+        },
+        aspect: 1.0,
+        near: 0.5,
+        far: 200.0,
+    }
+}
+
+/// Pixels of the cut fill.
+fn filled(px: &[u8]) -> Vec<bool> {
+    px.chunks(4)
+        .map(|p| {
+            p[..3]
+                .iter()
+                .zip([158u8, 92, 77])
+                .all(|(a, b)| a.abs_diff(b) <= 2)
+        })
+        .collect()
+}
+
+fn count(px: &[u8]) -> usize {
+    filled(px).iter().filter(|f| **f).count()
+}
+
+fn renderer(
+    dq: &(wgpu::Device, wgpu::Queue),
+    tiles: &[([f64; 3], &Document)],
+    section: Option<Section>,
+) -> Renderer {
+    let mut r = Renderer::new(&dq.0, FORMAT);
+    for (origin, doc) in tiles {
+        let mesh = TileMesh::from_document(doc).unwrap();
+        r.add_tile(&dq.0, &dq.1, *origin, &mesh);
+    }
+    r.set_section(section);
+    r
+}
+
+/// The GPU, if it can fill cuts.
+fn gpu_with_fill() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let dq = gpu()?;
+    if !Renderer::new(&dq.0, FORMAT).can_fill() {
+        eprintln!("SKIP: no stencil with 32-bit depth");
+        return None;
+    }
+    Some(dq)
+}
+
+/// Asserts the fill covers `area` square metres within 1 %, seen from the top
+/// in `views` (parallel?).
+fn assert_area(
+    dq: &(wgpu::Device, wgpu::Queue),
+    tiles: &[([f64; 3], &Document)],
+    section: Option<Section>,
+    at: [f64; 2],
+    area: f64,
+    views: &[bool],
+) {
+    let mut r = renderer(dq, tiles, section);
+    for &parallel in views {
+        let got = count(&shoot(dq, &mut r, &top(at, parallel)).0) as f64;
+        let want = area * (f64::from(W) / SPAN).powi(2);
+        assert!(
+            (got - want).abs() <= want / 100.0,
+            "parallel {parallel}: {got} px filled, {want} wanted"
+        );
+    }
+}
+
+#[test]
+fn a_cut_solid_is_filled_to_its_area() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let at = [2.5, 2.0];
+    let both = [true, false];
+
+    let doc = box_doc(0.0, 0.0);
+    assert_area(
+        &dq,
+        &[([0.0; 3], &doc)],
+        level(CUT_Z),
+        at,
+        5.0 * 4.244,
+        &both,
+    );
+
+    // A courtyard: the ring between an 8 x 7 outline and a 4 x 3 hole.
+    let mut doc = Document::new();
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let outer = [p(-1.5, -1.5), p(6.5, -1.5), p(6.5, 5.5), p(-1.5, 5.5)];
+    let inner = [p(0.5, 0.5), p(4.5, 0.5), p(4.5, 3.5), p(0.5, 3.5)];
+    let sk = doc.add_sketch(Plane::from_polygon(&outer).unwrap());
+    let s = doc.sketch_mut(sk).unwrap();
+    for ring in [outer, inner] {
+        for k in 0..4 {
+            s.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+        }
+    }
+    let ring = doc
+        .extrudable_regions(sk)
+        .unwrap()
+        .into_iter()
+        .find(|r| !doc.sketch(sk).unwrap().regions()[*r].holes.is_empty())
+        .unwrap();
+    doc.extrude_region(sk, ring, 3.0).unwrap();
+    assert_area(
+        &dq,
+        &[([0.0; 3], &doc)],
+        level(CUT_Z),
+        at,
+        56.0 - 12.0,
+        &both,
+    );
+
+    // A window frame inside a wall: the union, not the sum, and no hole.
+    let mut doc = Document::new();
+    add_prism(&mut doc, [0.0, 0.0], [5.0, 4.0], 3.0);
+    add_prism(&mut doc, [4.0, 1.0], [6.0, 3.0], 2.0);
+    assert_area(&dq, &[([0.0; 3], &doc)], level(CUT_Z), at, 22.0, &both);
+
+    // Two tiles, their solids overlapping across the boundary.
+    let mut west = Document::new();
+    add_prism(&mut west, [496.0, 0.0], [501.0, 4.0], 3.0);
+    let mut east = Document::new();
+    add_prism(&mut east, [-501.0, 0.0], [-496.0, 4.0], 3.0);
+    let tiles = [([0.0; 3], &west), ([1000.0, 0.0, 0.0], &east)];
+    assert_area(&dq, &tiles, level(CUT_Z), [500.0, 2.0], 8.0 * 4.0, &both);
+
+    // A textured solid takes part.
+    let white = Rgba8::rgb(255, 255, 255);
+    let doc = box_with(textured_material(quadrants(), white), None);
+    assert_area(
+        &dq,
+        &[([0.0; 3], &doc)],
+        level(CUT_Z),
+        at,
+        5.0 * 4.244,
+        &both,
+    );
+
+    // A mirrored instance keeps its count the right way round.
+    let mut doc = box_doc(0.0, 0.0);
+    let node = doc.top_level_nodes()[0];
+    let (_, inst, _) = doc.make_component(&[node]).unwrap();
+    doc.transform_selection(
+        &[kernel::NodeId::Instance(inst)],
+        &[],
+        &kernel::Transform::scale(Vec3::new(-1.0, 1.0, 1.0)),
+    )
+    .unwrap();
+    let mesh = TileMesh::from_document(&doc).unwrap();
+    let (lo, hi) = mesh.bounds().unwrap();
+    let mid = [
+        f64::from(lo[0] + hi[0]) / 2.0,
+        f64::from(lo[1] + hi[1]) / 2.0,
+    ];
+    assert_area(
+        &dq,
+        &[([0.0; 3], &doc)],
+        level(CUT_Z),
+        mid,
+        5.0 * 4.244,
+        &both,
+    );
+}
+
+/// A tilted cut, seen from the top (its shadow) and head on (its true shape).
+#[test]
+fn a_tilted_cut_is_filled_to_its_area() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let doc = box_doc(0.0, 0.0);
+    let tiles = [([0.0; 3], &doc)];
+    let (sin, cos) = 20f64.to_radians().sin_cos();
+    let mid = [2.5, 2.122, CUT_Z];
+    let section = plane(mid, [sin, 0.0, cos]);
+    assert_area(&dq, &tiles, section, [mid[0], mid[1]], 5.0 * 4.244, &[true]);
+
+    let head_on = Camera {
+        eye: [mid[0] + 20.0 * sin, mid[1], mid[2] + 20.0 * cos],
+        target: mid,
+        up: [0.0, 1.0, 0.0],
+        // Twice as close: at [`SPAN`] one pixel row of the edge is over 1 %.
+        projection: Projection::Parallel { height: 8.0 },
+        ..top([0.0; 2], true)
+    };
+    let got = count(&shoot(&dq, &mut renderer(&dq, &tiles, section), &head_on).0) as f64;
+    let want = 5.0 * 4.244 / cos * (f64::from(W) / 8.0).powi(2);
+    assert!(
+        (got - want).abs() <= want / 100.0,
+        "{got} px, {want} wanted"
+    );
+}
+
+/// Sketch regions and open shapes are cut, never filled.
+#[test]
+fn only_closed_solids_are_filled() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    // A box without its lid.
+    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let positions = vec![
+        p(0.0, 0.0, 0.0),
+        p(5.0, 0.0, 0.0),
+        p(5.0, 4.0, 0.0),
+        p(0.0, 4.0, 0.0),
+        p(0.0, 0.0, 3.0),
+        p(5.0, 0.0, 3.0),
+        p(5.0, 4.0, 3.0),
+        p(0.0, 4.0, 3.0),
+    ];
+    let open = kernel::MeshRecipe {
+        name: "open".into(),
+        positions,
+        faces: vec![
+            vec![0, 3, 2, 1],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+        ],
+        face_materials: Vec::new(),
+        face_uv_frames: Vec::new(),
+        face_holes: Vec::new(),
+        base_material: u32::MAX,
+        tags: Vec::new(),
+        extra: Default::default(),
+    };
+    let mut doc = Document::new();
+    let scene = kernel::ImportScene {
+        roots: vec![kernel::ImportNode::Mesh(open)],
+        materials: Vec::new(),
+        defs: Vec::new(),
+        guides: Vec::new(),
+        tags: Vec::new(),
+        camera: None,
+        scenes: Vec::new(),
+        section: None,
+        view_style: None,
+        extra: Default::default(),
+    };
+    doc.ingest(scene, Vec::new()).unwrap();
+    let object = doc.visible_object_ids()[0];
+    assert_eq!(
+        doc.object(object).unwrap().watertight(),
+        kernel::WatertightState::Open
+    );
+    // A tilted sketch region, which the plane crosses.
+    let ring = [p(-4.0, 0.0, 0.0), p(-1.0, 0.0, 3.0), p(-1.0, 4.0, 3.0)];
+    let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
+    let s = doc.sketch_mut(sk).unwrap();
+    for k in 0..3 {
+        s.add_segment(ring[k], ring[(k + 1) % 3]).unwrap();
+    }
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(CUT_Z));
+    let whole = Camera {
+        projection: Projection::Parallel { height: 16.0 },
+        ..camera([0.0; 3])
+    };
+    for cam in [top([0.0, 2.0], true), top([0.0, 2.0], false), whole] {
+        assert_eq!(count(&shoot(&dq, &mut r, &cam).0), 0);
+    }
+}
+
+/// The near plane cuts away what is in front of it, not the count.
+#[test]
+fn the_near_plane_does_not_break_the_fill() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let doc = box_doc(0.0, 0.0);
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(CUT_Z));
+    let eye = |near| Camera {
+        eye: [2.5, -6.0, 8.0],
+        target: [2.5, 2.0, 1.0],
+        near,
+        ..camera([0.0; 3])
+    };
+    let whole = filled(&shoot(&dq, &mut r, &eye(0.5)).0);
+    // Through the middle of the box: the front wall and part of the cap are gone.
+    let part = filled(&shoot(&dq, &mut r, &eye(10.5)).0);
+    let n = |f: &[bool]| f.iter().filter(|p| **p).count();
+    assert!(n(&part) > 100 && n(&part) < n(&whole), "{}", n(&part));
+    let stray = part.iter().zip(&whole).filter(|(p, w)| **p && !**w).count();
+    assert!(stray <= 4, "{stray} px filled outside the cap");
+}
+
+/// A plane lying in a face takes nothing away, and no fill covers the face;
+/// from the side that is kept there is no fill at all.
+#[test]
+fn a_plane_on_a_face_keeps_the_face() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    for at in [[0.0; 3], [430_000.0, 9_150_000.0, 0.0]] {
+        let doc = box_doc(0.0, 0.0);
+        let mut r = renderer(&dq, &[(at, &doc)], None);
+        let cam = camera(at);
+        let (plain, draws) = shoot(&dq, &mut r, &cam);
+        r.set_section(plane([at[0], at[1], 3.0], [0.0, 0.0, 1.0]));
+        let (cut, _) = shoot(&dq, &mut r, &cam);
+        let d = diff(&plain, &cut);
+        assert!(d <= 0.001, "{:.3}% differ at {at:?}", d * 100.0);
+
+        // Off, or taken away: the same bytes and the same draws.
+        for off in [None, level(1.0).map(|s| Section { active: false, ..s })] {
+            r.set_section(off);
+            let (px, calls) = shoot(&dq, &mut r, &cam);
+            assert_eq!((px == plain, calls), (true, draws));
+        }
+    }
+}
+
+/// Moving the plane needs no new tiles, and UTM coordinates cut the same.
+#[test]
+fn a_moved_plane_cuts_anew() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let doc = box_doc(0.0, 0.0);
+    let images = |at: [f64; 3]| {
+        let mut r = renderer(&dq, &[(at, &doc)], None);
+        [10.0, 2.0, 1.0, -1.0].map(|z| {
+            r.set_section(plane([at[0], at[1], z], [0.0, 0.0, 1.0]));
+            shoot(&dq, &mut r, &camera(at))
+        })
+    };
+    let home = images([0.0; 3]);
+    let plain = render(&dq, &[([0.0; 3], &doc)], &camera([0.0; 3])).0;
+    assert!(home[0].0 == plain, "above the model: nothing is cut");
+    assert!(diff(&home[1].0, &plain) > 0.02);
+    assert!(diff(&home[1].0, &home[2].0) > 0.02);
+    assert!(home[3].0.iter().all(|c| *c == 255), "all of it is cut away");
+    assert_eq!(home[3].1, 0, "a tile wholly cut away is not drawn");
+    let far = images([430_000.0, 9_150_000.0, 0.0]);
+    for (a, b) in home.iter().zip(&far) {
+        let d = diff(&a.0, &b.0);
+        assert!(d <= 0.001, "{:.3}% differ at UTM", d * 100.0);
+    }
+}
+
+/// Without a stencil beside 32-bit depth the model is cut, not filled.
+#[test]
+fn a_gpu_without_the_stencil_format_still_cuts() {
+    let _serial = gpu_lock();
+    if gpu().is_none() {
+        return;
+    }
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let dq = [false, true]
+        .into_iter()
+        .find_map(|fallback| {
+            let options = wgpu::RequestAdapterOptions {
+                force_fallback_adapter: fallback,
+                ..Default::default()
+            };
+            let adapter = pollster::block_on(instance.request_adapter(&options)).ok()?;
+            pollster::block_on(adapter.request_device(&Default::default())).ok()
+        })
+        .expect("a plain device");
+    let doc = box_doc(0.0, 0.0);
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], None);
+    assert!(!r.can_fill());
+    assert_eq!(r.depth_format(), wgpu::TextureFormat::Depth32Float);
+    let cam = top([2.5, 2.0], true);
+    let plain = shoot(&dq, &mut r, &cam).0;
+    r.set_section(level(CUT_Z));
+    let cut = shoot(&dq, &mut r, &cam).0;
+    assert_eq!(count(&cut), 0);
+    assert!(diff(&plain, &cut) > 0.02, "the roof is gone");
+}
+
+/// Sketch lines, layers and cloud points are cut; tool overlays are not.
+#[test]
+fn a_cut_takes_lines_layers_and_points_not_overlays() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let mut doc = Document::new();
+    let ring = [
+        Point3::new(1.0, 1.0, 2.0),
+        Point3::new(8.0, 1.0, 2.0),
+        Point3::new(8.0, 3.0, 2.0),
+    ];
+    let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
+    doc.sketch_mut(sk)
+        .unwrap()
+        .add_segment(ring[0], ring[1])
+        .unwrap();
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], None);
+    r.set_layer(
+        &dq.0,
+        1,
+        &LayerMesh::new(&[LayerPolygon {
+            outer: vec![[1.0, 4.0], [8.0, 4.0], [8.0, 8.0], [1.0, 8.0]],
+            holes: Vec::new(),
+            z: 2.0,
+        }]),
+    );
+    add_cloud_grid(&mut r, &dq.0, [-6.0, -6.0, 2.0], 16);
+    r.set_overlay(
+        &dq.0,
+        &[OverlayLines {
+            color: [0.0, 1.0, 0.0],
+            lines: vec![([-6.0, -7.0, 2.0], [8.0, -7.0, 2.0])],
+        }],
+    );
+    let cam = top([0.0; 2], true);
+    let draws = [DrawChunk {
+        id: 7,
+        chunk: 0,
+        count: 256,
+        point_size: 3.0,
+        offset: [0.0; 3],
+        hidden_classes: [0; 8],
+        color_mode: ColorMode::File,
+        height: [0.0; 2],
+    }];
+    let mut drawn = |section| {
+        r.set_section(section);
+        r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
+        let px = shoot(&dq, &mut r, &cam).0;
+        let green = px.chunks(4).filter(|p| p[..3] == [0, 255, 0]).count();
+        let other = px
+            .chunks(4)
+            .filter(|p| p[..3] != [255, 255, 255] && p[..3] != [0, 255, 0])
+            .count();
+        (green, other, red(&px))
+    };
+    // Everything here lies at z = 2: above the first plane, below the second.
+    let (green, other, points) = drawn(level(1.0));
+    assert!(green > 100, "the overlay stays: {green}");
+    assert_eq!((other, points), (0, 0));
+    let (_, other, points) = drawn(level(3.0));
+    assert!(other > 1000 && points > 100, "{other} {points}");
+    // A vertical plane cuts through the layer and the cloud alike.
+    let (_, half, fewer) = drawn(plane([0.0; 3], [1.0, 0.0, 0.0]));
+    assert!(
+        half < other / 2 && fewer > 0 && fewer < points,
+        "{half} {fewer}"
+    );
+}
+
+/// X-ray shows the fill through, from both sides; wireframe has none.
+#[test]
+fn the_fill_follows_the_face_style() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let at = [2.5, 2.0];
+    let doc = box_doc(0.0, 0.0);
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(CUT_Z));
+    let mut below = top(at, true);
+    below.eye[2] = -30.0;
+    let middle = |px: &[u8]| {
+        let side = (px.len() as f64 / 4.0).sqrt() as usize;
+        let at = (side / 2 * side + side / 2) * 4;
+        [px[at], px[at + 1], px[at + 2]]
+    };
+    // 0.4 of the fill over white, as nothing under it faces up.
+    r.set_face_style(FaceStyle::XRay);
+    let seen = middle(&shoot(&dq, &mut r, &top(at, true)).0);
+    for (a, b) in seen.iter().zip([216u8, 190, 184]) {
+        assert!(a.abs_diff(b) <= 3, "{seen:?}");
+    }
+    let through = middle(&shoot(&dq, &mut r, &below).0);
+    r.set_section(None);
+    let uncut = middle(&shoot(&dq, &mut r, &below).0);
+    assert_ne!(through, uncut, "the cut shows through from the kept side");
+
+    r.set_section(level(CUT_Z));
+    r.set_face_style(FaceStyle::Wireframe);
+    let wire = middle(&shoot(&dq, &mut r, &top(at, true)).0);
+    assert_eq!(wire, [255; 3], "nothing between the lines");
+}
+
+/// A solid that only touches the plane from the removed side is not cut.
+#[test]
+fn a_solid_resting_on_the_plane_is_not_filled() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let doc = box_doc(0.0, 0.0);
+    for style in [FaceStyle::Textured, FaceStyle::XRay] {
+        let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(0.0));
+        r.set_face_style(style);
+        let (px, _) = shoot(&dq, &mut r, &top([2.5, 2.0], true));
+        let inside = (px.len() / 4).isqrt() / 2;
+        let at = (inside * inside * 2 + inside) * 4;
+        assert_eq!(px[at..at + 3], [255; 3], "{style:?}");
+    }
+}
+
+/// In X-ray the eye may stand inside a kept solid: the cut ahead is still filled.
+#[test]
+fn xray_fills_ahead_of_an_eye_inside_the_solid() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let mut doc = Document::new();
+    add_prism(&mut doc, [-20.0, -20.0], [20.0, 20.0], 10.0);
+    let cam = Camera {
+        eye: [0.0, 0.0, 1.0],
+        target: [0.0, 0.0, 5.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection::Perspective { fovy: 0.8 },
+        aspect: 1.0,
+        near: 0.1,
+        far: 100.0,
+    };
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(5.0));
+    r.set_face_style(FaceStyle::XRay);
+    let (px, _) = shoot(&dq, &mut r, &cam);
+    assert!(px.chunks(4).all(|p| p[..3] != [255; 3]), "filled all over");
 }

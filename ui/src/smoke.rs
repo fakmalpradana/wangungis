@@ -18,6 +18,11 @@ const COMMAND: egui::Modifiers = egui::Modifiers::COMMAND;
 static GPU_LOCK: Mutex<()> = Mutex::new(());
 
 fn render_state() -> Option<egui_wgpu::RenderState> {
+    render_state_with(wgpu::Features::DEPTH32FLOAT_STENCIL8)
+}
+
+/// A device with those of `features` the adapter has.
+fn render_state_with(features: wgpu::Features) -> Option<egui_wgpu::RenderState> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let found = [false, true].into_iter().find_map(|fallback| {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -25,8 +30,11 @@ fn render_state() -> Option<egui_wgpu::RenderState> {
             ..Default::default()
         }))
         .ok()?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & features,
+            ..Default::default()
+        }))
+        .ok()?;
         Some((adapter, device, queue))
     });
     let Some((adapter, device, queue)) = found else {
@@ -7471,4 +7479,65 @@ fn face_styles_change_what_is_drawn_and_picked() {
     assert_eq!(d.app.menu_state(&ctx).face_style, FaceStyle::Wireframe);
     assert!(d.app.scene.pick_face(&down()).is_none());
     assert!(d.app.scene.surface_depth(&down()).is_some());
+}
+
+/// A file with a section plane shows cut and filled, and saves as it was. On a
+/// GPU without the stencil format it says so, once.
+#[test]
+fn a_saved_section_plane_cuts_the_view() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+
+    let mut project = Project::new(None).unwrap();
+    let doc = project
+        .tile_mut(wangungis_scene::project::TileKey::ORIGIN)
+        .unwrap();
+    let ring = [(0.0, 0.0), (5.0, 0.0), (5.0, 4.0), (0.0, 4.0)];
+    let ring = ring.map(|(x, y)| Point3::new(x, y, 0.0));
+    let sk = doc.add_sketch(kernel::Plane::from_polygon(&ring).unwrap());
+    for k in 0..4 {
+        let s = doc.sketch_mut(sk).unwrap();
+        s.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+    }
+    let region = doc.extrudable_regions(sk).unwrap()[0];
+    doc.extrude_region(sk, region, 3.0).unwrap();
+    project
+        .set_section(Some(wangungis_scene::project::Section {
+            point: [0.0, 0.0, 1.5],
+            normal: [0.0, 0.0, 1.0],
+            active: true,
+        }))
+        .unwrap();
+    let dir = temp_dir("potongan");
+    let file = dir.join("potong.hew");
+    let bytes = project.save();
+    std::fs::write(&file, &bytes).unwrap();
+
+    let fill = |d: &Driver| {
+        let (_, _, px) = d.pixels();
+        px.chunks(4)
+            .filter(|p| p[0].abs_diff(158) <= 2 && p[1].abs_diff(92) <= 2 && p[2].abs_diff(77) <= 2)
+            .count()
+    };
+    d.app.open_path(&file);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    if d.app.renderer.can_fill() {
+        assert!(fill(&d) > 500, "{}", fill(&d));
+        assert_eq!(d.app.notice, None);
+    }
+    d.app.save_to(&file);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "byte-identical");
+
+    d.app = App::with_render_state(render_state_with(wgpu::Features::empty()).unwrap());
+    d.app.open_path(&file);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert_eq!(fill(&d), 0);
+    let told = d.app.notice.as_deref();
+    assert_eq!(told, Some(t("status.no_section_fill")));
+    d.app.notice = None;
+    d.frame(vec![]);
+    assert_eq!(d.app.notice, None, "told once");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

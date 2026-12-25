@@ -263,6 +263,7 @@
   "status.editing": "Editing: {0}",
   "status.guide_made": "Guide created: a pink line, snapping sticks to it.",
   "status.box_one_tile": "Only the objects in one tile were selected; those in other tiles were left out.",
+  "status.no_section_fill": "This GPU cannot fill the cut: the model is still cut, without fill.",
   "status.exported": "Exported to {0}",
   "status.exported_3dtiles": "Exported {1} tiles as 3D Tiles to {0}",
   "status.exported_skipped": "Exported to {0}. {1} solids were left out because they are open or collapse on the 1 mm grid.",

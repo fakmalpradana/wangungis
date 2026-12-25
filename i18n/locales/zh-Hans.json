@@ -263,6 +263,7 @@
   "status.editing": "正在编辑：{0}",
   "status.guide_made": "已创建参考线：粉色线，捕捉会吸附到它。",
   "status.box_one_tile": "仅选中了一个瓦片中的对象；其他瓦片中的对象未选中。",
+  "status.no_section_fill": "此 GPU 无法填充剖面：模型仍会被剖切，但没有填充。",
   "status.exported": "已导出到 {0}",
   "status.exported_3dtiles": "已将 {1} 个瓦片导出为 3D Tiles 到 {0}",
   "status.exported_skipped": "已导出到 {0}。有 {1} 个实体因未闭合或在 1 毫米网格上塌缩而被跳过。",

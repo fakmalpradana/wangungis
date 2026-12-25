@@ -244,10 +244,8 @@ fn a_non_finite_origin_gives_no_sidecars() {
             epsg: 32749,
             origin: [1.0, bad, 3.0],
         };
-        let project = Project {
-            origin: Some(origin),
-            ..Project::new(None).unwrap()
-        };
+        let mut project = Project::new(None).unwrap();
+        project.origin = Some(origin);
         assert!(sidecars(&project, "obj").is_empty());
     }
 }
@@ -258,10 +256,8 @@ fn an_epsg_without_wkt_keeps_the_origin_file() {
         epsg: 70_000,
         origin: [1.0, 2.0, 3.0],
     };
-    let project = Project {
-        origin: Some(origin),
-        ..Project::new(None).unwrap()
-    };
+    let mut project = Project::new(None).unwrap();
+    project.origin = Some(origin);
     let side = sidecars(&project, "stl");
     assert_eq!(
         side.iter().map(|(n, _)| *n).collect::<Vec<_>>(),

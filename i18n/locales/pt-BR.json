@@ -263,6 +263,7 @@
   "status.editing": "Editando: {0}",
   "status.guide_made": "Guia criada: uma linha rosa, o encaixe gruda nela.",
   "status.box_one_tile": "Só os objetos de um bloco foram selecionados; os de outros blocos ficaram de fora.",
+  "status.no_section_fill": "Esta GPU não consegue preencher o corte: o modelo continua cortado, sem preenchimento.",
   "status.exported": "Exportado para {0}",
   "status.exported_3dtiles": "{1} blocos exportados como 3D Tiles para {0}",
   "status.exported_skipped": "Exportado para {0}. {1} sólidos foram omitidos por estarem abertos ou colapsarem na grade de 1 mm.",

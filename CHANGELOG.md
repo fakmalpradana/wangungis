@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **View menu > Theme**: follow the system (default), light or dark, remembered per user. The 3D view, axes, guides, markers and status texts have colours for both; material colours do not change. In the light theme the green axis, the orange preview and some snap markers are a shade darker, and status and error texts are easier to read.
 - **View > Parallel** draws the model without perspective; drawing, snapping and box selection work the same, and switching keeps the size of what is in the middle.
 - **View menu > face style**: Shaded (material colours without images), Textured (default), X-ray (see-through faces; hidden points and edges snap) and Wireframe (edges only; faces cannot be picked).
+- A section plane saved in a project now cuts the view, with cut solids filled in one colour. There is no tool to place or move the plane yet.
 
 ### Changed
 - The Top view now looks exactly straight down, with north up, and you can orbit all the way to vertical.

@@ -263,6 +263,7 @@
   "status.editing": "Düzenleniyor: {0}",
   "status.guide_made": "Kılavuz oluşturuldu: pembe bir çizgi, yakalama ona yapışır.",
   "status.box_one_tile": "Yalnızca bir karodaki nesneler seçildi; diğer karolardakiler dışarıda kaldı.",
+  "status.no_section_fill": "Bu GPU kesiti dolduramıyor: model yine kesilir, ancak dolgusuz.",
   "status.exported": "{0} konumuna aktarıldı",
   "status.exported_3dtiles": "{1} karo 3D Tiles olarak {0} konumuna aktarıldı",
   "status.exported_skipped": "{0} konumuna aktarıldı. {1} katı, açık olduğu veya 1 mm ızgarada çöktüğü için atlandı.",

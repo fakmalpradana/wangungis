@@ -263,6 +263,7 @@
   "status.editing": "編集中：{0}",
   "status.guide_made": "ガイドを作成しました：ピンクの線で、スナップがこの線に吸着します。",
   "status.box_one_tile": "1 つのタイル内のオブジェクトだけを選択しました。他のタイルのオブジェクトは含まれていません。",
+  "status.no_section_fill": "この GPU は断面を塗りつぶせません。モデルは塗りつぶしなしで切断されます。",
   "status.exported": "{0} にエクスポートしました",
   "status.exported_3dtiles": "{1} 個のタイルを 3D Tiles として {0} にエクスポートしました",
   "status.exported_skipped": "{0} にエクスポートしました。開いているか 1 mm グリッドで潰れるため、{1} 個のソリッドを除外しました。",
