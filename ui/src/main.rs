@@ -48,7 +48,9 @@ use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
 use wangungis_tools::vcb::Unit;
-use wangungis_tools::{Aperture, OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Scene};
+use wangungis_tools::{
+    Aperture, OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Scene, SectionPlane,
+};
 
 /// egui-wgpu 0.37 `register_native_texture` requires Rgba8Unorm; the golden
 /// tests in `render` use the same format.
@@ -121,7 +123,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 23] = [
+const TOOLS: [(&str, Icon, ToolMaker); 24] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -140,6 +142,7 @@ const TOOLS: [(&str, Icon, ToolMaker); 23] = [
     ("toolbar.paint", Icon::Paint, Tool::paint),
     ("toolbar.cloud_slice", Icon::CloudSlice, Tool::cloud_slice),
     ("toolbar.cloud_move", Icon::CloudMove, Tool::cloud_move),
+    ("toolbar.section", Icon::Section, Tool::section),
     ("toolbar.erase", Icon::Eraser, Tool::eraser),
     ("toolbar.window", Icon::Window, Tool::window),
     ("toolbar.door", Icon::Door, Tool::door),
@@ -272,6 +275,7 @@ struct App {
     theme: egui::Theme,
     /// How faces are drawn and picked. Not saved.
     face_style: FaceStyle,
+    section_shown: Option<SectionPlane>,
     /// What the user is typing for the tool.
     typed: String,
     /// The Outliner's lines and what is open in it, refreshed when something changed.
@@ -430,6 +434,7 @@ impl App {
             theme_file: None,
             theme: egui::Theme::Light,
             face_style: FaceStyle::default(),
+            section_shown: None,
             lang_file: None,
             typed: String::new(),
             outline_rows: Vec::new(),
@@ -1295,6 +1300,7 @@ impl App {
             _ if self.moved_since_click => self.last_pointer = None,
             _ => {}
         }
+        let section_before = self.scene.project().section();
         let guides = self.scene.guide_lines().len();
         match self.tool.handle(&mut self.scene, input) {
             Ok(()) if self.scene.guide_lines().len() > guides => {
@@ -1310,7 +1316,10 @@ impl App {
             self.openings[spec.kind as usize] = spec;
         }
         // The box is saved with the project.
-        if (self.scene.clouds.slice, self.scene.clouds.slice_on) != slice_before {
+        // So is the section plane.
+        if (self.scene.clouds.slice, self.scene.clouds.slice_on) != slice_before
+            || self.scene.project().section() != section_before
+        {
             self.unsaved = true;
             self.autosave_stale = true;
         }
@@ -1330,6 +1339,9 @@ impl App {
         self.apply_part_settings();
         self.tool.carry_selection(&self.scene, picked);
         self.tool.carry_opening(&self.scene, opening);
+        let [x, y, z] = self.orbit.eye();
+        self.tool
+            .show_section(&mut self.scene, Some(Point3::new(x, y, z)));
         self.tool.set_unit(self.unit);
         self.tool.set_paint(self.paint.clone());
         self.typed.clear();
@@ -1897,8 +1909,22 @@ impl App {
                 self.face_style = style;
                 self.renderer.set_face_style(style);
                 self.scene.set_face_policy(face_policy(style));
+                self.overlay_shown = None;
                 self.camera_moved();
             }
+            Action::SectionActive => self.change_section(|s| {
+                Some(SectionPlane {
+                    active: !s.active,
+                    ..s
+                })
+            }),
+            Action::SectionFlip => self.change_section(|s| {
+                Some(SectionPlane {
+                    normal: s.normal.map(|v| -v),
+                    ..s
+                })
+            }),
+            Action::SectionDelete => self.change_section(|_| None),
             Action::Parallel(parallel) => {
                 self.orbit.parallel = parallel;
                 self.camera_moved();
@@ -1955,7 +1981,25 @@ impl App {
             zoom_selection: free && self.has_selection(),
             parallel: self.orbit.parallel,
             face_style: self.face_style,
+            section: self.scene.project().section().map(|s| s.active),
         }
+    }
+
+    /// A menu command on the section plane; nothing without one.
+    fn change_section(&mut self, to: impl FnOnce(SectionPlane) -> Option<SectionPlane>) {
+        let Some(section) = self.scene.project().section() else {
+            return;
+        };
+        if let Err(e) = self.scene.set_section(to(section)) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        // The tool shows the plane as it last saw it.
+        if self.tool.same_kind(&Tool::section(0.0)) {
+            self.switch_tool(Tool::section);
+        }
+        self.unsaved = true;
+        self.autosave_stale = true;
     }
 
     /// The project's file name, or "new project".
@@ -2342,6 +2386,18 @@ impl App {
             color: colors.preview,
             lines: self.roof_ghost(),
         });
+        // No fill without faces: the cut shows as its outline.
+        if self.face_style == FaceStyle::Wireframe {
+            groups.push(OverlayLines {
+                color: colors.guide,
+                lines: self
+                    .scene
+                    .cut_outline()
+                    .iter()
+                    .map(|(a, b)| (p3(*a), p3(*b)))
+                    .collect(),
+            });
+        }
         if let Some(hit) = preview.snap {
             let at = p3(hit.snap.position);
             let eye = self.orbit.eye();
@@ -2429,6 +2485,11 @@ impl App {
         let cam = self.orbit.camera(size[0] as f32 / size[1] as f32);
         let section = self.scene.project().section();
         self.renderer.set_section(section);
+        // The outline in the overlay follows the plane.
+        if section != self.section_shown {
+            self.section_shown = section;
+            self.overlay_shown = None;
+        }
         if section.is_some_and(|s| s.active) && !self.renderer.can_fill() && !self.no_fill_told {
             self.no_fill_told = true;
             self.notice = Some(t("status.no_section_fill").into());

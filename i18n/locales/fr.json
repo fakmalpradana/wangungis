@@ -678,5 +678,14 @@
   "layer.remove_tip": "Du projet uniquement. Le fichier d’emprises n’est pas supprimé.",
   "layer.missing": "Non lu : {0}",
   "layer.added": "Calque d’emprises : {0} polygones, {1} ignorés.",
-  "layer.failed": "Impossible de lire le calque {0} : {1}"
+  "layer.failed": "Impossible de lire le calque {0} : {1}",
+  "toolbar.section": "Coupe",
+  "view.section_active": "Coupe active",
+  "view.section_flip": "Inverser la coupe",
+  "view.section_delete": "Supprimer la coupe",
+  "tool.hint.section_place": "Cliquez sur une face pour un plan de coupe parallèle, ou sur le sol vide pour un plan horizontal.",
+  "tool.hint.section_hold": "Déplacez le plan puis cliquez, ou saisissez une distance. Esc annule.",
+  "tool.hint.section_placed": "Cliquez sur la poignée pour faire glisser le plan, ou saisissez une distance. Esc relâche ; le clic suivant en place un nouveau.",
+  "error.section_place_first": "placez d’abord un plan de coupe",
+  "error.section_distance": "saisissez une seule distance"
 }

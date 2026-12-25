@@ -799,7 +799,26 @@ impl CloudSet {
         if !aperture.is_finite() || aperture <= 0.0 {
             return None;
         }
-        self.pick_in(origin, dir, aperture.min(1.5).tan(), 0.0)
+        self.pick_in(origin, dir, aperture.min(1.5).tan(), 0.0, &|_| true)
+    }
+
+    /// [`CloudSet::pick`], or with `parallel` [`CloudSet::pick_parallel`], among
+    /// the points `keep` accepts (project-local): the others are not there.
+    pub fn pick_where(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        aperture: f64,
+        parallel: bool,
+        keep: &dyn Fn([f64; 3]) -> bool,
+    ) -> Option<(u32, [f64; 3])> {
+        if parallel {
+            self.pick_in(origin, dir, 0.0, aperture, keep)
+        } else if aperture.is_finite() && aperture > 0.0 {
+            self.pick_in(origin, dir, aperture.min(1.5).tan(), 0.0, keep)
+        } else {
+            None
+        }
     }
 
     /// [`CloudSet::pick`] in a parallel projection: within `radius` meters of the
@@ -811,7 +830,7 @@ impl CloudSet {
         dir: [f64; 3],
         radius: f64,
     ) -> Option<(u32, [f64; 3])> {
-        self.pick_in(origin, dir, 0.0, radius)
+        self.pick_in(origin, dir, 0.0, radius, &|_| true)
     }
 
     /// One of `tan` (a cone) and `radius` (a cylinder) is zero.
@@ -821,6 +840,7 @@ impl CloudSet {
         dir: [f64; 3],
         tan: f64,
         radius: f64,
+        keep: &dyn Fn([f64; 3]) -> bool,
     ) -> Option<(u32, [f64; 3])> {
         if !self.snap || !(tan + radius).is_finite() || tan + radius <= 0.0 {
             return None;
@@ -875,6 +895,7 @@ impl CloudSet {
                         std::array::from_fn(|k| world[k] - self.frame[k] + cloud.offset[k]);
                     if !class_hidden(&cloud.hidden_classes, p.pos[3])
                         && slice.is_none_or(|s| s.contains(local))
+                        && keep(local)
                     {
                         hits.push((depth, f64::from(off2), local, cloud.id));
                     }

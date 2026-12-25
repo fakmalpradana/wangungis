@@ -678,5 +678,14 @@
   "layer.remove_tip": "プロジェクトからのみ外します。元のファイルは削除されません。",
   "layer.missing": "読み込めません: {0}",
   "layer.added": "フットプリントレイヤー: ポリゴン {0} 個、スキップ {1} 個。",
-  "layer.failed": "レイヤー {0} を読み込めません: {1}"
+  "layer.failed": "レイヤー {0} を読み込めません: {1}",
+  "toolbar.section": "断面",
+  "view.section_active": "断面を有効化",
+  "view.section_flip": "断面を反転",
+  "view.section_delete": "断面を削除",
+  "tool.hint.section_place": "面をクリックすると平行な断面を、何もない地面をクリックすると水平な断面を配置します。",
+  "tool.hint.section_hold": "断面を動かしてクリックするか、距離を入力します。Esc で取り消します。",
+  "tool.hint.section_placed": "ハンドルをクリックして断面を移動するか、距離を入力します。Esc で解除すると、次のクリックで新しい断面を配置します。",
+  "error.section_place_first": "先に断面を配置してください",
+  "error.section_distance": "距離を1つ入力してください"
 }

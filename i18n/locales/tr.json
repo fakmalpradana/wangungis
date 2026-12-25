@@ -678,5 +678,14 @@
   "layer.remove_tip": "Yalnızca projeden. Bina izi dosyası silinmez.",
   "layer.missing": "Okunamadı: {0}",
   "layer.added": "Bina izi katmanı: {0} çokgen, {1} atlandı.",
-  "layer.failed": "{0} katmanı okunamıyor: {1}"
+  "layer.failed": "{0} katmanı okunamıyor: {1}",
+  "toolbar.section": "Kesit",
+  "view.section_active": "Kesit etkin",
+  "view.section_flip": "Kesiti ters çevir",
+  "view.section_delete": "Kesiti sil",
+  "tool.hint.section_place": "Paralel bir kesit düzlemi için bir yüze, yatay bir düzlem için boş zemine tıklayın.",
+  "tool.hint.section_hold": "Düzlemi taşıyıp tıklayın veya mesafe yazın. Esc iptal eder.",
+  "tool.hint.section_placed": "Düzlemi kaydırmak için tutamağa tıklayın veya mesafe yazın. Esc bırakır; sonraki tıklama yenisini koyar.",
+  "error.section_place_first": "önce bir kesit düzlemi yerleştirin",
+  "error.section_distance": "tek bir mesafe yazın"
 }

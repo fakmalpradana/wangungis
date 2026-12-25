@@ -678,5 +678,14 @@
   "layer.remove_tip": "仅从项目中移除。轮廓文件不会被删除。",
   "layer.missing": "未读取：{0}",
   "layer.added": "轮廓图层：{0} 个多边形，跳过 {1} 个。",
-  "layer.failed": "无法读取图层 {0}：{1}"
+  "layer.failed": "无法读取图层 {0}：{1}",
+  "toolbar.section": "剖切",
+  "view.section_active": "启用剖切",
+  "view.section_flip": "翻转剖切",
+  "view.section_delete": "删除剖切",
+  "tool.hint.section_place": "点击面放置平行的剖切面，或点击空白地面放置水平剖切面。",
+  "tool.hint.section_hold": "移动剖切面后点击，或输入距离。按 Esc 取消。",
+  "tool.hint.section_placed": "点击手柄以移动剖切面，或输入距离。按 Esc 释放，下次点击放置新剖切面。",
+  "error.section_place_first": "请先放置剖切面",
+  "error.section_distance": "请输入一个距离"
 }

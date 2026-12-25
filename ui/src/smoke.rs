@@ -7541,3 +7541,40 @@ fn a_saved_section_plane_cuts_the_view() {
     assert_eq!(d.app.notice, None, "told once");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The section tool from its menu entry and the mouse, and the View commands on
+/// the plane it places.
+#[test]
+fn a_section_plane_placed_and_managed_from_the_menu() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    draw_a_box(&mut d);
+    let tool = TOOLS.iter().position(|t| t.0 == "toolbar.section").unwrap();
+    assert_eq!(d.app.menu_state(&ctx).section, None);
+    d.app.apply(&ctx, Action::SectionFlip);
+    d.app.apply(&ctx, Action::Tool(tool));
+    d.app.unsaved = false;
+
+    // On the ground beside the box: a level plane.
+    d.click([8.0, 8.0, 0.0]);
+    let placed = d.app.scene.project().section().expect("placed");
+    assert_eq!(placed.normal, [0.0, 0.0, 1.0]);
+    assert!(d.app.unsaved);
+    assert_eq!(d.app.menu_state(&ctx).section, Some(true));
+    assert!(!d.app.tool.preview().lines.is_empty());
+
+    d.app.apply(&ctx, Action::SectionFlip);
+    let flipped = d.app.scene.project().section().unwrap();
+    assert_eq!(flipped.normal, placed.normal.map(|v| -v));
+    d.app.apply(&ctx, Action::SectionActive);
+    assert_eq!(d.app.menu_state(&ctx).section, Some(false));
+    assert!(d.app.scene.cut().is_none());
+    d.app.apply(&ctx, Action::Style(FaceStyle::Wireframe));
+    d.app.apply(&ctx, Action::SectionActive);
+    d.frame(vec![]);
+    d.app.apply(&ctx, Action::SectionDelete);
+    d.frame(vec![]);
+    assert_eq!(d.app.scene.project().section(), None);
+    assert_eq!(d.app.menu_state(&ctx).section, None);
+}

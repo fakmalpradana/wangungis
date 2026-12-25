@@ -55,6 +55,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Import `.las` and `.laz` with a progress window, cached for fast re-import
 - Snap to points while drawing, per-cloud point size, translate the cloud to align it
 - Slice box (clip to an area) to isolate one building
+- Section plane to look inside the model
 - Show or hide each LAS class (ground, building, vegetation, ...) per cloud, and color points by file color, height or class
 
 **Terrain**

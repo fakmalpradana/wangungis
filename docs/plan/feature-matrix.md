@@ -56,13 +56,13 @@ Legenda:
 |---|---|---|---|---|---|---|---|---|---|---|
 | 31 | Orbit / pan / zoom (mouse tengah, scroll) | ✓ | ✓ | M | M | F0 | — | E | T | parsial |
 | 32 | Zoom extents / zoom window | ✓ | ✓ | M | S | 0.1 | — | U | T | parsial |
-| 33 | Proyeksi perspektif / paralel, view standar | ✓ | ✓ | M | S | 0.1 | — | G | T | parsial |
+| 33 | Proyeksi perspektif / paralel, view standar | ✓ | ✓ | M | S | 0.1 | — | G | T | selesai (v0.5) |
 | 34 | Edge rendering gaya CAD (profil, garis) | ✓ | ✓ | M | L | F0/0.1 | wgpu/three.js | G | T+R | parsial |
-| 35 | Face style (shaded, textured, X-ray, wireframe) | ✓ | ? | S | M | 0.5 | — | G | T | belum |
+| 35 | Face style (shaded, textured, X-ray, wireframe) | ✓ | ? | S | M | 0.5 | — | G | T | selesai (v0.5) |
 | 36 | Rendering RTC untuk koordinat besar | – | – | M | M | F0 | — | G P | T | parsial |
-| 37 | Culling + LOD rendering + instancing | P | ? | M | L | 0.2 | — | B | T | belum |
+| 37 | Culling + LOD rendering + instancing | P | ? | M | L | 0.2 | — | B | T | sebagian (v0.5): culling per tile; LOD rendering dan instancing ditunda, belum dibutuhkan menurut pengukuran |
 | 38 | Shadows tergeolokasi (tanggal/jam) | ✓ | – | S | L | 0.5 | solar position (asumsi crate) | G U | T+R | belum |
-| 39 | Section plane (+ fill) | ✓ | P | S | L | 0.5 | — | G | T | belum |
+| 39 | Section plane (+ fill) | ✓ | P | S | L | 0.5 | — | G | T | selesai (v0.5): satu bidang per proyek |
 | 40 | Styles (preset edge/face/background) | ✓ | ? | C | M | 0.5 | — | G | T | belum |
 | 41 | Fog / watermark | ✓ | – | W | S | — | — | — | T | belum |
 
@@ -163,7 +163,7 @@ Legenda:
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 97 | Shortcut yang bisa diubah (preset gaya SketchUp) | ✓ | ✓ | M | S | 0.1 | — | U | T | belum; susunan toolbar sudah bisa diubah (v0.4) |
-| 98 | Tema terang/gelap | P | ? | C | S | 0.5 | — | G | T | belum |
+| 98 | Tema terang/gelap | P | ? | C | S | 0.5 | — | G | T | selesai (v0.5) |
 | 99 | Multi-bahasa (Inggris, Indonesia) | ✓ | ? | S | M | 0.5 | fluent crate (asumsi) | U | R | selesai (v0.1): 16 bahasa; selain Inggris dan Indonesia masih draf mesin |
 | 100 | Autosave + crash recovery | ✓ | ✓ | M | M | 0.1 | — | U E | T | selesai (v0.1) |
 | 103 | Masa coba dan langganan (saklar mati) | ✓ | – | S | L | 0.5 | — | U E | T | belum |

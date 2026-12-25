@@ -678,5 +678,14 @@
   "layer.remove_tip": "Solo del proyecto. El archivo de huellas no se borra.",
   "layer.missing": "No se leyó: {0}",
   "layer.added": "Capa de huellas: {0} polígonos, {1} omitidos.",
-  "layer.failed": "No se puede leer la capa {0}: {1}"
+  "layer.failed": "No se puede leer la capa {0}: {1}",
+  "toolbar.section": "Sección",
+  "view.section_active": "Sección activa",
+  "view.section_flip": "Invertir sección",
+  "view.section_delete": "Eliminar sección",
+  "tool.hint.section_place": "Haga clic en una cara para un plano de sección paralelo, o en suelo vacío para uno horizontal.",
+  "tool.hint.section_hold": "Mueva el plano y haga clic, o escriba una distancia. Esc cancela.",
+  "tool.hint.section_placed": "Haga clic en el tirador para deslizar el plano, o escriba una distancia. Esc lo suelta; el siguiente clic coloca uno nuevo.",
+  "error.section_place_first": "coloque primero un plano de sección",
+  "error.section_distance": "escriba una sola distancia"
 }

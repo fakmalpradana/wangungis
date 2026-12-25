@@ -678,5 +678,14 @@
   "layer.remove_tip": "From the project only. The footprint file is not deleted.",
   "layer.missing": "Not read: {0}",
   "layer.added": "Footprint layer: {0} polygons, {1} skipped.",
-  "layer.failed": "Cannot read the layer {0}: {1}"
+  "layer.failed": "Cannot read the layer {0}: {1}",
+  "toolbar.section": "Section",
+  "view.section_active": "Section active",
+  "view.section_flip": "Flip section",
+  "view.section_delete": "Delete section",
+  "tool.hint.section_place": "Click a face for a parallel section plane, or empty ground for a level one.",
+  "tool.hint.section_hold": "Move the plane and click, or type a distance. Esc cancels.",
+  "tool.hint.section_placed": "Click the handle to slide the plane, or type a distance. Esc lets go; the next click places a new one.",
+  "error.section_place_first": "place a section plane first",
+  "error.section_distance": "type one distance"
 }

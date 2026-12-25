@@ -678,5 +678,14 @@
   "layer.remove_tip": "Nur aus dem Projekt. Die Grundrissdatei wird nicht gelöscht.",
   "layer.missing": "Nicht gelesen: {0}",
   "layer.added": "Grundriss-Ebene: {0} Polygone, {1} übersprungen.",
-  "layer.failed": "Die Ebene {0} kann nicht gelesen werden: {1}"
+  "layer.failed": "Die Ebene {0} kann nicht gelesen werden: {1}",
+  "toolbar.section": "Schnitt",
+  "view.section_active": "Schnitt aktiv",
+  "view.section_flip": "Schnitt umkehren",
+  "view.section_delete": "Schnitt löschen",
+  "tool.hint.section_place": "Klicken Sie auf eine Fläche für eine parallele Schnittebene oder auf freien Boden für eine waagerechte.",
+  "tool.hint.section_hold": "Ebene verschieben und klicken oder Abstand eingeben. Esc bricht ab.",
+  "tool.hint.section_placed": "Auf den Griff klicken, um die Ebene zu verschieben, oder Abstand eingeben. Esc löst sie; der nächste Klick setzt eine neue.",
+  "error.section_place_first": "zuerst eine Schnittebene setzen",
+  "error.section_distance": "einen Abstand eingeben"
 }

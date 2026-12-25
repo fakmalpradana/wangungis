@@ -678,5 +678,14 @@
   "layer.remove_tip": "Chỉ gỡ khỏi dự án. Tệp dấu chân không bị xóa.",
   "layer.missing": "Không đọc được: {0}",
   "layer.added": "Lớp dấu chân: {0} đa giác, bỏ qua {1}.",
-  "layer.failed": "Không đọc được lớp {0}: {1}"
+  "layer.failed": "Không đọc được lớp {0}: {1}",
+  "toolbar.section": "Mặt cắt",
+  "view.section_active": "Bật mặt cắt",
+  "view.section_flip": "Đảo mặt cắt",
+  "view.section_delete": "Xóa mặt cắt",
+  "tool.hint.section_place": "Nhấp vào một mặt để đặt mặt phẳng cắt song song, hoặc vào nền trống để đặt mặt phẳng nằm ngang.",
+  "tool.hint.section_hold": "Di chuyển mặt phẳng rồi nhấp, hoặc nhập khoảng cách. Esc để hủy.",
+  "tool.hint.section_placed": "Nhấp vào tay nắm để trượt mặt phẳng, hoặc nhập khoảng cách. Esc để thả; lần nhấp tiếp theo đặt mặt phẳng mới.",
+  "error.section_place_first": "hãy đặt mặt phẳng cắt trước",
+  "error.section_distance": "hãy nhập một khoảng cách"
 }
