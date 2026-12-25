@@ -437,7 +437,7 @@ impl CrsDialog {
             });
         ui.separator();
         let red = |ui: &mut egui::Ui, text: String| {
-            ui.colored_label(egui::Color32::RED, text);
+            ui.colored_label(crate::theme::colors(ui).error, text);
         };
         match self.verdict() {
             Verdict::Empty => {

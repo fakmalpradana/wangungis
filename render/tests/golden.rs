@@ -12,7 +12,7 @@ use kernel::{
 };
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, class_color};
 use wangungis_render::{
-    Camera, DEPTH_FORMAT, LayerMesh, LayerPolygon, OverlayLines, Renderer, TileMesh,
+    Camera, DEPTH_FORMAT, LayerMesh, LayerPolygon, OverlayLines, Renderer, TileMesh, ViewColors,
 };
 use wangungis_scene::project::Project;
 
@@ -122,6 +122,15 @@ fn render(
 
 /// Draws `r` from `cam` into a fresh target.
 fn shoot(dq: &(wgpu::Device, wgpu::Queue), r: &mut Renderer, cam: &Camera) -> (Vec<u8>, usize) {
+    shoot_on(dq, r, cam, wgpu::Color::WHITE)
+}
+
+fn shoot_on(
+    dq: &(wgpu::Device, wgpu::Queue),
+    r: &mut Renderer,
+    cam: &Camera,
+    clear: wgpu::Color,
+) -> (Vec<u8>, usize) {
     let (device, queue) = dq;
     let tex = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
@@ -165,7 +174,7 @@ fn shoot(dq: &(wgpu::Device, wgpu::Queue), r: &mut Renderer, cam: &Camera) -> (V
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    load: wgpu::LoadOp::Clear(clear),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1438,4 +1447,55 @@ proptest::proptest! {
             proptest::prop_assert!(wangungis_pointcloud::box_in_view(&m, cam.eye, min, size));
         }
     }
+}
+
+/// The background and the free lines follow the view's colors; solid edges and
+/// the light look do not change.
+#[test]
+fn both_backgrounds_keep_free_lines_and_solid_edges() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let mut doc = box_doc(0.0, 0.0);
+    let ring = [
+        Point3::new(-2.0, -1.0, 0.0),
+        Point3::new(4.0, -3.0, 0.0),
+        Point3::new(4.0, -1.0, 0.0),
+    ];
+    let sk = doc.add_sketch(Plane::from_polygon(&ring).unwrap());
+    doc.sketch_mut(sk)
+        .unwrap()
+        .add_segment(ring[0], ring[1])
+        .unwrap();
+    let mut r = Renderer::new(&dq.0, FORMAT);
+    r.add_tile(
+        &dq.0,
+        &dq.1,
+        [0.0; 3],
+        &TileMesh::from_document(&doc).unwrap(),
+    );
+    let cam = camera([0.0; 3]);
+    let count = |px: &[u8], rgb: [u8; 3]| px.chunks(4).filter(|p| p[..3] == rgb).count();
+
+    let clear = r.clear_color();
+    let (light, draws) = shoot_on(&dq, &mut r, &cam, clear);
+    assert_eq!(draws, 2, "light: faces, then all edges at once");
+    assert_eq!(light[..3], [237, 240, 242]);
+    let dark_lines = count(&light, [26, 26, 26]);
+
+    r.set_colors(ViewColors {
+        background: [0.12, 0.13, 0.15],
+        line: [0.45, 0.46, 0.48],
+    });
+    let clear = r.clear_color();
+    let (dark, draws) = shoot_on(&dq, &mut r, &cam, clear);
+    assert_eq!(draws, 3, "dark: the sketch line has its own color");
+    assert_eq!(dark[..3], [31, 33, 38]);
+    let free = count(&dark, [115, 117, 122]);
+    assert!(free > 20, "free line: {free} px");
+    let solid = count(&dark, [26, 26, 26]);
+    assert!(solid > 20, "solid edges stay dark: {solid} px");
+    assert!(
+        (dark_lines as i64 - (solid + free) as i64).abs() <= 2,
+        "the same pixels are lines: {dark_lines} = {solid} + {free}"
+    );
 }

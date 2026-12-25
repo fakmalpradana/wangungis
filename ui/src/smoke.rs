@@ -67,6 +67,8 @@ struct Driver {
     /// Texts the last frame put on the clipboard.
     copied: Vec<String>,
     screen: egui::Vec2,
+    /// What the desktop says its theme is.
+    system: Option<egui::Theme>,
     /// Texture uploads the frames made, kept for `shot` (only with WANGUNGIS_UI_SHOT).
     pending: egui::TexturesDelta,
     shots: bool,
@@ -93,11 +95,13 @@ impl Driver {
             commands: Vec::new(),
             copied: Vec::new(),
             screen: SCREEN,
+            system: None,
             pending: Default::default(),
             shots: std::env::var_os("WANGUNGIS_UI_SHOT").is_some(),
             buttons: Default::default(),
         };
         d.ctx.enable_accesskit();
+        theme::install(&d.ctx, Default::default());
         // Panels take their size from the frame before: let the layout settle.
         for _ in 0..3 {
             d.frame(vec![]);
@@ -111,6 +115,7 @@ impl Driver {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             time: Some(self.time),
             predicted_dt: 0.05,
+            system_theme: self.system,
             events,
             ..Default::default()
         };
@@ -478,6 +483,7 @@ impl Driver {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             time: Some(self.time),
             predicted_dt: 0.05,
+            system_theme: self.system,
             ..Default::default()
         };
         let app = &mut self.app;
@@ -2585,7 +2591,9 @@ fn a_guide_is_seen_and_announced() {
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut d) = Driver::start() else { return };
     let guide_pixels = |d: &Driver| {
-        let want = GUIDE_COLOR.map(|c| (c * 255.0) as i32);
+        let want = theme::of(egui::Theme::Light)
+            .guide
+            .map(|c| (c * 255.0) as i32);
         let (_, _, px) = d.pixels();
         px.chunks(4)
             .filter(|p| (0..3).all(|k| (i32::from(p[k]) - want[k]).abs() < 50))
@@ -7117,6 +7125,86 @@ fn real_footprint_layer_numbers() {
         data.mesh.triangle_count(),
         blue_pixels(&d)
     );
+}
+
+/// The View menu picks the theme, the viewport's background follows it (also
+/// when the system changes under "follow system"), and the choice is kept.
+#[test]
+fn the_view_menu_switches_the_theme() {
+    use egui::ThemePreference as P;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let file = temp_dir("theme").join("theme");
+    d.app.theme_file = Some(file.clone());
+    let background = |d: &Driver| d.pixels().2[..3].to_vec();
+    let (light, dark) = ([237, 240, 242], [31, 33, 38]);
+    assert_eq!(background(&d), light, "a silent system means light");
+
+    d.system = Some(egui::Theme::Dark);
+    d.frame(vec![]);
+    assert_eq!(background(&d), dark);
+    assert!(d.ctx.global_style().visuals.dark_mode);
+
+    let pick = |d: &mut Driver, key: &str| {
+        for label in [t("menu.view"), t(key)] {
+            d.frame(vec![]);
+            let (_, at) = d
+                .texts()
+                .into_iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("no {label:?} on screen"));
+            d.click_at(at.center());
+        }
+        d.frame(vec![]);
+    };
+    for (key, choice, want) in [
+        ("menu.theme_light", P::Light, light),
+        ("menu.theme_dark", P::Dark, dark),
+        ("menu.theme_system", P::System, dark),
+    ] {
+        pick(&mut d, key);
+        assert_eq!(d.ctx.options(|o| o.theme_preference), choice);
+        assert_eq!(background(&d), want, "{key}");
+        assert_eq!(theme::read(&file), choice, "kept for the next start");
+    }
+    d.system = Some(egui::Theme::Light);
+    d.frame(vec![]);
+    assert_eq!(background(&d), light);
+}
+
+/// With `WANGUNGIS_UI_SHOT=dir`: a small model in both themes, to look at.
+#[test]
+fn theme_shots() {
+    if std::env::var_os("WANGUNGIS_UI_SHOT").is_none() {
+        return;
+    }
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    use egui::Key as K;
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.letter(K::P, "p");
+    d.click([3.5, 3.0, 0.0]);
+    d.value("3");
+    d.letter(K::L, "l");
+    d.click([9.0, 2.0, 0.0]);
+    d.click([9.0, 7.0, 0.0]);
+    d.key(K::Escape);
+    d.app.error = Some("Contoh galat".into());
+    d.app.unsaved = true;
+    for (name, system) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
+        d.system = Some(system);
+        d.letter(K::Space, " ");
+        d.click([3.5, 2.0, 1.5]);
+        d.shot(&format!("theme-{name}-selected"), SCREEN);
+        d.letter(K::L, "l");
+        d.hover([7.0, 2.0, 3.0]);
+        d.hover([7.0, 2.0, 0.0]);
+        d.shot(&format!("theme-{name}-snap"), SCREEN);
+        d.key(K::Escape);
+    }
 }
 
 /// Snapping rests while the view is dragged, and comes back when it is let go.

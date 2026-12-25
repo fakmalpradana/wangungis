@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **View menu > Theme**: follow the system (default), light or dark, remembered per user. The 3D view, axes, guides, markers and status texts have colours for both; material colours do not change. In the light theme the green axis, the orange preview and some snap markers are a shade darker, and status and error texts are easier to read.
+
 ### Changed
 - Orbiting and panning large models is smoother: snapping rests while the view is being dragged, and tiles and footprint layers outside the view are no longer drawn.
 

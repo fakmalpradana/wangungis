@@ -752,7 +752,7 @@ impl Account {
             ui.label(t("account.busy"));
         }
         if let Some(e) = &self.window_error {
-            ui.colored_label(egui::Color32::RED, e);
+            ui.colored_label(crate::theme::colors(ui).error, e);
         }
         ui.separator();
         ui.strong(t("account.delete"));

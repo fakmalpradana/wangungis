@@ -10,6 +10,7 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - `Camera { eye, target, fovy, aspect, near, far }`, dengan `eye`/`target` dalam `f64` lokal-proyek.
 - `Camera::view_proj_at_eye()`: rotasi view + proyeksi dengan mata di origin.
 - `Renderer::new(&Device, TextureFormat)`: depth `DEPTH_FORMAT` (Depth32Float).
+- `Renderer::set_colors(ViewColors { background, line })` dan `clear_color()`: warna yang mengikuti tema. `background` adalah tujuan pudarnya face dan harus dipakai pemanggil untuk clear; `line` adalah warna garis sketsa dan garis tepi layer, yang berada di depan latar. Garis tepi solid selalu gelap (0,1) karena berada di atas face. Bawaan `ViewColors::LIGHT` sama dengan tampilan v0.4. Nilai ditulis ke target apa adanya. Berlaku sejak `prepare` berikutnya.
 - `Renderer::add_tile(&Device, &Queue, origin_f64, &TileMesh)`: mengunggah tile, menggantikan tile dengan origin yang sama. `Renderer::clear_tiles()`.
 - Gambar di GPU disimpan menurut isinya: di-decode dan diunggah sekali, dipakai bersama semua tile, dan dibuang bila tidak ada tile yang memakainya. Gambar yang tidak terbaca atau melebihi batas digantikan putih 1 piksel (face tampil dengan warna material) dan tidak dicoba lagi selama dipakai. `image_count()` dan `images_decoded()` untuk memeriksanya.
 - `Renderer::set_layer(&Device, id, &LayerMesh)`, `remove_layer(id)`, `clear_layers()`: batch statis poligon datar (layer footprint). `LayerMesh::new(&[LayerPolygon { outer, holes, z }])` membuat sekali garis tepi dan isian dalam `f32` relatif terhadap pusat batch (RTC); segitiga dibuat Hew per poligon lewat objek lembaran, dan poligon yang ditolak Hew hanya punya garis tepi. `triangle_count()` dan `bounds()`. Isian digambar dengan alpha blending, dua sisi, tanpa menulis depth, setelah tile dan titik; face sudah diberi depth bias ke belakang sehingga isian yang berimpit dengan face tidak berkedip.
@@ -23,8 +24,9 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - Offset tile terhadap kamera dihitung dalam `f64`. Hanya hasil kecilnya yang diubah ke `f32`.
 - Render tile di origin, di 40 km, dan di UTM penuh (430000, 9150000) identik selama kamera ikut bergeser. Terukur 0,00% piksel berbeda; box di tepi tile (±1,6 km dari frame) 0,003%. Ambang: ≤ 0,1% (`tests/golden.rs`).
 - Kontrol negatif: tanpa RTC, yaitu geometri `f32` di koordinat UTM, render salah (terukur 1,1–1,2% piksel berbeda, ambang > 0,5%; render tidak boleh kosong).
-- Jumlah draw call = 2 × jumlah tile yang tampak + jumlah pasangan tile tampak dan gambar + jumlah chunk titik yang digambar + 2 × jumlah layer yang tampak + jumlah grup overlay (buffer kosong dilewati).
+- Jumlah draw call (tema terang) = 2 × jumlah tile yang tampak + jumlah pasangan tile tampak dan gambar + jumlah chunk titik yang digambar + 2 × jumlah layer yang tampak + jumlah grup overlay (buffer kosong dilewati).
 - Gambar dengan dan tanpa pemotongan pandangan sama persis (golden image), juga untuk tile yang hanya tersentuh tepi layar dan mata di dalam kotak tile. Uniform tiap tile terpisah: dua tile menghasilkan dua kotak di tempat yang benar.
+- Bila `ViewColors::line` berbeda dari warna garis tepi solid, tile tampak yang punya garis sketsa memakai satu draw call tambahan untuk garis itu.
 - Matriks view tetap finite saat kamera tegak lurus ke bawah atau mata = target.
 - Instance dengan pose berdeterminan negatif (cermin) digambar dengan urutan segitiga dibalik, supaya culling sisi belakang tetap menyembunyikan sisi dalam.
 - Face diberi depth bias agar edge koplanar tidak z-fight.

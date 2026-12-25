@@ -45,6 +45,7 @@ pub enum Action {
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
     ResetToolbar,
+    SetTheme(egui::ThemePreference),
     SetLang(Lang),
     Account,
     About,
@@ -100,6 +101,7 @@ impl Action {
         .chain((0..crate::TOOLS.len()).map(Tool))
         .chain((0..crate::camera::VIEWS.len()).map(View))
         .chain((0..=3).map(ShowLod))
+        .chain(THEMES.map(|(choice, _)| SetTheme(choice)))
         .chain(Lang::ALL.into_iter().map(SetLang))
         .collect()
     }
@@ -135,6 +137,13 @@ impl Accel {
         }
     }
 }
+
+/// The View menu's theme group, with each entry's catalog key.
+const THEMES: [(egui::ThemePreference, &str); 3] = [
+    (egui::ThemePreference::System, "menu.theme_system"),
+    (egui::ThemePreference::Light, "menu.theme_light"),
+    (egui::ThemePreference::Dark, "menu.theme_dark"),
+];
 
 pub struct Item {
     pub action: Action,
@@ -247,6 +256,8 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         I(Item::new(Action::ShowLod(3), "menu.show_lod3")),
         I(Item::new(Action::ShowLod(0), "menu.show_lod_highest")),
     ]);
+    view.push(Sep);
+    view.extend(THEMES.map(|(choice, key)| I(Item::new(Action::SetTheme(choice), key))));
     view.extend([Sep, I(Item::new(Action::ResetToolbar, "toolbar.reset"))]);
     // A single letter is a tool key: it stays in the label, not on a native
     // accelerator, which would take the letter from the text boxes.
@@ -320,6 +331,8 @@ pub struct Enabled {
     /// Group and Component: also on for a drawing, which gets told why not.
     pub group: bool,
     pub zoom_selection: bool,
+    /// The theme chosen: its entry is marked.
+    pub theme: egui::ThemePreference,
 }
 
 impl Enabled {
@@ -387,6 +400,13 @@ pub fn show(ui: &mut egui::Ui, on: Enabled) -> Option<Action> {
 }
 
 fn item(ui: &mut egui::Ui, it: &Item, on: Enabled) -> Option<Action> {
+    if let Action::SetTheme(choice) = it.action {
+        let clicked = ui.radio(on.theme == choice, t(it.label)).clicked();
+        return clicked.then(|| {
+            ui.close();
+            it.action
+        });
+    }
     let mut button = egui::Button::new(t(it.label));
     if let Some(a) = it.accel {
         button = button.shortcut_text(
@@ -496,6 +516,7 @@ mod native {
         #[cfg(target_os = "windows")]
         hwnd: Arc<AtomicIsize>,
         langs: Vec<(Lang, CheckMenuItem)>,
+        themes: Vec<(egui::ThemePreference, CheckMenuItem)>,
         on: Option<Enabled>,
         shown: Lang,
         /// Menu clicks, filled by muda's handler.
@@ -518,6 +539,7 @@ mod native {
                 #[cfg(target_os = "windows")]
                 hwnd: Arc::default(),
                 langs: Vec::new(),
+                themes: Vec::new(),
                 on: None,
                 shown: wangungis_i18n::current(),
                 queue: Arc::default(),
@@ -527,6 +549,18 @@ mod native {
                 for entry in &m.entries {
                     let appended = match entry {
                         Entry::Sep => sub.append(&PredefinedMenuItem::separator()),
+                        Entry::Item(Item {
+                            action: action @ Action::SetTheme(choice),
+                            label,
+                            ..
+                        }) => {
+                            // `sync` puts the mark.
+                            let c =
+                                CheckMenuItem::with_id(action.id(), t(label), true, false, None);
+                            let appended = sub.append(&c);
+                            b.themes.push((*choice, c));
+                            appended
+                        }
                         Entry::Item(it) => {
                             let accel = it.accel.map(|a| {
                                 let mut mods = if cfg!(target_os = "macos") {
@@ -661,9 +695,19 @@ mod native {
                 for (text, key) in &b.texts {
                     text.set(t(key));
                 }
+                for (choice, c) in &b.themes {
+                    if let Some((_, key)) = THEMES.iter().find(|(t, _)| t == choice) {
+                        c.set_text(t(key));
+                    }
+                }
                 b.shown = lang;
             }
             // A click on a checked item unchecks it: put the marks right every time.
+            for (choice, c) in &b.themes {
+                if c.is_checked() != (*choice == on.theme) {
+                    c.set_checked(*choice == on.theme);
+                }
+            }
             for (l, c) in &b.langs {
                 if c.is_checked() != (*l == lang) {
                     c.set_checked(*l == lang);

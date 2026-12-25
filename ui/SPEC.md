@@ -71,6 +71,7 @@ Shell aplikasi desktop F0. Membuka `.hew` atau proyek `.wangun`, menampilkannya 
 
 ## Struktur
 - `camera.rs`: `Orbit`, logika kamera murni `f64`, dengan test unit tanpa GPU (jarak mata, batas pitch, pan mengikuti kursor, sinar lewat pikselnya, batas zoom, fit).
+- `theme.rs`: tabel warna per tema dan pilihan tema yang disimpan.
 - `fonts.rs`: font Noto yang dibundel (ADR-010): `definitions(lang)` menambahkan Noto Sans, Arab, Devanagari, Thai, dan CJK sebagai fallback di belakang font bawaan egui; `cjk_face(lang)` memilih satu wajah CJK per bahasa. Test: glyph untuk setiap karakter katalog dan nama bahasa, urutan fallback, wajah CJK, ukuran berkas.
 - `footprint.rs`: jendela impor footprint (`ImportDialog`, tanpa GPU), `Job`, `build` (footprint menjadi `Prism` dengan atribut), `report` (kalimat status), dan `entity_rows` (atribut untuk Info entitas). Test unit untuk semuanya kecuali `show`.
 - `layers.rs`: layer footprint: baca dan bangun di thread latar, daftar `<proyek>.footprints.json`, dan panelnya. Diuji di `smoke.rs`.
@@ -93,6 +94,13 @@ Shell aplikasi desktop F0. Membuka `.hew` atau proyek `.wangun`, menampilkannya 
 - Pilihan disimpan sebagai kode bahasa di `~/.wangungis/lang` (seperti `unit`) dan dibaca saat start; berkas hilang atau kode tak dikenal berarti Indonesia. Teks sistem operasi seperti judul jendela berkas diambil saat jendela dibuka.
 - Font Noto dibundel (ADR-010), jadi semua 16 bahasa tampil tanpa kotak kosong. Dipasang di `App::new` setelah bahasa tersimpan dibaca; saat bahasa berganti, font dipasang ulang di frame berikutnya hanya jika wajah CJK-nya berbeda (Ja, Ko, ZhHans, ZhHant; lainnya memakai SC). Tata letak kanan-ke-kiri untuk Arab belum ada.
 - Nama cat yang dipilih disimpan ke dokumen dalam bahasa saat dipilih; nama itu data, tidak diterjemahkan ulang.
+
+## Tema
+- Menu Tampilan: **Tema: ikuti sistem** (bawaan), **Tema: terang**, **Tema: gelap**; yang aktif bertanda (`Action::SetTheme`, `ThemePreference` egui). Bisa dipakai juga saat jendela tanya terbuka atau aplikasi terkunci, seperti bahasa.
+- Pilihan disimpan di `~/.wangungis/theme` (`light`, `dark`, atau `system`); berkas hilang atau isi tak dikenal berarti ikuti sistem. Sistem yang tidak memberi tahu temanya (sebagian desktop Linux) mendapat tema terang.
+- Semua warna yang bergantung pada tema ada di satu tabel (`theme.rs`): latar dan garis bebas model, sumbu, panduan, pratinjau dan seleksi, kotak seleksi, penanda snap, serta teks peringatan, info, dan galat. Warna material dan point cloud tidak berubah.
+- Kontras (WCAG), dihitung oleh test: teks di panel paling sedikit 4,5:1; garis dan penanda di latar model paling sedikit 3:1. Karena face tetap terang di tema gelap, pratinjau dan penanda yang juga digambar di atas face memakai warna yang sama dengan tema terang, kecuali yang tidak cukup kontras di latar gelap.
+- Batas: kontras garis dan penanda terhadap face tidak dijamin.
 
 ## Non-goals (menyusul)
 - Dialog file native.

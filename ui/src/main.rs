@@ -20,6 +20,7 @@ mod roof;
 #[cfg(test)]
 mod smoke;
 mod texture;
+mod theme;
 mod toolbar;
 mod validate;
 
@@ -58,7 +59,6 @@ const SNAP_REACH: f32 = 8.0;
 const MARKER: f64 = 6.0;
 /// Half-length (m) of the drawn project axes.
 const AXIS_LEN: f64 = 500.0;
-const PREVIEW_COLOR: [f32; 3] = [0.95, 0.45, 0.0];
 /// The Paint Bucket's ready colors: name key and color.
 const PAINTS: [(&str, [u8; 3]); 12] = [
     ("paint.concrete", [190, 190, 185]),
@@ -74,8 +74,6 @@ const PAINTS: [(&str, [u8; 3]); 12] = [
     ("paint.yellow", [235, 200, 80]),
     ("paint.blue", [70, 110, 170]),
 ];
-/// Unlike the axes, the preview, the snap markers and the pale background.
-const GUIDE_COLOR: [f32; 3] = [0.85, 0.0, 0.55];
 /// Seconds between autosaves of a project with unsaved changes.
 const AUTOSAVE_S: f64 = 60.0;
 /// Point cloud caches are trimmed to this size at startup, oldest first.
@@ -259,6 +257,10 @@ struct App {
     toolbar: toolbar::Layout,
     /// Same for the toolbar.
     toolbar_file: Option<PathBuf>,
+    /// Where the theme choice is kept.
+    theme_file: Option<PathBuf>,
+    /// The theme the viewport was last drawn in.
+    theme: egui::Theme,
     /// What the user is typing for the tool.
     typed: String,
     /// The Outliner's lines and what is open in it, refreshed when something changed.
@@ -376,6 +378,13 @@ impl App {
             app.unit = read_unit(p);
             app.tool.set_unit(app.unit);
         }
+        app.theme_file = user_file("theme");
+        let choice = app
+            .theme_file
+            .as_deref()
+            .map(theme::read)
+            .unwrap_or_default();
+        theme::install(&cc.egui_ctx, choice);
         app.toolbar_file = user_file("toolbar");
         if let Some(p) = &app.toolbar_file {
             app.toolbar = toolbar::read(p);
@@ -405,6 +414,8 @@ impl App {
             unit_file: None,
             toolbar: Default::default(),
             toolbar_file: None,
+            theme_file: None,
+            theme: egui::Theme::Light,
             lang_file: None,
             typed: String::new(),
             outline_rows: Vec::new(),
@@ -1370,6 +1381,20 @@ impl App {
         }
     }
 
+    fn set_theme(&mut self, ctx: &egui::Context, choice: egui::ThemePreference) {
+        ctx.set_theme(choice);
+        ctx.request_repaint();
+        if let Some(p) = &self.theme_file {
+            let written = p
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(p, theme::code(choice)));
+            if let Err(e) = written {
+                self.error = Some(tf("error.theme_not_saved", &[&e]));
+            }
+        }
+    }
+
     /// Runs `edit` on what Select holds, then starts the tool over: the ids it
     /// held may be gone. A node the edit hands back is picked.
     fn on_picked(
@@ -1778,7 +1803,12 @@ impl App {
             return;
         }
         // Windows that ask something own the input; these can still be used.
-        if self.modal() && !matches!(action, Action::Quit | Action::About | Action::SetLang(_)) {
+        if self.modal()
+            && !matches!(
+                action,
+                Action::Quit | Action::About | Action::SetLang(_) | Action::SetTheme(_)
+            )
+        {
             return;
         }
         // Locked: the project can still be saved and exported (ADR-015), nothing else.
@@ -1787,6 +1817,7 @@ impl App {
                 action,
                 Action::Quit
                     | Action::SetLang(_)
+                    | Action::SetTheme(_)
                     | Action::Save
                     | Action::SaveAs
                     | Action::Export
@@ -1834,6 +1865,7 @@ impl App {
                 self.camera_moved();
             }
             Action::SetLang(lang) => self.set_lang(lang),
+            Action::SetTheme(choice) => self.set_theme(ctx, choice),
             Action::About => self.about_open = true,
             Action::Account => self.account.open_window(ctx),
             Action::Quit => self.leave(Leaving::Close),
@@ -1877,6 +1909,7 @@ impl App {
         let picked = self.tool.picked_nodes().is_some();
         let drawing = matches!(self.tool.selected(), Some(Target::Region { .. }));
         menu::Enabled {
+            theme: ctx.options(|o| o.theme_preference),
             save: free && (self.unsaved || self.source.path.is_none()),
             undo: typing || (editing && self.scene.can_undo()),
             redo: typing || (editing && self.scene.can_redo()),
@@ -2240,9 +2273,10 @@ impl App {
             return;
         }
         let p3 = |p: Point3| [p.x, p.y, p.z];
-        let mut groups = axes_overlay();
+        let colors = theme::of(self.theme);
+        let mut groups = axes_overlay(colors);
         groups.push(OverlayLines {
-            color: GUIDE_COLOR,
+            color: colors.guide,
             lines: self
                 .scene
                 .guide_lines()
@@ -2254,7 +2288,11 @@ impl App {
             .snap
             .is_some_and(|h| matches!(h.snap.kind, SnapKind::Parallel | SnapKind::Perpendicular));
         groups.push(OverlayLines {
-            color: if inferred { GUIDE_COLOR } else { PREVIEW_COLOR },
+            color: if inferred {
+                colors.guide
+            } else {
+                colors.preview
+            },
             lines: preview
                 .lines
                 .iter()
@@ -2262,7 +2300,7 @@ impl App {
                 .collect(),
         });
         groups.push(OverlayLines {
-            color: PREVIEW_COLOR,
+            color: colors.preview,
             lines: self.roof_ghost(),
         });
         if let Some(hit) = preview.snap {
@@ -2271,7 +2309,7 @@ impl App {
             let d = (0..3).map(|k| (at[k] - eye[k]).powi(2)).sum::<f64>().sqrt();
             let r = MARKER * Orbit::m_per_unit(d, viewport_h);
             groups.push(OverlayLines {
-                color: snap_color(hit.snap.kind),
+                color: snap_color(colors, hit.snap.kind),
                 lines: (0..3)
                     .map(|k| {
                         let (mut a, mut b) = (at, at);
@@ -2360,12 +2398,7 @@ impl App {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.93,
-                            g: 0.94,
-                            b: 0.95,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(self.renderer.clear_color()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -2390,31 +2423,29 @@ fn empty_scene() -> Scene {
 }
 
 /// The project axes, so an empty view still has a reference.
-fn axes_overlay() -> Vec<OverlayLines> {
+fn axes_overlay(colors: &theme::Colors) -> Vec<OverlayLines> {
     (0..3)
         .map(|k| {
-            let mut color = [0.0f32; 3];
-            color[k] = 0.8;
             let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
             a[k] = -AXIS_LEN;
             b[k] = AXIS_LEN;
             OverlayLines {
-                color,
+                color: colors.axes[k],
                 lines: vec![(a, b)],
             }
         })
         .collect()
 }
 
-fn snap_color(kind: SnapKind) -> [f32; 3] {
+fn snap_color(colors: &theme::Colors, kind: SnapKind) -> [f32; 3] {
     match kind {
-        SnapKind::Endpoint | SnapKind::Center | SnapKind::Quadrant => [0.0, 0.7, 0.1],
-        SnapKind::Midpoint | SnapKind::Tangent => [0.0, 0.7, 0.8],
-        SnapKind::Intersection => [0.9, 0.55, 0.0],
-        SnapKind::OnEdge => [0.85, 0.1, 0.1],
-        SnapKind::OnFace => [0.1, 0.2, 0.9],
-        SnapKind::OnAxis => [0.7, 0.1, 0.7],
-        SnapKind::OnGuide | SnapKind::Parallel | SnapKind::Perpendicular => GUIDE_COLOR,
+        SnapKind::Endpoint | SnapKind::Center | SnapKind::Quadrant => colors.snap_end,
+        SnapKind::Midpoint | SnapKind::Tangent => colors.snap_mid,
+        SnapKind::Intersection => colors.snap_cross,
+        SnapKind::OnEdge => colors.snap_edge,
+        SnapKind::OnFace => colors.snap_face,
+        SnapKind::OnAxis => colors.snap_axis,
+        SnapKind::OnGuide | SnapKind::Parallel | SnapKind::Perpendicular => colors.guide,
     }
 }
 
@@ -2442,9 +2473,9 @@ fn dragged_far(ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) -> bool {
 
 /// The box being dragged: solid from left to right (only what is inside), dashed
 /// from right to left (also what it touches).
-fn box_shapes(from: egui::Pos2, to: egui::Pos2) -> Vec<egui::Shape> {
+fn box_shapes(from: egui::Pos2, to: egui::Pos2, color: egui::Color32) -> Vec<egui::Shape> {
     let r = egui::Rect::from_two_pos(from, to);
-    let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(0, 110, 170));
+    let stroke = egui::Stroke::new(1.5, color);
     let path = [
         r.left_top(),
         r.right_top(),
@@ -2939,7 +2970,7 @@ impl App {
         // An error can be longer than what the status bar has left, so it takes the
         // full width of the hint row, and wraps there.
         egui::Panel::bottom("hint").show(ui, |ui| match &self.error {
-            Some(e) => ui.colored_label(egui::Color32::RED, e),
+            Some(e) => ui.colored_label(theme::colors(ui).error, e),
             None => ui.label(self.tool.hint()),
         });
         // Coordinates are always metres, whatever unit lengths are shown in.
@@ -2979,15 +3010,15 @@ impl App {
                     ui.separator();
                 }
                 if self.tool.copying() {
-                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), t("status.copying"));
+                    ui.colored_label(theme::colors(ui).warn, t("status.copying"));
                     ui.separator();
                 }
                 if let Some(open) = self.session_label() {
-                    ui.colored_label(egui::Color32::from_rgb(0, 110, 170), open);
+                    ui.colored_label(theme::colors(ui).info, open);
                     ui.separator();
                 }
                 if self.tool.keeping() {
-                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), t("status.new_solid"));
+                    ui.colored_label(theme::colors(ui).warn, t("status.new_solid"));
                     ui.separator();
                 }
                 if let Some(hit) = self.tool.preview().snap {
@@ -3000,7 +3031,7 @@ impl App {
                 }
                 if let account::Gate::Warn(days) = self.account.gate() {
                     ui.colored_label(
-                        egui::Color32::from_rgb(200, 120, 0),
+                        theme::colors(ui).warn,
                         tf("account.expiry_warning", &[&days]),
                     );
                     ui.separator();
@@ -3027,13 +3058,13 @@ impl App {
                 if self.split_on_open {
                     ui.separator();
                     ui.colored_label(
-                        egui::Color32::from_rgb(200, 120, 0),
+                        theme::colors(ui).warn,
                         tf("status.split", &[&self.tile_count()]),
                     );
                 }
                 if self.unsaved {
                     ui.separator();
-                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), t("status.unsaved"));
+                    ui.colored_label(theme::colors(ui).warn, t("status.unsaved"));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let dt = ui.input(|i| i.stable_dt);
@@ -3084,6 +3115,13 @@ impl App {
                         ui.ctx().request_repaint();
                     }
                 }
+                // Following the system, the theme changes with no action of ours.
+                let theme = ui.ctx().theme();
+                if theme != self.theme {
+                    self.theme = theme;
+                    self.renderer.set_colors(theme::of(theme).view);
+                    self.overlay_shown = None;
+                }
                 self.refresh_overlay(size.y);
                 self.render();
                 if self.scene.clouds.busy() || self.layers.iter().any(|l| l.loading()) {
@@ -3095,7 +3133,8 @@ impl App {
                 if let (Some(from), Some(to)) = (self.boxing, ui.input(|i| i.pointer.latest_pos()))
                     && dragged_far(ui.ctx(), from, to)
                 {
-                    ui.painter_at(rect).extend(box_shapes(from, to));
+                    let color = theme::colors(ui).select_box;
+                    ui.painter_at(rect).extend(box_shapes(from, to, color));
                 }
                 // Left over from before a view drag, it would follow the pointer.
                 if !self.view_drag(&resp)
@@ -3242,7 +3281,7 @@ impl App {
                     });
                     if offset != [0.0; 3] {
                         ui.colored_label(
-                            egui::Color32::from_rgb(190, 130, 30),
+                            theme::colors(ui).warn,
                             tf(
                                 "cloud.offset",
                                 &[
@@ -3256,7 +3295,7 @@ impl App {
                 }
                 for missing in self.clouds_missing.clone() {
                     ui.colored_label(
-                        egui::Color32::from_rgb(170, 40, 40),
+                        theme::colors(ui).error,
                         tf("cloud.missing", &[&missing.path.display()]),
                     );
                 }
@@ -4111,9 +4150,10 @@ mod tests {
     #[test]
     fn a_window_box_is_solid_and_a_crossing_box_dashed() {
         let (a, b) = (egui::pos2(10.0, 20.0), egui::pos2(110.0, 80.0));
-        let solid = box_shapes(a, b);
+        let color = egui::Color32::WHITE;
+        let solid = box_shapes(a, b, color);
         assert!(matches!(&solid[..], [egui::Shape::Path(p)] if p.points.len() == 5));
-        assert!(box_shapes(b, a).len() > 10, "one segment per dash");
+        assert!(box_shapes(b, a, color).len() > 10, "one segment per dash");
     }
 
     #[test]
@@ -4238,7 +4278,8 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), SnapKind::COUNT);
         for k in SnapKind::ALL {
-            assert_ne!(snap_color(k), [0.0; 3], "{k:?}");
+            let colors = theme::of(egui::Theme::Light);
+            assert_ne!(snap_color(colors, k), [0.0; 3], "{k:?}");
         }
     }
 
