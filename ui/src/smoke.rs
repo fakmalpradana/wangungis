@@ -67,6 +67,8 @@ struct Driver {
     /// Texts the last frame put on the clipboard.
     copied: Vec<String>,
     screen: egui::Vec2,
+    /// What the desktop says its theme is.
+    system: Option<egui::Theme>,
     /// Texture uploads the frames made, kept for `shot` (only with WANGUNGIS_UI_SHOT).
     pending: egui::TexturesDelta,
     shots: bool,
@@ -93,11 +95,13 @@ impl Driver {
             commands: Vec::new(),
             copied: Vec::new(),
             screen: SCREEN,
+            system: None,
             pending: Default::default(),
             shots: std::env::var_os("WANGUNGIS_UI_SHOT").is_some(),
             buttons: Default::default(),
         };
         d.ctx.enable_accesskit();
+        theme::install(&d.ctx, Default::default());
         // Panels take their size from the frame before: let the layout settle.
         for _ in 0..3 {
             d.frame(vec![]);
@@ -111,6 +115,7 @@ impl Driver {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             time: Some(self.time),
             predicted_dt: 0.05,
+            system_theme: self.system,
             events,
             ..Default::default()
         };
@@ -410,6 +415,64 @@ impl Drop for Driver {
 }
 
 impl Driver {
+    /// Paints tessellated egui output, with the textures kept in `pending`, into a
+    /// new `w` x `h` texture, as eframe does into the window.
+    fn paint(
+        &mut self,
+        jobs: &[egui::ClippedPrimitive],
+        [w, h]: [u32; 2],
+        ppp: f32,
+    ) -> wgpu::Texture {
+        let rs = self.app.rs.clone();
+        let target = rs.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui shot"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: rs.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [w, h],
+            pixels_per_point: ppp,
+        };
+        let mut enc = rs.device.create_command_encoder(&Default::default());
+        {
+            let mut renderer = rs.renderer.write();
+            for (id, deltas) in &self.pending.set {
+                for delta in deltas {
+                    renderer.update_texture(&rs.device, &rs.queue, *id, delta);
+                }
+            }
+            renderer.update_buffers(&rs.device, &rs.queue, &mut enc, jobs, &screen);
+            let view = target.create_view(&Default::default());
+            let mut pass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            renderer.render(&mut pass, jobs, &screen);
+        }
+        rs.queue.submit([enc.finish()]);
+        self.pending.clear();
+        target
+    }
+
     /// With `WANGUNGIS_UI_SHOT=dir`: the whole window of a `size` screen at 2 pixels
     /// per point, painted by egui_wgpu, as `<name>.ppm`. Otherwise nothing.
     fn shot(&mut self, name: &str, size: egui::Vec2) {
@@ -428,6 +491,7 @@ impl Driver {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             time: Some(self.time),
             predicted_dt: 0.05,
+            system_theme: self.system,
             ..Default::default()
         };
         let app = &mut self.app;
@@ -437,52 +501,8 @@ impl Driver {
             .append(std::mem::take(&mut output.textures_delta));
         let jobs = self.ctx.tessellate(output.shapes, PPP);
         let (w, h) = ((size.x * PPP) as u32, (size.y * PPP) as u32);
+        let target = self.paint(&jobs, [w, h], PPP);
         let rs = self.app.rs.clone();
-        let target = rs.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ui shot"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: rs.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [w, h],
-            pixels_per_point: PPP,
-        };
-        let mut enc = rs.device.create_command_encoder(&Default::default());
-        {
-            let mut renderer = rs.renderer.write();
-            for (id, deltas) in &self.pending.set {
-                for delta in deltas {
-                    renderer.update_texture(&rs.device, &rs.queue, *id, delta);
-                }
-            }
-            renderer.update_buffers(&rs.device, &rs.queue, &mut enc, &jobs, &screen);
-            let view = target.create_view(&Default::default());
-            let mut pass = enc
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                })
-                .forget_lifetime();
-            renderer.render(&mut pass, &jobs, &screen);
-        }
-        rs.queue.submit([enc.finish()]);
         let bgra = matches!(
             rs.target_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
@@ -493,7 +513,6 @@ impl Driver {
             ppm.extend_from_slice(&[r, p[1], b]);
         }
         std::fs::write(PathBuf::from(dir).join(format!("{name}.ppm")), ppm).unwrap();
-        self.pending.clear();
         self.screen = SCREEN;
         self.ctx.set_pixels_per_point(1.0);
     }
@@ -2580,7 +2599,9 @@ fn a_guide_is_seen_and_announced() {
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut d) = Driver::start() else { return };
     let guide_pixels = |d: &Driver| {
-        let want = GUIDE_COLOR.map(|c| (c * 255.0) as i32);
+        let want = theme::of(egui::Theme::Light)
+            .guide
+            .map(|c| (c * 255.0) as i32);
         let (_, _, px) = d.pixels();
         px.chunks(4)
             .filter(|p| (0..3).all(|k| (i32::from(p[k]) - want[k]).abs() < 50))
@@ -7112,6 +7133,250 @@ fn real_footprint_layer_numbers() {
         data.mesh.triangle_count(),
         blue_pixels(&d)
     );
+}
+
+/// Snapping rests while the view is dragged, and comes back when it is let go.
+#[test]
+fn no_snapping_while_the_view_is_dragged() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(egui::Key::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.value("5;4");
+    d.hover([7.0, 6.0, 0.0]);
+    let at = d.pixel([7.0, 6.0, 0.0]);
+    let snapped = d.app.tool.preview().snap.expect("the corner snaps");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let yaw = d.app.orbit.yaw;
+    d.frame(vec![button(at, true)]);
+    let mut to = at;
+    for _ in 0..6 {
+        to.x += 20.0;
+        d.frame(vec![egui::Event::PointerMoved(to)]);
+    }
+    assert!((yaw - d.app.orbit.yaw).abs() > 0.5, "the view turned");
+    assert_eq!(d.app.tool.preview().snap, Some(snapped), "not fed");
+    d.frame(vec![button(to, false)]);
+    d.frame(vec![]);
+    assert_ne!(d.app.tool.preview().snap, Some(snapped), "snaps again");
+}
+
+/// Whole-frame times of one turn around a project, dragged with the middle button
+/// as a user orbits: egui run (UI, overlay and the model's CPU side), tessellation,
+/// painting egui, and the wait for the GPU. Run by hand, on a real GPU:
+/// `WANGUNGIS_BENCH_PROJECT=<.hew> cargo test --release -p wangungis orbit_frame_times -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark: needs a real GPU and WANGUNGIS_BENCH_PROJECT"]
+fn orbit_frame_times() {
+    use std::time::Instant;
+    const FRAMES: usize = 240;
+    let Some(path) = std::env::var_os("WANGUNGIS_BENCH_PROJECT") else {
+        eprintln!("set WANGUNGIS_BENCH_PROJECT to a .hew file");
+        return;
+    };
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let cache = std::env::temp_dir().join(format!("wangungis-bench-{}", std::process::id()));
+    d.app.cache_dir = Some(cache.clone());
+    d.screen = egui::vec2(1920.0, 1080.0);
+    // A new context, so that its textures are kept for painting, and without the
+    // accessibility tree, which the app builds only for a screen reader.
+    d.ctx = egui::Context::default();
+    d.shots = true;
+    d.app.open_path(Path::new(&path));
+    assert_eq!(d.app.error, None);
+    // Until the clouds and layers are read; then fit again, as their boxes are known.
+    loop {
+        d.frame(vec![]);
+        if !d.app.scene.clouds.busy() && !d.app.layers.iter().any(|l| l.loading()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+
+    let start = egui::pos2(300.0, 540.0);
+    let step = (std::f64::consts::TAU / 0.008 / FRAMES as f64) as f32;
+    let button = egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    d.frame(vec![egui::Event::PointerMoved(start)]);
+    d.frame(vec![button]);
+    let mut at = start;
+    // A few frames past egui's drag threshold, not timed.
+    let warm = 10;
+    let mut times: [Vec<f64>; 8] = Default::default();
+    let mut yaw = 0.0;
+    for n in 0..warm + FRAMES {
+        if n == warm {
+            yaw = d.app.orbit.yaw;
+        }
+        at.x += step;
+        d.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, d.screen)),
+            time: Some(d.time),
+            predicted_dt: 0.05,
+            events: vec![egui::Event::PointerMoved(at)],
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let app = &mut d.app;
+        let mut output = d.ctx.run_ui(input, |ui| app.shell(ui));
+        let t1 = Instant::now();
+        d.pending.append(std::mem::take(&mut output.textures_delta));
+        let jobs = d.ctx.tessellate(output.shapes, 1.0);
+        let t2 = Instant::now();
+        let _target = d.paint(&jobs, [1920, 1080], 1.0);
+        let t3 = Instant::now();
+        let wait = |d: &Driver| {
+            d.app
+                .rs
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        };
+        wait(&d);
+        let t4 = Instant::now();
+        // Outside the frame: the model alone again, to split it from the UI.
+        d.app.render();
+        let t5 = Instant::now();
+        wait(&d);
+        let t6 = Instant::now();
+        if n >= warm {
+            for (list, (a, b)) in times.iter_mut().zip([
+                (t0, t4),
+                (t0, t1),
+                (t1, t2),
+                (t2, t3),
+                (t3, t4),
+                (t4, t5),
+                (t5, t6),
+                (t4, t6),
+            ]) {
+                list.push((b - a).as_secs_f64() * 1000.0);
+            }
+        }
+    }
+    let turned = (yaw - d.app.orbit.yaw).abs();
+    assert!(turned > 6.0, "one turn, got {turned} rad");
+    println!(
+        "{}: {} triangles, {} tiles",
+        Path::new(&path).display(),
+        d.counts().1,
+        d.app.tile_count()
+    );
+    for (name, mut ms) in [
+        "frame",
+        "  egui run (ui+overlay+render cpu)",
+        "  tessellate",
+        "  paint egui (cpu)",
+        "  gpu wait",
+        "model alone: render cpu",
+        "model alone: gpu wait",
+        "model alone: total",
+    ]
+    .into_iter()
+    .zip(times)
+    {
+        ms.sort_by(f64::total_cmp);
+        let p95 = ms[ms.len() * 95 / 100 - 1];
+        println!(
+            "{name:<36} median {:>7.2} ms  p95 {p95:>7.2} ms",
+            ms[ms.len() / 2]
+        );
+    }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+/// The View menu picks the theme, the viewport's background follows it (also
+/// when the system changes under "follow system"), and the choice is kept.
+#[test]
+fn the_view_menu_switches_the_theme() {
+    use egui::ThemePreference as P;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let file = temp_dir("theme").join("theme");
+    d.app.theme_file = Some(file.clone());
+    let background = |d: &Driver| d.pixels().2[..3].to_vec();
+    let (light, dark) = ([237, 240, 242], [31, 33, 38]);
+    assert_eq!(background(&d), light, "a silent system means light");
+
+    d.system = Some(egui::Theme::Dark);
+    d.frame(vec![]);
+    assert_eq!(background(&d), dark);
+    assert!(d.ctx.global_style().visuals.dark_mode);
+
+    let pick = |d: &mut Driver, key: &str| {
+        for label in [t("menu.view"), t(key)] {
+            d.frame(vec![]);
+            let (_, at) = d
+                .texts()
+                .into_iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("no {label:?} on screen"));
+            d.click_at(at.center());
+        }
+        d.frame(vec![]);
+    };
+    for (key, choice, want) in [
+        ("menu.theme_light", P::Light, light),
+        ("menu.theme_dark", P::Dark, dark),
+        ("menu.theme_system", P::System, dark),
+    ] {
+        pick(&mut d, key);
+        assert_eq!(d.ctx.options(|o| o.theme_preference), choice);
+        assert_eq!(background(&d), want, "{key}");
+        assert_eq!(theme::read(&file), choice, "kept for the next start");
+    }
+    d.system = Some(egui::Theme::Light);
+    d.frame(vec![]);
+    assert_eq!(background(&d), light);
+}
+
+/// With `WANGUNGIS_UI_SHOT=dir`: a small model in both themes, to look at.
+#[test]
+fn theme_shots() {
+    if std::env::var_os("WANGUNGIS_UI_SHOT").is_none() {
+        return;
+    }
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    use egui::Key as K;
+    d.letter(K::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.letter(K::P, "p");
+    d.click([3.5, 3.0, 0.0]);
+    d.value("3");
+    d.letter(K::L, "l");
+    d.click([9.0, 2.0, 0.0]);
+    d.click([9.0, 7.0, 0.0]);
+    d.key(K::Escape);
+    d.app.error = Some("Contoh galat".into());
+    d.app.unsaved = true;
+    for (name, system) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
+        d.system = Some(system);
+        d.letter(K::Space, " ");
+        d.click([3.5, 2.0, 1.5]);
+        d.shot(&format!("theme-{name}-selected"), SCREEN);
+        d.letter(K::L, "l");
+        d.hover([7.0, 2.0, 3.0]);
+        d.hover([7.0, 2.0, 0.0]);
+        d.shot(&format!("theme-{name}-snap"), SCREEN);
+        d.key(K::Escape);
+    }
 }
 
 /// View > Parallel, then draw, box-select, look straight down and scroll, all

@@ -647,7 +647,7 @@ impl CloudSet {
                 let size = chunk.info.size;
                 let shown = cloud.visible
                     && slice.is_none_or(|s| s.overlaps(min, size))
-                    && in_view(view, min, size);
+                    && box_in_view(&view.view_proj, view.eye, min, size);
                 if !shown {
                     chunk.wanted = base.min(most);
                     chunk.draw = 0;
@@ -970,13 +970,21 @@ impl Area {
     }
 }
 
-/// Whether a box, given from project zero, may show. Tests against the view's six
-/// planes: false only when all corners lie outside one.
-fn in_view(view: &View, min: [f64; 3], size: [f64; 3]) -> bool {
-    let m = &view.view_proj;
+/// Whether the box from `min` (`size` long) may show under `view_proj`
+/// (column-major), which looks from `reference` moved to the origin. False only
+/// when all eight corners lie outside the same clip plane, so a box around the
+/// eye, or with corners behind it, is never lost. Also what the renderer culls
+/// tiles and layers with.
+pub fn box_in_view(
+    view_proj: &[[f32; 4]; 4],
+    reference: [f64; 3],
+    min: [f64; 3],
+    size: [f64; 3],
+) -> bool {
+    let m = view_proj;
     let corners = (0..8).map(|i: usize| -> [f64; 4] {
         let p: [f64; 3] = std::array::from_fn(|k| {
-            min[k] + if i >> k & 1 == 1 { size[k] } else { 0.0 } - view.eye[k]
+            min[k] + if i >> k & 1 == 1 { size[k] } else { 0.0 } - reference[k]
         });
         std::array::from_fn(|r| {
             (0..3).map(|c| f64::from(m[c][r]) * p[c]).sum::<f64>() + f64::from(m[3][r])

@@ -5,15 +5,14 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
-
+- **View menu > Theme**: follow the system (default), light or dark, remembered per user. The 3D view, axes, guides, markers and status texts have colours for both; material colours do not change. In the light theme the green axis, the orange preview and some snap markers are a shade darker, and status and error texts are easier to read.
 - **View > Parallel** draws the model without perspective; drawing, snapping and box selection work the same, and switching keeps the size of what is in the middle.
 
 ### Changed
-
 - The Top view now looks exactly straight down, with north up, and you can orbit all the way to vertical.
+- Orbiting and panning large models is smoother: snapping rests while the view is being dragged, and tiles and footprint layers outside the view are no longer drawn.
 
 ### Fixed
-
 - Snapping now finds where two lines cross (edge and edge, construction line and edge or line, drawing axis and edge) also when the two lie in different parts of a large project.
 
 ## [0.4.0] - 2026-12-24

@@ -249,7 +249,7 @@ impl ImportDialog {
 
     fn ui(&mut self, ui: &mut egui::Ui) -> Answer {
         let red = |ui: &mut egui::Ui, text: String| {
-            ui.colored_label(egui::Color32::RED, text);
+            ui.colored_label(crate::theme::colors(ui).error, text);
         };
         ui.strong(&self.name);
         ui.label(tf(
@@ -337,7 +337,7 @@ impl ImportDialog {
             ui.add(egui::TextEdit::singleline(&mut self.height_text).desired_width(70.0));
         });
         if self.height().is_none() {
-            ui.colored_label(egui::Color32::RED, t("footprint.height_bad"));
+            ui.colored_label(crate::theme::colors(ui).error, t("footprint.height_bad"));
         }
         egui::ComboBox::from_label(t("footprint.id"))
             .selected_text(
@@ -382,7 +382,10 @@ impl ImportDialog {
                 ui.label(crs.name());
             }
             Some(Err(e)) => {
-                ui.colored_label(egui::Color32::RED, tf("crs.err_unusable", &[&e]));
+                ui.colored_label(
+                    crate::theme::colors(ui).error,
+                    tf("crs.err_unusable", &[&e]),
+                );
             }
         }
     }
