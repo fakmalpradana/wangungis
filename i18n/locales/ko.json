@@ -263,6 +263,7 @@
   "status.editing": "편집 중: {0}",
   "status.guide_made": "가이드가 만들어졌습니다: 분홍색 선이며, 스냅이 여기에 붙습니다.",
   "status.box_one_tile": "한 타일의 객체만 선택했습니다. 다른 타일의 객체는 제외되었습니다.",
+  "status.no_section_fill": "이 GPU는 단면을 채울 수 없습니다. 모델은 채우기 없이 잘립니다.",
   "status.exported": "{0}(으)로 내보냈습니다",
   "status.exported_3dtiles": "타일 {1}개를 3D Tiles로 {0}에 내보냈습니다",
   "status.exported_skipped": "{0}(으)로 내보냈습니다. 열려 있거나 1 mm 격자에서 붕괴되어 솔리드 {1}개를 제외했습니다.",

@@ -10,7 +10,8 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - `Camera { eye, target, up, projection, aspect, near, far }`, dengan `eye`/`target` dalam `f64` lokal-proyek. `projection` adalah `Projection::Perspective { fovy }` atau `Projection::Parallel { height }` (tinggi pandangan dalam meter); matriks paralel ortografik dengan kedalaman 0..1. `up` adalah arah atas layar, apa pun yang tidak searah pandangan; orbit memberi arah tepatnya sehingga pandangan tegak lurus ke bawah tidak berputar. Bila `up` searah pandangan, dipakai sumbu Y dunia.
 - `eye` adalah titik acuan RTC. Pada paralel ia tetap di dekat `target` dan `near` boleh negatif, sehingga benda di belakang mata tidak terpotong dan ketelitian `f32` tetap terjaga.
 - `Camera::view_proj_at_eye()`: rotasi view + proyeksi dengan mata di origin.
-- `Renderer::new(&Device, TextureFormat)`: depth `DEPTH_FORMAT` (Depth32Float).
+- `Renderer::new(&Device, TextureFormat)`. Format depth bergantung pada device: `Depth32FloatStencil8` bila fitur `DEPTH32FLOAT_STENCIL8` diaktifkan, selain itu `Depth32Float`. `depth_format()` memberi formatnya, `depth_attachment(&view)` memberi attachment yang sudah dibersihkan untuk pass `draw`, dan `can_fill()` menyatakan apakah potongan bisa diisi. Format depth 24 bit tidak dipakai karena kurang teliti untuk model kota.
+- `Renderer::set_section(Option<Section>)` (`Section` dari `scene`): bidang potong dalam `f64` lokal-proyek; `normal` menunjuk ke sisi yang dibuang, sama seperti Hew. `None` atau bidang tidak aktif tidak memotong apa pun. Berlaku sejak `prepare` dan `prepare_clouds` berikutnya, tanpa mengunggah mesh. Lihat bagian Bidang potong.
 - `Renderer::set_colors(ViewColors { background, line })` dan `clear_color()`: warna yang mengikuti tema. `background` adalah tujuan pudarnya face dan harus dipakai pemanggil untuk clear; `line` adalah warna garis sketsa dan garis tepi layer, yang berada di depan latar. Garis tepi solid selalu gelap (0,1) karena berada di atas face. Bawaan `ViewColors::LIGHT` sama dengan tampilan v0.4. Nilai ditulis ke target apa adanya. Berlaku sejak `prepare` berikutnya.
 - `Renderer::set_face_style(FaceStyle)`: `Shaded` (face bergambar digambar dengan warna materialnya saja, sama persis dengan face tanpa gambar), `Textured` (bawaan), `XRay` (face dicampur dengan alpha tetap 0,4 tanpa menulis depth, semua tile sebelum garis mana pun, sehingga semua garis terlihat; urutan face tidak diurutkan, jadi warna face bertumpuk bisa sedikit berbeda) dan `Wireframe` (tanpa face; semua garis memakai `ViewColors::line`). Berlaku pada `draw` berikutnya tanpa membangun atau mengunggah ulang apa pun. Point cloud, layer, dan overlay tidak terpengaruh.
 - `Renderer::add_tile(&Device, &Queue, origin_f64, &TileMesh)`: mengunggah tile, menggantikan tile dengan origin yang sama. `Renderer::clear_tiles()`.
@@ -26,7 +27,7 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - Offset tile terhadap kamera dihitung dalam `f64`. Hanya hasil kecilnya yang diubah ke `f32`.
 - Render tile di origin, di 40 km, dan di UTM penuh (430000, 9150000) identik selama kamera ikut bergeser. Terukur 0,00% piksel berbeda; box di tepi tile (±1,6 km dari frame) 0,003%. Ambang: ≤ 0,1% (`tests/golden.rs`).
 - Kontrol negatif: tanpa RTC, yaitu geometri `f32` di koordinat UTM, render salah (terukur 1,1–1,2% piksel berbeda, ambang > 0,5%; render tidak boleh kosong).
-- Jumlah draw call (tema terang, semua gaya face selain wireframe; wireframe hanya satu per tile untuk garis) = 2 × jumlah tile yang tampak + jumlah pasangan tile tampak dan gambar + jumlah chunk titik yang digambar + 2 × jumlah layer yang tampak + jumlah grup overlay (buffer kosong dilewati).
+- Jumlah draw call (tema terang, semua gaya face selain wireframe; wireframe hanya satu per tile untuk garis) = 2 × jumlah tile yang tampak + jumlah pasangan tile tampak dan gambar + jumlah chunk titik yang digambar + 2 × jumlah layer yang tampak + jumlah grup overlay (buffer kosong dilewati). Bila ada isian potongan, ditambah satu per tile tampak yang punya solid, satu per pasangan tile dan gambar milik solid, dan satu untuk isiannya.
 - Gambar dengan dan tanpa pemotongan pandangan sama persis (golden image), juga untuk tile yang hanya tersentuh tepi layar dan mata di dalam kotak tile. Uniform tiap tile terpisah: dua tile menghasilkan dua kotak di tempat yang benar.
 - Bila `ViewColors::line` berbeda dari warna garis tepi solid, tile tampak yang punya garis sketsa memakai satu draw call tambahan untuk garis itu.
 - Matriks view tetap finite saat kamera tegak lurus ke bawah atau mata = target.
@@ -34,6 +35,16 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - Instance dengan pose berdeterminan negatif (cermin) digambar dengan urutan segitiga dibalik, supaya culling sisi belakang tetap menyembunyikan sisi dalam.
 - Face diberi depth bias agar edge koplanar tidak z-fight.
 - Test GPU di-skip bila tidak ada adapter atau device (hardware lalu fallback software), kecuali `WANGUNGIS_REQUIRE_GPU` di-set. CI men-set variabel itu di ketiga OS.
+
+## Bidang potong
+- Pemotongan dilakukan di shader: fragmen face, face bertekstur, garis, dan layer yang berada di sisi terbuang dibuang (`discard`). Titik point cloud dibuang utuh di vertex shader menurut posisinya, seperti kotak potong. Overlay tool tidak dipotong. Jarak bidang dihitung dalam `f64` terhadap titik acuan RTC, baru diubah ke `f32`.
+- Fragmen sampai 1 mm melewati bidang tetap digambar, supaya face yang berimpit dengan bidang tetap terlihat. Ini hanya untuk gambar, bukan toleransi geometri.
+- Isian: hanya solid tertutup (`WatertightState::Watertight`) yang ikut. `TileMesh` menaruh index solid lebih dulu (juga vertex face bertekstur), sehingga gambar biasa tetap satu draw call. Stencil naik untuk face belakang dan turun untuk face depan (wrapping) pada sisi yang dipertahankan, tanpa uji depth; lalu satu persegi di bidang digambar dengan satu warna pada piksel yang stencilnya bukan nol, dengan uji dan tulis depth serta depth bias ke belakang. Solid yang tumpang tindih menghasilkan gabungannya.
+- Pada pass hitung, depth vertex dipasang di tengah rentang, sehingga bidang dekat dan jauh kamera tidak membuang satu pun hitungan. Tidak perlu fitur GPU tambahan.
+- Isian hanya digambar bila pandangan datang dari sisi yang dibuang. Dari sisi yang dipertahankan, permukaan potongan tertutup solidnya sendiri. Pada X-ray isian setengah tembus dan digambar dari kedua sisi; pada wireframe tidak ada isian.
+- Tanpa bidang potong, tidak ada pass tambahan dan gambarnya sama persis. Tile dan layer yang seluruhnya di sisi terbuang tidak digambar.
+- Batas sengaja (ponytail): stencil 8 bit, jadi 256 solid bertumpuk di satu titik terbaca kosong. Shader yang bisa `discard` dipakai juga saat tidak ada bidang potong; bila waktu frame naik, buat pipeline terpisah.
+- Belum ada: garis tepi potongan (perlu geometri di CPU).
 
 ## Benchmark
 `benches/hot_paths.rs` (#54): satu program tanpa framework, waktu diukur dengan `std::time::Instant`.

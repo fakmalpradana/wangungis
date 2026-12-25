@@ -263,6 +263,7 @@
   "status.editing": "Bearbeitung: {0}",
   "status.guide_made": "Hilfslinie erstellt: eine rosa Linie, der Fang rastet darauf ein.",
   "status.box_one_tile": "Nur die Objekte einer Kachel wurden ausgewählt; die in anderen Kacheln blieben außen vor.",
+  "status.no_section_fill": "Diese GPU kann den Schnitt nicht füllen: Das Modell wird weiterhin geschnitten, ohne Füllung.",
   "status.exported": "Exportiert nach {0}",
   "status.exported_3dtiles": "{1} Kacheln als 3D Tiles nach {0} exportiert",
   "status.exported_skipped": "Exportiert nach {0}. {1} Volumenkörper ausgelassen, weil sie offen sind oder auf dem 1-mm-Raster zusammenfallen.",

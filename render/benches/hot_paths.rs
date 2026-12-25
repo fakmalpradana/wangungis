@@ -12,7 +12,7 @@ use inference::{ApertureMode, PickRay, SnapQuery, SnapWeights};
 use kernel::{Document, ImportNode, ImportScene, MeshExtra, MeshRecipe, NO_MATERIAL, Point3, Vec3};
 use wangungis_lod::{Polyhedron, RoofKind, roof_solid};
 use wangungis_pointcloud::{Progress, import_las};
-use wangungis_render::{Camera, DEPTH_FORMAT, OverlayLines, Projection, Renderer, TileMesh};
+use wangungis_render::{Camera, OverlayLines, Projection, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_points};
 use wangungis_tools::Scene;
 
@@ -157,8 +157,11 @@ impl Gpu {
             "{} is a software adapter",
             info.name
         );
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a GPU device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::DEPTH32FLOAT_STENCIL8,
+            ..Default::default()
+        }))
+        .expect("a GPU device");
         let name = format!("{} ({:?})", info.name, info.backend);
         eprintln!("adapter: {name}");
         Gpu {
@@ -256,7 +259,7 @@ fn frame(name: &str, gpu: &Gpu, meshes: &[([f64; 3], TileMesh)]) -> Row {
             })
             .create_view(&Default::default())
     };
-    let (color, depth) = (target(COLOR_FORMAT), target(DEPTH_FORMAT));
+    let (color, depth) = (target(COLOR_FORMAT), target(renderer.depth_format()));
 
     // "Zoom extents", as `Orbit::fit` does for a wide view.
     let center: [f64; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
@@ -295,14 +298,7 @@ fn frame(name: &str, gpu: &Gpu, meshes: &[([f64; 3], TileMesh)]) -> Row {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
+                    depth_stencil_attachment: Some(renderer.depth_attachment(&depth)),
                     ..Default::default()
                 });
                 renderer.draw(&mut pass);

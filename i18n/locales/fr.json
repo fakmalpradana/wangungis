@@ -263,6 +263,7 @@
   "status.editing": "Modification : {0}",
   "status.guide_made": "Guide créé : une ligne rose, l'accrochage s'y fixe.",
   "status.box_one_tile": "Seuls les objets d'une tuile ont été sélectionnés ; ceux des autres tuiles sont exclus.",
+  "status.no_section_fill": "Ce GPU ne peut pas remplir la coupe : le modèle reste coupé, sans remplissage.",
   "status.exported": "Exporté vers {0}",
   "status.exported_3dtiles": "{1} tuiles exportées en 3D Tiles vers {0}",
   "status.exported_skipped": "Exporté vers {0}. {1} solides ignorés car ouverts ou écrasés sur la grille de 1 mm.",

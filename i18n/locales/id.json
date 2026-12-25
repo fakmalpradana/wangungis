@@ -263,6 +263,7 @@
   "status.editing": "Mengedit: {0}",
   "status.guide_made": "Panduan dibuat: garis merah muda, snap menempel padanya.",
   "status.box_one_tile": "Hanya objek di satu tile yang terpilih; objek di tile lain tidak ikut.",
+  "status.no_section_fill": "GPU ini tidak bisa mengisi potongan: model tetap terpotong, tanpa isian.",
   "status.exported": "Diekspor ke {0}",
   "status.exported_3dtiles": "{1} tile diekspor sebagai 3D Tiles ke {0}",
   "status.exported_skipped": "Diekspor ke {0}. {1} solid dilewati karena terbuka atau runtuh pada grid 1 mm.",
