@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use inference::{ElementRef, PickRay};
+use inference::{ApertureMode, ElementRef, PickRay};
 use kernel::{Document, FaceId, Object, ObjectId, Point3, Rgba8, Vec3};
 use wangungis_lod::Surface;
 use wangungis_scene::project::TileKey;
@@ -14,8 +14,8 @@ use crate::lods;
 use crate::part::{move_scene, repaint};
 use crate::tool::MIN_LEN;
 use crate::{
-    EditError, FaceHit, IN_PLANE, Look, Scene, check_reach_3d, face_label, label_color, look,
-    material_like, texture::paint_new,
+    Aperture, EditError, FaceHit, IN_PLANE, Look, Scene, check_reach_3d, face_label, label_color,
+    look, material_like, texture::paint_new,
 };
 
 #[cfg(test)]
@@ -514,7 +514,8 @@ impl Scene {
 
     /// Where `o`, dragged to `to`, lines up with its wall: sideways with the
     /// middle of the wall, or its middle or a side with that of an opening;
-    /// upright with a sill, its own among them unless locked upright; each when `eye` sees it within `aperture`. Returns the middle and
+    /// upright with a sill, its own among them unless locked upright; each when the eye of `ray`
+    /// sees it within `aperture`, or in parallel when it looks that near along `ray`. Returns the middle and
     /// the sill snapped to. `moving` leaves `o` itself out. Tile-local.
     pub(crate) fn drag_snaps(
         &self,
@@ -522,8 +523,8 @@ impl Scene {
         to: Point3,
         moving: bool,
         (sideways, upright): (bool, bool),
-        eye: Point3,
-        aperture: f64,
+        ray: &PickRay,
+        aperture: Aperture,
     ) -> (Point3, Option<f64>) {
         let none = (to, None);
         let Ok((object, doc, _)) = self.recognised(o) else {
@@ -545,24 +546,41 @@ impl Scene {
                 us.extend(beside(&r, o.spec.width));
             }
         }
-        let angle = |p: Point3| {
-            let (a, b) = (p - eye, to - eye);
-            a.cross(b).length().atan2(a.dot(b))
+        // The line of sight through `to`.
+        let sight = match aperture.mode {
+            ApertureMode::Cone => to - ray.origin,
+            ApertureMode::Cylinder => ray.direction,
+        };
+        let Ok(sight) = sight.normalized() else {
+            return none;
+        };
+        let from = match aperture.mode {
+            ApertureMode::Cone => ray.origin,
+            ApertureMode::Cylinder => to,
+        };
+        // `from` is `to` itself in parallel: only the way off the line counts.
+        let off = |p: Point3| {
+            let v = p - from;
+            let across = v.cross(sight).length();
+            match aperture.mode {
+                ApertureMode::Cone => across.atan2(v.dot(sight)),
+                ApertureMode::Cylinder => across,
+            }
         };
         let um = frame.local(to)[0];
         let u = us
             .into_iter()
             .filter(|_| sideways)
-            .map(|u| (angle(frame.point(u, to.z)), u))
-            .filter(|m| m.0 <= aperture)
+            .map(|u| (off(frame.point(u, to.z)), u))
+            .filter(|m| m.0 <= aperture.size)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map_or(um, |m| m.1);
         let over = 0.5 * o.spec.height;
         let sill = sills
             .into_iter()
             .filter(|_| upright)
-            .map(|s| (angle(frame.point(um, low + s + over)), s))
-            .filter(|m| m.0 <= aperture)
+            .map(|s| (off(frame.point(um, low + s + over)), s))
+            .filter(|m| m.0 <= aperture.size)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|m| m.1);
         (frame.point(u, sill.map_or(to.z, |s| low + s + over)), sill)
@@ -731,7 +749,7 @@ impl Scene {
         point: Option<Point3>,
         width: f64,
         ray: &PickRay,
-        aperture: f64,
+        aperture: Aperture,
     ) -> [Option<Point3>; 2] {
         let none = [None, None];
         let Some(doc) = self.project.tiles.get(&tile) else {
@@ -748,11 +766,7 @@ impl Scene {
         let near = ray.direction.normalized().ok().and_then(|dir| {
             marks
                 .into_iter()
-                .filter_map(|u| {
-                    let to = level(u) - ray.origin;
-                    let angle = to.cross(dir).length().atan2(to.dot(dir));
-                    (angle <= aperture).then_some((angle, level(u)))
-                })
+                .filter_map(|u| Some((aperture.off(ray.origin, dir, level(u))?, level(u))))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         });
         [point.map(|p| level(frame.local(p)[0])), near.map(|m| m.1)]

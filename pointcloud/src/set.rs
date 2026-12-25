@@ -104,8 +104,11 @@ pub struct View {
     pub eye: [f64; 3],
     /// With the eye at the origin, column-major.
     pub view_proj: [[f32; 4]; 4],
-    /// Pixels per unit of size at distance 1.
+    /// Pixels per unit of size: at distance 1, or at any distance when
+    /// `parallel`.
     pub focal_px: f64,
+    /// A parallel projection: distance does not shrink what is shown.
+    pub parallel: bool,
     /// Pixels per screen point. A point's edge is its cloud's size times this.
     pub scale: f64,
 }
@@ -651,7 +654,8 @@ impl CloudSet {
                     continue;
                 }
                 let d = distance_to_box(view.eye, min, size).max(1.0);
-                let side = size[0].max(size[1]).max(0.1) / d * view.focal_px;
+                let shrink = if view.parallel { 1.0 } else { d };
+                let side = size[0].max(size[1]).max(0.1) / shrink * view.focal_px;
                 let wanted = (side * side * DENSITY / (px * px)) as u64;
                 chunk.wanted = wanted.clamp(base, u64::MAX).min(most);
                 sum += chunk.wanted;
@@ -792,10 +796,35 @@ impl CloudSet {
     /// The point under a project-local ray, among what is on screen: the nearest
     /// surface inside the cone, then the point closest to the ray on it.
     pub fn pick(&self, origin: [f64; 3], dir: [f64; 3], aperture: f64) -> Option<(u32, [f64; 3])> {
-        if !self.snap || !aperture.is_finite() || aperture <= 0.0 {
+        if !aperture.is_finite() || aperture <= 0.0 {
             return None;
         }
-        let tan = aperture.min(1.5).tan();
+        self.pick_in(origin, dir, aperture.min(1.5).tan(), 0.0)
+    }
+
+    /// [`CloudSet::pick`] in a parallel projection: within `radius` meters of the
+    /// ray, at any depth. Points within `radius` behind the nearest count as the
+    /// same surface, as `origin` is far from the model and says nothing of scale.
+    pub fn pick_parallel(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        radius: f64,
+    ) -> Option<(u32, [f64; 3])> {
+        self.pick_in(origin, dir, 0.0, radius)
+    }
+
+    /// One of `tan` (a cone) and `radius` (a cylinder) is zero.
+    fn pick_in(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        tan: f64,
+        radius: f64,
+    ) -> Option<(u32, [f64; 3])> {
+        if !self.snap || !(tan + radius).is_finite() || tan + radius <= 0.0 {
+            return None;
+        }
         let tan2 = tan * tan;
         let slice = self.active_slice();
         let mut hits: Vec<(f64, f64, [f64; 3], u32)> = Vec::new();
@@ -811,23 +840,34 @@ impl CloudSet {
                 }
                 let min: [f64; 3] =
                     std::array::from_fn(|k| c.info.min[k] - self.frame[k] + cloud.offset[k]);
-                if !cone_meets_box(origin, dir, tan, min, c.info.size) {
+                if !ray_meets_box(origin, dir, [tan, radius], min, c.info.size) {
                     continue;
                 }
+                // A parallel ray starts far behind the model: move along it to the
+                // chunk, or f32 would lose the distance to it.
+                let ahead: f64 = if radius > 0.0 {
+                    (0..3).map(|k| (min[k] - origin[k]) * dir[k]).sum()
+                } else {
+                    0.0
+                };
                 // Relative to the eye in f32, as cheap as a shader and just as precise.
-                let rel: [f32; 3] = std::array::from_fn(|k| (min[k] - origin[k]) as f32);
+                let rel: [f32; 3] =
+                    std::array::from_fn(|k| (min[k] - origin[k] - dir[k] * ahead) as f32);
                 let scale: [f32; 3] = std::array::from_fn(|k| (c.info.size[k] / 65535.0) as f32);
                 let d = dir.map(|v| v as f32);
                 for p in &c.points[..c.draw as usize] {
                     let v: [f32; 3] =
                         std::array::from_fn(|k| rel[k] + f32::from(p.pos[k]) * scale[k]);
                     let along = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
-                    if along <= 0.0 {
-                        continue;
-                    }
-                    let len2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-                    let off2 = len2 - along * along;
-                    if f64::from(off2) > f64::from(along * along) * tan2 {
+                    let off2 = if radius > 0.0 {
+                        // Rejection, not a difference of squares: `ahead` may be off.
+                        let o: [f32; 3] = std::array::from_fn(|k| v[k] - d[k] * along);
+                        o[0] * o[0] + o[1] * o[1] + o[2] * o[2]
+                    } else {
+                        v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - along * along
+                    };
+                    let depth = ahead + f64::from(along);
+                    if depth <= 0.0 || f64::from(off2) > (depth * depth) * tan2 + radius * radius {
                         continue;
                     }
                     let world = c.info.world(p);
@@ -836,14 +876,21 @@ impl CloudSet {
                     if !class_hidden(&cloud.hidden_classes, p.pos[3])
                         && slice.is_none_or(|s| s.contains(local))
                     {
-                        hits.push((f64::from(along), f64::from(off2), local, cloud.id));
+                        hits.push((depth, f64::from(off2), local, cloud.id));
                     }
                 }
             }
         }
         let nearest = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
         hits.into_iter()
-            .filter(|h| h.0 <= nearest * (1.0 + SAME_SURFACE))
+            .filter(|h| {
+                h.0 <= nearest
+                    + if radius > 0.0 {
+                        radius
+                    } else {
+                        nearest * SAME_SURFACE
+                    }
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|h| (h.3, h.2))
     }
@@ -955,12 +1002,12 @@ fn distance_to_box(p: [f64; 3], min: [f64; 3], size: [f64; 3]) -> f64 {
         .sqrt()
 }
 
-/// Whether a cone around a ray may reach a box: the box grows by the cone's width at
-/// the box's far side, then a slab test against the ray.
-fn cone_meets_box(
+/// Whether a cone or cylinder around a ray may reach a box: the box grows by the
+/// cone's width at the box's far side, or the radius, then a slab test against the ray.
+fn ray_meets_box(
     origin: [f64; 3],
     dir: [f64; 3],
-    tan: f64,
+    [tan, radius]: [f64; 2],
     min: [f64; 3],
     size: [f64; 3],
 ) -> bool {
@@ -973,7 +1020,7 @@ fn cone_meets_box(
         })
         .sum::<f64>()
         .sqrt();
-    let grow = far * tan;
+    let grow = far * tan + radius;
     let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
     for k in 0..3 {
         let (lo, hi) = (min[k] - grow, min[k] + size[k] + grow);

@@ -7,12 +7,14 @@
 //! Needs a GPU adapter (CI: Metal, lavapipe, WARP). Without one the tests
 //! skip, unless WANGUNGIS_REQUIRE_GPU is set, in which case they fail.
 
+use std::collections::BTreeSet;
+
 use kernel::{
     Document, ImageFormat, Material, ObjectId, Plane, Point3, Rgba8, Texture, UvFrame, Vec3,
 };
 use wangungis_pointcloud::{ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, class_color};
 use wangungis_render::{
-    Camera, DEPTH_FORMAT, LayerMesh, LayerPolygon, OverlayLines, Renderer, TileMesh,
+    Camera, DEPTH_FORMAT, LayerMesh, LayerPolygon, OverlayLines, Projection, Renderer, TileMesh,
 };
 use wangungis_scene::project::Project;
 
@@ -94,7 +96,8 @@ fn camera(at: [f64; 3]) -> Camera {
     Camera {
         eye: o([-6.0, -9.0, 7.0]),
         target: o([2.5, 2.122, 1.5]),
-        fovy: 0.8,
+        up: [0.0, 0.0, 1.0],
+        projection: Projection::Perspective { fovy: 0.8 },
         aspect: W as f32 / H as f32,
         near: 0.5,
         far: 200.0,
@@ -385,7 +388,8 @@ fn split_project_renders_like_the_source() {
     let cam = Camera {
         eye: [480.0, 470.0, 30.0],
         target: [500.0, 500.0, 1.5],
-        fovy: 0.8,
+        up: [0.0, 0.0, 1.0],
+        projection: Projection::Perspective { fovy: 0.8 },
         aspect: W as f32 / H as f32,
         near: 0.5,
         far: 200.0,
@@ -668,7 +672,8 @@ fn sketch_regions_fill_from_both_sides_around_holes() {
     let eye = |z: f64| Camera {
         eye: [0.0, -1.0, z],
         target: [0.0; 3],
-        fovy: 0.8,
+        up: [0.0, 0.0, 1.0],
+        projection: Projection::Perspective { fovy: 0.8 },
         aspect: 1.0,
         near: 0.1,
         far: 200.0,
@@ -1296,4 +1301,51 @@ fn a_layer_fills_around_holes_and_looks_the_same_at_utm() {
         .filter(|p| p[2] > p[0].saturating_add(20))
         .count();
     assert!(blue > 500, "{blue}");
+}
+
+/// Straight down in parallel, walls run along the view: they are lines, and the
+/// box is its roof, as wide as it is. Perspective shows walls from the same spot.
+#[test]
+fn from_the_top_in_parallel_walls_are_only_lines() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let doc = box_doc(0.0, 0.0);
+    // Off to one side, where perspective looks past the middle at two walls.
+    let top = |projection| Camera {
+        eye: [8.0, 6.0, 20.0],
+        target: [8.0, 6.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection,
+        aspect: 1.0,
+        near: -50.0,
+        far: 100.0,
+    };
+    // The colours the box shows, lines apart, and the columns and rows it covers.
+    let shown = |px: &[u8]| {
+        let at = |x: u32, y: u32| &px[((y * W + x) * 4) as usize..][..3];
+        let (mut cols, mut rows) = (std::collections::BTreeSet::new(), BTreeSet::new());
+        let mut colours = BTreeSet::new();
+        for y in 0..H {
+            for x in 0..W {
+                if at(x, y) != [255, 255, 255] {
+                    cols.insert(x);
+                    rows.insert(y);
+                    if at(x, y)[0] > 40 {
+                        colours.insert(at(x, y).to_vec());
+                    }
+                }
+            }
+        }
+        (colours.len(), cols.len(), rows.len())
+    };
+    let mut parallel = top(Projection::Parallel { height: 24.0 });
+    let (colours, cols, rows) = shown(&render(&dq, &[([0.0; 3], &doc)], &parallel).0);
+    assert_eq!(colours, 1, "only the roof");
+    let want = |m: f64| (m / 24.0 * f64::from(W)) as i64;
+    assert!((cols as i64 - want(5.0)).abs() <= 2, "{cols} columns");
+    assert!((rows as i64 - want(4.244)).abs() <= 2, "{rows} rows");
+    parallel.projection = Projection::Perspective { fovy: 1.2 };
+    parallel.near = 0.5;
+    let (colours, ..) = shown(&render(&dq, &[([0.0; 3], &doc)], &parallel).0);
+    assert!(colours > 1, "perspective shows walls: {colours}");
 }

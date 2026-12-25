@@ -216,6 +216,8 @@
   "view.left": "Left",
   "view.right": "Right",
   "view.iso": "Iso",
+  "view.perspective": "Perspective",
+  "view.parallel": "Parallel",
   "paint.label": "Paint:",
   "paint.clear": "Clear paint",
   "paint.none": "No paint",

@@ -216,6 +216,8 @@
   "view.left": "Слева",
   "view.right": "Справа",
   "view.iso": "Iso",
+  "view.perspective": "Перспектива",
+  "view.parallel": "Параллельная",
   "paint.label": "Покраска:",
   "paint.clear": "Убрать покраску",
   "paint.none": "Без покраски",

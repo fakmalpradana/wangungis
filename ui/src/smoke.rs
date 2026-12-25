@@ -241,7 +241,15 @@ impl Driver {
         let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| a[k] - b[k]) };
         let (right, up) = (sub(right, f), sub(up, f));
         let v = sub(p, eye);
-        let z = dot(v, f) / dot(f, f);
+        // In parallel the rays differ in where they start, not where they go.
+        let (right, up, z) = if self.app.orbit.parallel {
+            let (o, _) = self.app.orbit.ray(w / 2.0, h / 2.0, w, h);
+            let (side, _) = self.app.orbit.ray(w, h / 2.0, w, h);
+            let (top, _) = self.app.orbit.ray(w / 2.0, 0.0, w, h);
+            (sub(side, o), sub(top, o), 1.0)
+        } else {
+            (right, up, dot(v, f) / dot(f, f))
+        };
         let x = dot(v, right) / dot(right, right) / z;
         let y = dot(v, up) / dot(up, up) / z;
         egui::pos2(
@@ -7104,4 +7112,61 @@ fn real_footprint_layer_numbers() {
         data.mesh.triangle_count(),
         blue_pixels(&d)
     );
+}
+
+/// View > Parallel, then draw, box-select, look straight down and scroll, all
+/// through the same events as in perspective.
+#[test]
+fn drawing_and_box_select_work_in_a_parallel_view() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::Parallel(true));
+    d.frame(vec![]);
+    assert!(d.app.orbit.parallel && d.app.menu_state(&ctx).parallel);
+
+    draw_a_box(&mut d);
+    close(d.extents(), [5.0, 4.0, 3.0]);
+    assert!(d.model_pixels() > 200);
+
+    d.letter(K::Space, " ");
+    let corners = (0..8).map(|i| {
+        d.pixel(std::array::from_fn(|k| {
+            let (lo, size) = ([2.0, 2.0, 0.0], [5.0, 4.0, 3.0]);
+            lo[k] + if i >> k & 1 == 1 { size[k] } else { 0.0 }
+        }))
+    });
+    let around = egui::Rect::from_points(&corners.collect::<Vec<_>>()).expand(10.0);
+    window_box(&mut d, around);
+    assert_eq!(picked(&d).len(), 1, "{:?}", d.app.error);
+
+    d.app.apply(&ctx, Action::View(0));
+    d.frame(vec![]);
+    assert_eq!(d.app.orbit.pitch, std::f64::consts::FRAC_PI_2);
+    assert!(d.model_pixels() > 200);
+    let (a, b) = (d.pixel([2.0, 2.0, 3.0]), d.pixel([7.0, 2.0, 3.0]));
+    assert!((a.y - b.y).abs() < 0.01 && b.x > a.x, "{a} {b}");
+
+    // Scrolling over a corner keeps it under the cursor.
+    let at = d.pixel([7.0, 6.0, 3.0]);
+    d.frame(vec![egui::Event::PointerMoved(at)]);
+    let before = d.app.orbit.distance;
+    d.frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 50.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    for _ in 0..30 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.orbit.distance < before);
+    assert!(d.pixel([7.0, 6.0, 3.0]).distance(at) < 0.5);
+
+    // A new project keeps the projection; the menu takes it back.
+    d.app.apply(&ctx, Action::Parallel(false));
+    d.frame(vec![]);
+    assert!(!d.app.orbit.parallel);
 }

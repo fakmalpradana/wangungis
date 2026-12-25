@@ -6,6 +6,7 @@ Lapisan edit tanpa GPU dan tanpa UI. `Scene` membungkus `scene::project::Project
 ## API publik
 - `Scene::new(project)`, `project()`, `take_dirty()`: tile yang berubah sejak panggilan terakhir, untuk dibuat ulang mesh-nya oleh renderer.
 - `snap(&SnapQuery) -> Option<Hit>`: snap Hew lintas tile. `Hit { tile, snap }`: posisi lokal proyek; `snap.source` dan id sketch berlaku di `tile`.
+  - Dengan `ApertureMode::Cylinder` peringkat antar sel memakai jarak ke sinar (bukan sudut), bila sama yang terdekat menang; uji halangan berjalan dari titik yang dibidik mundur sepanjang arah sinar, karena tidak ada satu titik mata; titik point cloud dipilih dalam silinder yang sama (`CloudSet::pick_parallel`).
 - `pick_face(&PickRay) -> Option<FaceHit>`: face solid terdekat.
 - `draw(tile, plane, segments) -> Drawn`: menggambar segmen sebagai **satu** langkah undo lewat mesin drafting Hew (`Document::draft`), di tile `tile` atau tile milik titik pertama. Semua gambar pada bidang itu menyatu: bentuk di atas face solid membelah face (auto-split, #14), garis yang bertemu gambar lain tersambung dengannya. Tile dibuat bila belum ada. `Drawn { tile, sketch, closed }`: `closed` berarti ada region atau face baru.
 - `extrude(tile, sketch, region, distance)`, `push_pull(tile, source, distance)`.
@@ -40,6 +41,7 @@ Lapisan edit tanpa GPU dan tanpa UI. `Scene` membungkus `scene::project::Project
 
 ## Tool (`tool`, `vcb`)
 Tool adalah mesin status tanpa GPU dan tanpa UI. `Tool::{select, line, rectangle, circle, polygon, arc, push_pull, offset, move_tool, rotate, scale, mirror, eraser, tape, follow_me, roof, boolean}(aperture)`, lalu `handle(&mut scene, input)` dan `preview()`.
+- `aperture` adalah `Aperture { size, mode }`: kerucut dari mata (radian, perspektif) atau silinder di sekeliling sinar (meter, proyeksi paralel). Angka biasa berarti kerucut. `set_aperture` menggantinya; `Scene::cloud_under` menerimanya juga.
 - Input: `Hover(ray)`, `Click(ray)`, `ClickAdd(ray)`, `Typed(teks)`, `LockAxis(sumbu)`, `LockNormal`, `Cancel`, `ToggleCopy`. `picked_nodes()`: node yang dipilih Select.
 - `hint()`: apa yang ditunggu tool sekarang, dalam kalimat untuk status bar. Teksnya dari katalog (kunci `tool.hint.*`, `tool.lock.*`), dalam bahasa yang sedang aktif.
 - `Preview { lines, snap }`: garis overlay dan isyarat snap, dalam koordinat lokal proyek. Digambar UI.

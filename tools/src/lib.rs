@@ -35,8 +35,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use inference::{
-    Axis, InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock, SnapQuery,
-    SnapSource, rank_distance_bucket,
+    ApertureMode, Axis, InferenceScene, PickRay, RANK_TIE_FRACTION, Snap, SnapKind, SnapLock,
+    SnapQuery, SnapSource, rank_distance_bucket,
 };
 use kernel::{
     AttrValue, Document, ImportAttrTarget, ImportNode, ImportScene, KernelOp, Material, MeshExtra,
@@ -58,6 +58,47 @@ pub const CELL_M: f64 = 200.0;
 
 /// A half space: a point on its plane and the normal into it, project-local.
 pub type HalfSpace = (Point3, Vec3);
+
+/// A tool's reach around the pick ray: Hew's [`SnapQuery::aperture`] with what it
+/// means. A bare number is a cone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aperture {
+    /// Half-angle (rad) of a cone, or radius (m) of a cylinder.
+    pub size: f64,
+    pub mode: ApertureMode,
+}
+
+impl From<f64> for Aperture {
+    fn from(size: f64) -> Self {
+        Aperture {
+            size,
+            mode: ApertureMode::Cone,
+        }
+    }
+}
+
+impl Aperture {
+    /// How far off the ray from `origin` along the unit `dir` the point is, in the
+    /// unit of `size`; `None` past `size`.
+    pub(crate) fn off(self, origin: Point3, dir: Vec3, point: Point3) -> Option<f64> {
+        let to = point - origin;
+        let across = to.cross(dir).length();
+        let off = match self.mode {
+            ApertureMode::Cone => across.atan2(to.dot(dir)),
+            ApertureMode::Cylinder if to.dot(dir) < 0.0 => return None,
+            ApertureMode::Cylinder => across,
+        };
+        (off <= self.size).then_some(off)
+    }
+
+    /// The world size of the reach at `depth` along the ray.
+    pub(crate) fn at(self, depth: f64) -> f64 {
+        match self.mode {
+            ApertureMode::Cone => depth * self.size,
+            ApertureMode::Cylinder => self.size,
+        }
+    }
+}
 
 /// Whether `p` is inside or on every one of `volume`.
 fn inside(volume: &[HalfSpace], p: Point3) -> bool {
@@ -1139,7 +1180,7 @@ impl Cell {
     /// Whether the tile-local unit ray passes near the bounds: within the
     /// height range, close enough in plan view for a pick cone of `cone_tan`
     /// (tangent of its half-angle) to reach, measured at the bounds' far side.
-    fn near(&self, origin: Point3, dir: Vec3, cone_tan: f64) -> bool {
+    fn near(&self, origin: Point3, dir: Vec3, [cone_tan, radius]: [f64; 2]) -> bool {
         let Some(lo) = self.lo else { return false };
         let hi = self.hi;
         let c = [
@@ -1151,9 +1192,10 @@ impl Cell {
         let dist = (origin.x - c[0])
             .hypot(origin.y - c[1])
             .hypot(origin.z - c[2]);
-        let m = cone_tan * (dist + half) + 1e-3;
+        let m = cone_tan * (dist + half) + radius + 1e-3;
         // Ray span inside the height range.
-        let (mut t0, mut t1) = (0.0f64, 1e7f64);
+        // A parallel ray may start any distance behind the model: no fixed end.
+        let (mut t0, mut t1) = (0.0f64, dist + half + m);
         if dir.z.abs() > 1e-12 {
             let a = (lo[2] - m - origin.z) / dir.z;
             let b = (hi[2] + m - origin.z) / dir.z;
@@ -1615,7 +1657,7 @@ impl Scene {
     }
 
     /// Tiles whose geometry can lie near the ray in plan view.
-    fn tiles_near(&self, ray: &PickRay, cone_tan: f64) -> Vec<TileKey> {
+    fn tiles_near(&self, ray: &PickRay, [cone_tan, radius]: [f64; 2]) -> Vec<TileKey> {
         let o = [ray.origin.x, ray.origin.y];
         let d = [ray.direction.x, ray.direction.y];
         let dd = d[0] * d[0] + d[1] * d[1];
@@ -1633,7 +1675,7 @@ impl Scene {
                 };
                 let gap = (v[0] - t * d[0]).hypot(v[1] - t * d[1]);
                 let far = v[0].hypot(v[1]).hypot(ray.origin.z) + KERNEL_FRAME_BOUND_M;
-                gap <= KERNEL_FRAME_BOUND_M + cone_tan * far
+                gap <= KERNEL_FRAME_BOUND_M + cone_tan * far + radius
             })
             .collect()
     }
@@ -1643,15 +1685,15 @@ impl Scene {
     fn for_cells_near(
         &mut self,
         ray: &PickRay,
-        cone_tan: f64,
+        spread: [f64; 2],
         mut visit: impl FnMut(TileKey, &InferenceScene),
     ) {
-        for key in self.tiles_near(ray, cone_tan) {
+        for key in self.tiles_near(ray, spread) {
             let doc = &self.project.tiles[&key];
             let origin = offset(ray.origin, key.center());
             let cells = self.cells.entry(key).or_insert_with(|| partition(doc));
             for cell in cells.values_mut() {
-                if cell.near(origin, ray.direction, cone_tan) {
+                if cell.near(origin, ray.direction, spread) {
                     if cell.scene.is_none() {
                         cell.scene = Some(build_cell(doc, cell));
                     }
@@ -1661,12 +1703,13 @@ impl Scene {
         }
     }
 
-    /// Hew's snap resolve across tiles. `query` is project-local, cone aperture.
+    /// Hew's snap resolve across tiles. `query` is project-local; its aperture is a
+    /// cone (perspective) or a cylinder (parallel).
     ///
     /// Each cell's answer is already right about that cell; what crosses cells
     /// is the choice between answers and occlusion. Answers rank as Hew ranks
-    /// inside one scene (group, then weighted angle in ties of one pixel, then
-    /// kind, then depth),
+    /// inside one scene (group, then weighted angle — in a cylinder, distance to
+    /// the ray — in ties of one pixel, then kind, then depth),
     /// except that Hew's "reach never steals" guard is not visible from outside.
     pub fn snap(&mut self, query: &SnapQuery) -> Option<Hit> {
         let dir = query.ray.direction.normalized().ok()?;
@@ -1678,12 +1721,25 @@ impl Scene {
             .iter()
             .map(|k| query.weights.reach(*k, 1.0))
             .fold(1.0, f64::max);
-        // Past 1.5 rad the cone is nearly a half-space: rule nothing out.
-        let half_angle = query.aperture * reach;
-        let cone_tan = if half_angle < 1.5 {
-            half_angle.tan()
+        let parallel = query.aperture_mode == ApertureMode::Cylinder;
+        // The widest reach: [cone tangent, cylinder radius], one of them zero.
+        let widest = query.aperture * reach;
+        let spread = if parallel {
+            [0.0, widest]
+        } else if widest < 1.5 {
+            [widest.tan(), 0.0]
         } else {
-            f64::INFINITY
+            // Past 1.5 rad the cone is nearly a half-space: rule nothing out.
+            [f64::INFINITY, 0.0]
+        };
+        // What a candidate is off the ray by, as Hew measures it.
+        let off = move |to: Vec3| {
+            let across = to.cross(dir).length();
+            if parallel {
+                across
+            } else {
+                across.atan2(to.dot(dir))
+            }
         };
 
         let mut found: Vec<(u8, f64, f64, Hit, Point3)> = Vec::new();
@@ -1698,7 +1754,7 @@ impl Scene {
             let aim = snap.projected_from.unwrap_or(snap.position);
             let to = aim - ray.origin;
             let depth = to.dot(dir);
-            let angle = to.cross(dir).length().atan2(depth) / query.weights.weight(snap.kind);
+            let angle = off(to) / query.weights.weight(snap.kind);
             // Every scene answers a lock with its bare line when it has nothing:
             // that answer must not beat real geometry from another cell.
             // Doubled, to leave a rank between Hew's for a point cloud's point.
@@ -1731,7 +1787,7 @@ impl Scene {
         {
             offer(&mut unlocked, TileKey::ORIGIN, snap);
         }
-        self.for_cells_near(&ray, cone_tan, |key, scene| {
+        self.for_cells_near(&ray, spread, |key, scene| {
             let c = key.center();
             let plane = query
                 .constraint_plane
@@ -1773,7 +1829,7 @@ impl Scene {
             let aim = hit.snap.projected_from.unwrap_or(hit.snap.position);
             let to = aim - ray.origin;
             let depth = to.dot(dir);
-            let angle = to.cross(dir).length().atan2(depth);
+            let angle = off(to);
             // Geometry on the model outranks it, down to edges. Faces do not: a
             // face behind the cloud would take the point away from under the ray.
             found.push((
@@ -1792,8 +1848,14 @@ impl Scene {
                 .then(a.2.total_cmp(&b.2))
         });
         for (rank, _, _, hit, aim) in found {
-            let free =
-                query.see_through_points || rank == u8::MAX || !self.is_occluded(ray.origin, aim);
+            // In parallel there is no one eye: the point is seen from straight
+            // behind it.
+            let from = if parallel {
+                aim - dir * (aim - ray.origin).dot(dir)
+            } else {
+                ray.origin
+            };
+            let free = query.see_through_points || rank == u8::MAX || !self.is_occluded(from, aim);
             if free {
                 return Some(hit);
             }
@@ -1802,7 +1864,8 @@ impl Scene {
     }
 
     /// The cloud's point under a ray, whatever else is there.
-    pub fn cloud_under(&self, ray: PickRay, aperture: f64) -> Option<Hit> {
+    pub fn cloud_under(&self, ray: PickRay, aperture: impl Into<Aperture>) -> Option<Hit> {
+        let aperture = aperture.into();
         let unit = PickRay {
             origin: ray.origin,
             direction: ray.direction.normalized().ok()?,
@@ -1811,8 +1874,8 @@ impl Scene {
             ray: unit,
             anchor: None,
             lock: None,
-            aperture,
-            aperture_mode: inference::ApertureMode::Cone,
+            aperture: aperture.size,
+            aperture_mode: aperture.mode,
             constraint_plane: None,
             weights: inference::SnapWeights::default(),
             soft_axis_aperture_scale: None,
@@ -1826,9 +1889,11 @@ impl Scene {
     fn cloud_snap(&self, query: &SnapQuery) -> Option<Hit> {
         let o = query.ray.origin;
         let d = query.ray.direction;
-        let (id, at) = self
-            .clouds
-            .pick([o.x, o.y, o.z], [d.x, d.y, d.z], query.aperture)?;
+        let (o, d) = ([o.x, o.y, o.z], [d.x, d.y, d.z]);
+        let (id, at) = match query.aperture_mode {
+            ApertureMode::Cone => self.clouds.pick(o, d, query.aperture)?,
+            ApertureMode::Cylinder => self.clouds.pick_parallel(o, d, query.aperture)?,
+        };
         let point = Point3::new(at[0], at[1], at[2]);
         let on_line = match (query.lock, query.anchor) {
             (Some(lock), Some(anchor)) => {
@@ -1881,7 +1946,7 @@ impl Scene {
 
     fn nearest_face(&mut self, ray: &PickRay) -> Option<FaceHit> {
         let mut best: Option<FaceHit> = None;
-        self.for_cells_near(ray, 0.0, |key, scene| {
+        self.for_cells_near(ray, [0.0, 0.0], |key, scene| {
             let local = PickRay {
                 origin: offset(ray.origin, key.center()),
                 direction: ray.direction,

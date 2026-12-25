@@ -216,6 +216,8 @@
   "view.left": "يسار",
   "view.right": "يمين",
   "view.iso": "Iso",
+  "view.perspective": "منظور",
+  "view.parallel": "متوازٍ",
   "paint.label": "طلاء:",
   "paint.clear": "مسح الطلاء",
   "paint.none": "بلا طلاء",

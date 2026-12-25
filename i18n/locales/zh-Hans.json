@@ -216,6 +216,8 @@
   "view.left": "左",
   "view.right": "右",
   "view.iso": "Iso",
+  "view.perspective": "透视",
+  "view.parallel": "平行",
   "paint.label": "涂色：",
   "paint.clear": "清除涂色",
   "paint.none": "无涂色",

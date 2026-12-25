@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **View > Parallel** draws the model without perspective; drawing, snapping and box selection work the same, and switching keeps the size of what is in the middle.
+
+### Changed
+
+- The Top view now looks exactly straight down, with north up, and you can orbit all the way to vertical.
+
 ### Fixed
 
 - Snapping now finds where two lines cross (edge and edge, construction line and edge or line, drawing axis and edge) also when the two lie in different parts of a large project.

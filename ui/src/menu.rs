@@ -42,6 +42,8 @@ pub enum Action {
     /// Frames what is picked; Shift+Z, which is no Cmd/Ctrl accelerator.
     ZoomSelection,
     View(usize),
+    /// Parallel projection, or perspective: a checked pair.
+    Parallel(bool),
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
     ResetToolbar,
@@ -100,6 +102,7 @@ impl Action {
         .chain((0..crate::TOOLS.len()).map(Tool))
         .chain((0..crate::camera::VIEWS.len()).map(View))
         .chain((0..=3).map(ShowLod))
+        .chain([false, true].map(Parallel))
         .chain(Lang::ALL.into_iter().map(SetLang))
         .collect()
     }
@@ -242,6 +245,11 @@ pub fn tree(mac: bool) -> Vec<Menu> {
     );
     view.extend([
         Sep,
+        I(Item::new(Action::Parallel(false), "view.perspective")),
+        I(Item::new(Action::Parallel(true), "view.parallel")),
+    ]);
+    view.extend([
+        Sep,
         I(Item::new(Action::ShowLod(1), "menu.show_lod1")),
         I(Item::new(Action::ShowLod(2), "menu.show_lod2")),
         I(Item::new(Action::ShowLod(3), "menu.show_lod3")),
@@ -320,6 +328,8 @@ pub struct Enabled {
     /// Group and Component: also on for a drawing, which gets told why not.
     pub group: bool,
     pub zoom_selection: bool,
+    /// Which projection is checked.
+    pub parallel: bool,
 }
 
 impl Enabled {
@@ -387,6 +397,15 @@ pub fn show(ui: &mut egui::Ui, on: Enabled) -> Option<Action> {
 }
 
 fn item(ui: &mut egui::Ui, it: &Item, on: Enabled) -> Option<Action> {
+    if let Action::Parallel(parallel) = it.action {
+        return ui
+            .radio(on.parallel == parallel, t(it.label))
+            .clicked()
+            .then(|| {
+                ui.close();
+                it.action
+            });
+    }
     let mut button = egui::Button::new(t(it.label));
     if let Some(a) = it.accel {
         button = button.shortcut_text(
@@ -474,6 +493,7 @@ mod native {
     /// Something whose text follows the language.
     enum Text {
         Item(MenuItem),
+        Check(CheckMenuItem),
         Sub(Submenu),
     }
 
@@ -481,6 +501,7 @@ mod native {
         fn set(&self, text: &str) {
             match self {
                 Text::Item(i) => i.set_text(text),
+                Text::Check(c) => c.set_text(text),
                 Text::Sub(s) => s.set_text(text),
             }
         }
@@ -496,6 +517,8 @@ mod native {
         #[cfg(target_os = "windows")]
         hwnd: Arc<AtomicIsize>,
         langs: Vec<(Lang, CheckMenuItem)>,
+        /// The projection pair, by whether it is the parallel one.
+        projections: Vec<(bool, CheckMenuItem)>,
         on: Option<Enabled>,
         shown: Lang,
         /// Menu clicks, filled by muda's handler.
@@ -518,6 +541,7 @@ mod native {
                 #[cfg(target_os = "windows")]
                 hwnd: Arc::default(),
                 langs: Vec::new(),
+                projections: Vec::new(),
                 on: None,
                 shown: wangungis_i18n::current(),
                 queue: Arc::default(),
@@ -527,6 +551,20 @@ mod native {
                 for entry in &m.entries {
                     let appended = match entry {
                         Entry::Sep => sub.append(&PredefinedMenuItem::separator()),
+                        Entry::Item(it) if matches!(it.action, Action::Parallel(_)) => {
+                            let parallel = it.action == Action::Parallel(true);
+                            let c = CheckMenuItem::with_id(
+                                it.action.id(),
+                                t(it.label),
+                                true,
+                                !parallel,
+                                None,
+                            );
+                            let appended = sub.append(&c);
+                            b.projections.push((parallel, c.clone()));
+                            b.texts.push((Text::Check(c), it.label));
+                            appended
+                        }
                         Entry::Item(it) => {
                             let accel = it.accel.map(|a| {
                                 let mut mods = if cfg!(target_os = "macos") {
@@ -664,6 +702,11 @@ mod native {
                 b.shown = lang;
             }
             // A click on a checked item unchecks it: put the marks right every time.
+            for (parallel, c) in &b.projections {
+                if c.is_checked() != (*parallel == on.parallel) {
+                    c.set_checked(*parallel == on.parallel);
+                }
+            }
             for (l, c) in &b.langs {
                 if c.is_checked() != (*l == lang) {
                     c.set_checked(*l == lang);

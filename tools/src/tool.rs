@@ -18,9 +18,9 @@ use wangungis_scene::project::TileKey;
 
 use crate::vcb::{self, Unit, Vcb};
 use crate::{
-    BooleanOp, EditError, FacadeSpec, GUIDE_REACH_M, HalfSpace, Hit, Leaf, Movable, OpeningKind,
-    OpeningRef, OpeningSpec, Paint, Panes, Part, PartKind, PartPlace, PartRef, RoofKind, Scene,
-    Section, mirroring_about,
+    Aperture, BooleanOp, EditError, FacadeSpec, GUIDE_REACH_M, HalfSpace, Hit, Leaf, Movable,
+    OpeningKind, OpeningRef, OpeningSpec, Paint, Panes, Part, PartKind, PartPlace, PartRef,
+    RoofKind, Scene, Section, mirroring_about,
 };
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
@@ -30,6 +30,11 @@ const ON_PLANE: f64 = 1e-6;
 /// Pick cone (rad) when choosing what to push: narrow, so a corner does not
 /// take the click away from the region or face under it.
 const NARROW: f64 = 1e-6;
+
+/// [`NARROW`] in the tools' mode: meters in a cylinder.
+fn narrow(mode: ApertureMode) -> Aperture {
+    Aperture { size: NARROW, mode }
+}
 /// The smallest scale factor: smaller collapses geometry below kernel tolerance.
 const MIN_SCALE: f64 = 1e-3;
 /// Facets of an arc per full turn, and at least this many on any arc.
@@ -145,18 +150,20 @@ fn grip_at(slice: &Slice, grip: Grip) -> Point3 {
     Point3::new(c[0], c[1], c[2])
 }
 
-/// The grip a ray points at, within `aperture`, nearest the ray.
-fn grip_under(slice: &Slice, ray: &PickRay, aperture: f64) -> Option<Grip> {
+/// The grip a ray points at, within `aperture`, nearest the ray; of two in line, as
+/// in a parallel view along an axis, the one in front.
+fn grip_under(slice: &Slice, ray: &PickRay, aperture: Aperture) -> Option<Grip> {
     let dir = ray.direction.normalized().ok()?;
-    GRIPS
-        .into_iter()
-        .filter_map(|g| {
-            let to = grip_at(slice, g) - ray.origin;
-            let angle = to.cross(dir).length().atan2(to.dot(dir));
-            (angle <= aperture).then_some((angle, g))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, g)| g)
+    let under = GRIPS.into_iter().filter_map(|g| {
+        let at = grip_at(slice, g);
+        let off = aperture.off(ray.origin, dir, at)?;
+        // In thousandths of the reach: rounding must not choose.
+        let off = (off / aperture.size * 1e3).round();
+        Some((off, (at - ray.origin).dot(dir), g))
+    });
+    under
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map(|(_, _, g)| g)
 }
 
 /// Moves one side to `value`, stopping short of the side across from it.
@@ -372,7 +379,12 @@ struct Aim {
 
 /// The wall under the ray and where on it an opening would go. A snap to where
 /// `spec` cannot be cut is not taken.
-fn aim_opening(scene: &mut Scene, ray: PickRay, aperture: f64, spec: OpeningSpec) -> Option<Aim> {
+fn aim_opening(
+    scene: &mut Scene,
+    ray: PickRay,
+    aperture: Aperture,
+    spec: OpeningSpec,
+) -> Option<Aim> {
     let face = scene.openable_face(&ray)?;
     let ElementRef::Face(id) = face.source.element else {
         return None;
@@ -487,7 +499,7 @@ impl Fitting {
 fn aim_part(
     scene: &mut Scene,
     ray: PickRay,
-    aperture: f64,
+    aperture: Aperture,
     part: Part,
 ) -> Option<(Result<Fitting, EditError>, Option<Hit>)> {
     let face = scene.openable_face(&ray);
@@ -807,7 +819,7 @@ impl Chain {
         &mut self,
         scene: &mut Scene,
         ray: PickRay,
-        aperture: f64,
+        aperture: Aperture,
     ) -> Option<(Point3, Option<Hit>)> {
         let plane = self.next_plane();
         let (point, hit) = next_point(scene, ray, Some(self.anchor), &plane, self.lock, aperture)?;
@@ -922,7 +934,7 @@ impl Chain {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tool {
     state: State,
-    aperture: f64,
+    aperture: Aperture,
     /// Bare typed lengths are in this.
     unit: Unit,
     /// What the Paint Bucket puts on; `None` takes paint off.
@@ -932,13 +944,13 @@ pub struct Tool {
     preview: Preview,
 }
 
-fn query(ray: PickRay, aperture: f64) -> SnapQuery {
+fn query(ray: PickRay, aperture: Aperture) -> SnapQuery {
     SnapQuery {
         ray,
         anchor: None,
         lock: None,
-        aperture,
-        aperture_mode: ApertureMode::Cone,
+        aperture: aperture.size,
+        aperture_mode: aperture.mode,
         constraint_plane: None,
         weights: SnapWeights::default(),
         soft_axis_aperture_scale: None,
@@ -949,7 +961,7 @@ fn query(ray: PickRay, aperture: f64) -> SnapQuery {
 
 /// "What is under the cursor", for a click that picks rather than draws: a corner
 /// does not reach past the aperture, so edges stay reachable next to it.
-fn pick_query(ray: PickRay, aperture: f64) -> SnapQuery {
+fn pick_query(ray: PickRay, aperture: Aperture) -> SnapQuery {
     SnapQuery {
         weights: SnapWeights::standard().for_picking(),
         ..query(ray, aperture)
@@ -988,7 +1000,7 @@ fn along_line(ray: &PickRay, at: Point3, along: Vec3) -> Option<f64> {
 /// Sets how far a picked face is pulled for this ray, and returns what it
 /// snapped to. A snap only gives a height, as the face moves along its normal.
 /// Nothing that gives one, and the nearest point on the normal decides.
-fn pull_to(scene: &mut Scene, ray: PickRay, aperture: f64, armed: &mut Armed) -> Option<Hit> {
+fn pull_to(scene: &mut Scene, ray: PickRay, aperture: Aperture, armed: &mut Armed) -> Option<Hit> {
     let snapped = scene.snap(&query(ray, aperture)).and_then(|hit| {
         let gives_height = match hit.snap.kind {
             SnapKind::Endpoint
@@ -1024,7 +1036,7 @@ fn pull_to(scene: &mut Scene, ray: PickRay, aperture: f64, armed: &mut Armed) ->
 
 /// Moves a side of the slice box to what the ray says: a point snapped to, or the
 /// nearest place on the line out of that side.
-fn pull_side(scene: &mut Scene, ray: PickRay, aperture: f64, grip: Grip) -> Option<Hit> {
+fn pull_side(scene: &mut Scene, ray: PickRay, aperture: Aperture, grip: Grip) -> Option<Hit> {
     let slice = scene.clouds.slice?;
     let hit = scene.snap(&query(ray, aperture)).filter(|h| {
         matches!(
@@ -1152,7 +1164,7 @@ fn tape_span(a: Point3, along: Option<Vec3>, cursor: Point3) -> Vec3 {
 
 /// The snap for where a drawing starts. The Z axis does not count: a click on the
 /// ground that happens to be in line with it would start the drawing in mid-air.
-fn start_snap(scene: &mut Scene, ray: PickRay, aperture: f64) -> Option<Hit> {
+fn start_snap(scene: &mut Scene, ray: PickRay, aperture: Aperture) -> Option<Hit> {
     scene
         .snap(&query(ray, aperture))
         .filter(|h| h.snap.kind != SnapKind::OnAxis || h.snap.position.z.abs() <= ON_PLANE)
@@ -1161,7 +1173,11 @@ fn start_snap(scene: &mut Scene, ray: PickRay, aperture: f64) -> Option<Hit> {
 /// A first click: the point, the plane the drawing will lie on, and the tile
 /// holding what it joins. The face under the cursor gives the plane; any other
 /// snap a horizontal plane through it; nothing at all the ground.
-fn first_point(scene: &mut Scene, ray: PickRay, aperture: f64) -> Option<(Point3, Plane, TileKey)> {
+fn first_point(
+    scene: &mut Scene,
+    ray: PickRay,
+    aperture: Aperture,
+) -> Option<(Point3, Plane, TileKey)> {
     let own_tile = |p: Point3| TileKey::of([p.x, p.y]);
     let Some(hit) = start_snap(scene, ray, aperture) else {
         return ray_on_plane(&ray, &ground()).map(|p| (p, ground(), own_tile(p)));
@@ -1220,7 +1236,7 @@ fn next_point(
     anchor: Option<Point3>,
     plane: &Plane,
     lock: Option<Lock>,
-    aperture: f64,
+    aperture: Aperture,
 ) -> Option<(Point3, Option<Hit>)> {
     let q = SnapQuery {
         anchor,
@@ -1254,7 +1270,7 @@ fn move_point(
     scene: &mut Scene,
     ray: PickRay,
     m: &Moving,
-    aperture: f64,
+    aperture: Aperture,
 ) -> Option<(Point3, Option<Hit>)> {
     let q = SnapQuery {
         anchor: Some(m.base),
@@ -1286,7 +1302,7 @@ fn drag_point(
     m: &Moving,
     o: &OpeningRef,
     copy: bool,
-    aperture: f64,
+    aperture: Aperture,
 ) -> Option<(Point3, Option<Hit>, Option<f64>)> {
     let q = SnapQuery {
         anchor: Some(m.base),
@@ -1322,17 +1338,20 @@ fn drag_point(
     let mut sill = None;
     if hit.is_none() && d.length() >= MIN_LEN {
         let c = o.tile.center();
-        let eye = Point3::new(
-            ray.origin.x - c[0],
-            ray.origin.y - c[1],
-            ray.origin.z - c[2],
-        );
+        let aimed = PickRay {
+            origin: Point3::new(
+                ray.origin.x - c[0],
+                ray.origin.y - c[1],
+                ray.origin.z - c[2],
+            ),
+            direction: ray.direction,
+        };
         let free = match m.lock {
             None => (true, true),
             Some(Axis::Z) => (false, true),
             Some(_) => (true, false),
         };
-        let (at, snapped) = scene.drag_snaps(o, o.at + d, !copy, free, eye, aperture);
+        let (at, snapped) = scene.drag_snaps(o, o.at + d, !copy, free, &aimed, aperture);
         d = at - o.at;
         sill = snapped;
     }
@@ -1351,7 +1370,7 @@ fn cloud_point(
     scene: &mut Scene,
     ray: PickRay,
     m: &MovingCloud,
-    aperture: f64,
+    aperture: Aperture,
 ) -> Option<(Point3, Option<Hit>)> {
     let q = SnapQuery {
         anchor: Some(m.base),
@@ -1584,8 +1603,9 @@ fn needs(what: &'static str) -> EditError {
 }
 
 impl Tool {
-    /// `aperture`: half-angle (rad) of the pick cone, from the UI's pixel reach.
-    fn with(state: State, aperture: f64) -> Self {
+    /// `aperture`: the pick reach, from the UI's pixels.
+    fn with(state: State, aperture: impl Into<Aperture>) -> Self {
+        let aperture = aperture.into();
         Tool {
             state,
             aperture,
@@ -1596,7 +1616,7 @@ impl Tool {
         }
     }
 
-    pub fn select(aperture: f64) -> Self {
+    pub fn select(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Select {
                 selected: None,
@@ -1608,11 +1628,11 @@ impl Tool {
         )
     }
 
-    pub fn line(aperture: f64) -> Self {
+    pub fn line(aperture: impl Into<Aperture>) -> Self {
         Self::with(State::Line { chain: None }, aperture)
     }
 
-    pub fn rectangle(aperture: f64) -> Self {
+    pub fn rectangle(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Rectangle {
                 first: None,
@@ -1623,7 +1643,7 @@ impl Tool {
     }
 
     /// Moves a point cloud: click a point of it, then where that point should go.
-    pub fn cloud_move(aperture: f64) -> Self {
+    pub fn cloud_move(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::CloudMove {
                 target: None,
@@ -1641,7 +1661,7 @@ impl Tool {
     }
 
     /// The box that hides the points outside it.
-    pub fn cloud_slice(aperture: f64) -> Self {
+    pub fn cloud_slice(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::CloudSlice {
                 first: None,
@@ -1655,7 +1675,7 @@ impl Tool {
         )
     }
 
-    pub fn push_pull(aperture: f64) -> Self {
+    pub fn push_pull(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::PushPull {
                 armed: None,
@@ -1669,7 +1689,7 @@ impl Tool {
         )
     }
 
-    pub fn move_tool(aperture: f64) -> Self {
+    pub fn move_tool(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Move {
                 moving: None,
@@ -1685,7 +1705,7 @@ impl Tool {
         )
     }
 
-    pub fn rotate(aperture: f64) -> Self {
+    pub fn rotate(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Rotate {
                 turning: None,
@@ -1697,7 +1717,7 @@ impl Tool {
         )
     }
 
-    pub fn scale(aperture: f64) -> Self {
+    pub fn scale(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Scale {
                 scaling: None,
@@ -1707,7 +1727,7 @@ impl Tool {
         )
     }
 
-    pub fn mirror(aperture: f64) -> Self {
+    pub fn mirror(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Mirror {
                 picked: None,
@@ -1717,7 +1737,7 @@ impl Tool {
         )
     }
 
-    pub fn circle(aperture: f64) -> Self {
+    pub fn circle(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Round {
                 kind: SketchCurveKind::Circle,
@@ -1729,7 +1749,7 @@ impl Tool {
         )
     }
 
-    pub fn polygon(aperture: f64) -> Self {
+    pub fn polygon(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Round {
                 kind: SketchCurveKind::Polygon,
@@ -1741,7 +1761,7 @@ impl Tool {
         )
     }
 
-    pub fn arc(aperture: f64) -> Self {
+    pub fn arc(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Arc {
                 start: None,
@@ -1752,7 +1772,7 @@ impl Tool {
         )
     }
 
-    pub fn offset(aperture: f64) -> Self {
+    pub fn offset(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Offset {
                 armed: None,
@@ -1763,7 +1783,7 @@ impl Tool {
         )
     }
 
-    pub fn tape(aperture: f64) -> Self {
+    pub fn tape(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Tape {
                 from: None,
@@ -1773,7 +1793,7 @@ impl Tool {
         )
     }
 
-    pub fn follow_me(aperture: f64) -> Self {
+    pub fn follow_me(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Follow {
                 profile: None,
@@ -1784,11 +1804,11 @@ impl Tool {
     }
 
     /// The Roof tool, gable until a typed `f`, `s`, `g`, `h` or `m` says otherwise.
-    pub fn roof(aperture: f64) -> Self {
+    pub fn roof(aperture: impl Into<Aperture>) -> Self {
         Self::roof_of(RoofKind::Gable, aperture)
     }
 
-    fn roof_of(kind: RoofKind, aperture: f64) -> Self {
+    fn roof_of(kind: RoofKind, aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Roof {
                 kind,
@@ -1801,16 +1821,16 @@ impl Tool {
     }
 
     /// The Window tool, at [`OpeningSpec::new`] until a size is typed.
-    pub fn window(aperture: f64) -> Self {
+    pub fn window(aperture: impl Into<Aperture>) -> Self {
         Self::opening_of(OpeningSpec::new(OpeningKind::Window), aperture)
     }
 
     /// The Door tool, as [`Tool::window`].
-    pub fn door(aperture: f64) -> Self {
+    pub fn door(aperture: impl Into<Aperture>) -> Self {
         Self::opening_of(OpeningSpec::new(OpeningKind::Door), aperture)
     }
 
-    fn opening_of(spec: OpeningSpec, aperture: f64) -> Self {
+    fn opening_of(spec: OpeningSpec, aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Opening {
                 spec,
@@ -1823,7 +1843,7 @@ impl Tool {
     }
 
     /// The Facade tool with `spec`, for one wall or all.
-    pub fn facade(aperture: f64, spec: FacadeSpec, all_walls: bool) -> Self {
+    pub fn facade(aperture: impl Into<Aperture>, spec: FacadeSpec, all_walls: bool) -> Self {
         Self::with(
             State::Facade {
                 spec,
@@ -1837,7 +1857,7 @@ impl Tool {
 
     /// The component library tool with `part`; `all`: a frame or leaf goes into
     /// every opening of its kind.
-    pub fn component(aperture: f64, part: Part, all: bool) -> Self {
+    pub fn component(aperture: impl Into<Aperture>, part: Part, all: bool) -> Self {
         Self::with(
             State::Component {
                 part,
@@ -1908,11 +1928,11 @@ impl Tool {
     }
 
     /// The Boolean tool, union until a typed `u`, `s` or `i` says otherwise.
-    pub fn boolean(aperture: f64) -> Self {
+    pub fn boolean(aperture: impl Into<Aperture>) -> Self {
         Self::boolean_of(BooleanOp::Union, aperture)
     }
 
-    fn boolean_of(op: BooleanOp, aperture: f64) -> Self {
+    fn boolean_of(op: BooleanOp, aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Boolean {
                 op,
@@ -2117,11 +2137,11 @@ impl Tool {
         )
     }
 
-    pub fn paint(aperture: f64) -> Self {
+    pub fn paint(aperture: impl Into<Aperture>) -> Self {
         Self::with(State::Paint { hover: Vec::new() }, aperture)
     }
 
-    pub fn eraser(aperture: f64) -> Self {
+    pub fn eraser(aperture: impl Into<Aperture>) -> Self {
         Self::with(State::Erase { hover: Vec::new() }, aperture)
     }
 
@@ -2147,8 +2167,8 @@ impl Tool {
         }
     }
 
-    pub fn set_aperture(&mut self, aperture: f64) {
-        self.aperture = aperture;
+    pub fn set_aperture(&mut self, aperture: impl Into<Aperture>) {
+        self.aperture = aperture.into();
     }
 
     pub fn preview(&self) -> &Preview {
@@ -3154,12 +3174,13 @@ impl Tool {
                 }
                 None => {
                     self.preview.snap = scene.snap(&query(ray, aperture));
-                    *hover = Self::arm(scene, ray).map_or_else(Vec::new, |a| ring(&a.outline));
+                    *hover = Self::arm(scene, ray, self.aperture.mode)
+                        .map_or_else(Vec::new, |a| ring(&a.outline));
                 }
             },
             Input::Click(ray) => match armed {
                 None => {
-                    *armed = Self::arm(scene, ray);
+                    *armed = Self::arm(scene, ray, self.aperture.mode);
                     hover.clear();
                 }
                 Some(a) => {
@@ -3289,7 +3310,7 @@ impl Tool {
                 let hit = scene.snap(&pick_query(ray, aperture));
                 match *profile {
                     None => {
-                        if let Some(armed) = Self::arm(scene, ray) {
+                        if let Some(armed) = Self::arm(scene, ray, self.aperture.mode) {
                             *profile = Some(armed.target);
                             *outline = scene.outline(armed.target);
                         } else if hit.is_some() {
@@ -3981,7 +4002,7 @@ impl Tool {
                 Some(f) => scene.paint(f.tile, f.source, self.paint.as_ref())?,
                 None => {
                     let on_region = scene
-                        .snap(&query(ray, NARROW))
+                        .snap(&query(ray, narrow(self.aperture.mode)))
                         .is_some_and(|h| h.snap.sketch_region_source.is_some());
                     if on_region {
                         return Err(needs("error.paint_solid_only"));
@@ -4200,12 +4221,13 @@ impl Tool {
                 Some(a) => self.preview.snap = pull_to(scene, ray, aperture, a),
                 None => {
                     self.preview.snap = scene.snap(&query(ray, aperture));
-                    *hover = Self::arm(scene, ray).map_or_else(Vec::new, |a| ring(&a.outline));
+                    *hover = Self::arm(scene, ray, self.aperture.mode)
+                        .map_or_else(Vec::new, |a| ring(&a.outline));
                 }
             },
             Input::Click(ray) => match armed {
                 None => {
-                    if let Some(a) = Self::arm(scene, ray) {
+                    if let Some(a) = Self::arm(scene, ray, self.aperture.mode) {
                         *also = Self::matching_faces(scene, &a, picked)?;
                         *armed = Some(a);
                     }
@@ -4221,7 +4243,7 @@ impl Tool {
                 }
             },
             Input::ClickAdd(ray) => {
-                let Some(added) = Self::arm(scene, ray) else {
+                let Some(added) = Self::arm(scene, ray, self.aperture.mode) else {
                     return Ok(());
                 };
                 hover.clear();
@@ -4303,9 +4325,9 @@ impl Tool {
     /// Picks the region or solid face under the ray: whichever is nearer.
     /// Regions come through a narrow snap; faces through a pick, so a ray right
     /// on an edge or an axis still finds the face.
-    fn arm(scene: &mut Scene, ray: PickRay) -> Option<Armed> {
+    fn arm(scene: &mut Scene, ray: PickRay, mode: ApertureMode) -> Option<Armed> {
         let dir = ray.direction.normalized().ok()?;
-        let region = scene.snap(&query(ray, NARROW)).and_then(|h| {
+        let region = scene.snap(&query(ray, narrow(mode))).and_then(|h| {
             let (sketch, region) = h.snap.sketch_region_source?;
             let shape = scene
                 .region_shape(h.tile, sketch, region)
@@ -4390,7 +4412,7 @@ impl Tool {
                 for grip in GRIPS {
                     let c = grip_at(slice, grip);
                     let far = eye.map_or(1.0, |e| (c - e).length());
-                    let r = far * aperture * if lit == Some(grip) { 1.5 } else { 0.8 };
+                    let r = aperture.at(far) * if lit == Some(grip) { 1.5 } else { 0.8 };
                     for (x, y, z) in [(r, 0.0, 0.0), (0.0, r, 0.0), (0.0, 0.0, r)] {
                         let v = Vec3::new(x, y, z);
                         lines.push((c - v, c + v));
@@ -4594,5 +4616,30 @@ mod tests {
             ..toward
         };
         assert_eq!(along_line(&parallel, at, up), None);
+    }
+
+    /// Along an axis in parallel, two grips are in line: the one in front is taken.
+    #[test]
+    fn of_two_grips_in_line_the_front_one_is_taken() {
+        let slice = Slice {
+            min: [0.0; 3],
+            max: [4.0, 6.0, 3.0],
+        };
+        let reach = Aperture {
+            size: 0.1,
+            mode: ApertureMode::Cylinder,
+        };
+        for g in GRIPS {
+            let mut out = [0.0; 3];
+            out[g.axis] = if g.high { 1.0 } else { -1.0 };
+            // Not quite along the axis, as from an angle of pi/2.
+            out[(g.axis + 1) % 3] = 6e-17;
+            let out = Vec3::new(out[0], out[1], out[2]);
+            let ray = PickRay {
+                origin: grip_at(&slice, g) + out * 1000.0,
+                direction: -out,
+            };
+            assert!(grip_under(&slice, &ray, reach) == Some(g));
+        }
     }
 }

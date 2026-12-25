@@ -55,7 +55,8 @@ fn view(eye: [f64; 3], target: [f64; 3]) -> View {
     let cam = Camera {
         eye,
         target,
-        fovy: 0.8,
+        up: [0.0, 0.0, 1.0],
+        projection: wangungis_render::Projection::Perspective { fovy: 0.8 },
         aspect: 1.5,
         near: 0.5,
         far: 100_000.0,
@@ -63,6 +64,7 @@ fn view(eye: [f64; 3], target: [f64; 3]) -> View {
     View {
         eye,
         view_proj: cam.view_proj_at_eye(),
+        parallel: false,
         focal_px: 800.0 / (2.0 * 0.4f64.tan()),
         scale: 1.0,
     }
@@ -181,6 +183,31 @@ fn slice_culls_and_comes_back() {
     set.poll();
     set.plan(&v);
     assert_eq!(set.draws().len(), all.len(), "all back, in one plan");
+}
+
+/// A parallel ray starts far behind the model: it takes the point within its
+/// radius, as exactly as from close by.
+#[test]
+fn a_parallel_pick_is_exact_from_far_behind() {
+    let (source, file) = cloud("parallel", 200);
+    let mut set = CloudSet::default();
+    set.add(file, source);
+    let v = view([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    settle(&mut set, &v);
+    let near = set
+        .pick([100.0, 100.0, 40.0], [0.0, 0.0, -1.0], 0.001)
+        .expect("a point under the ray")
+        .1;
+    for (dir, back) in [([0.0, 0.0, -1.0], 30_000.0), ([0.6, 0.0, -0.8], 30_000.0)] {
+        let origin: [f64; 3] = std::array::from_fn(|k| near[k] - dir[k] * back);
+        let hit = set.pick_parallel(origin, dir, 0.05).expect("a point").1;
+        assert!(
+            (0..3).all(|k| (hit[k] - near[k]).abs() < 0.01),
+            "{dir:?}: {hit:?} for {near:?}"
+        );
+        let aside = [origin[0], origin[1] - 500.0, origin[2]];
+        assert_eq!(set.pick_parallel(aside, dir, 0.05), None);
+    }
 }
 
 /// A pick lands on a point on screen, inside the box, in the cone.

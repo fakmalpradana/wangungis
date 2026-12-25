@@ -216,6 +216,8 @@
   "view.left": "Kiri",
   "view.right": "Kanan",
   "view.iso": "Iso",
+  "view.perspective": "Perspektif",
+  "view.parallel": "Paralel",
   "paint.label": "Cat:",
   "paint.clear": "Hapus cat",
   "paint.none": "Tanpa cat",
