@@ -33,7 +33,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use camera::Orbit;
 use eframe::{egui, egui_wgpu};
 use icons::Icon;
-use inference::{ApertureMode, Axis, PickRay, SnapKind};
+use inference::{ApertureMode, Axis, FacePolicy, PickRay, SnapKind};
 use kernel::{NodeId, Point3, Vec3};
 use menu::Action;
 use wangungis_geo::Crs;
@@ -43,7 +43,7 @@ use wangungis_pointcloud::{
     MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, class_color,
     needs_reprojection, saved_clouds_path,
 };
-use wangungis_render::{DEPTH_FORMAT, OverlayLines, Projection, Renderer, TileMesh};
+use wangungis_render::{DEPTH_FORMAT, FaceStyle, OverlayLines, Projection, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
@@ -261,6 +261,8 @@ struct App {
     theme_file: Option<PathBuf>,
     /// The theme the viewport was last drawn in.
     theme: egui::Theme,
+    /// How faces are drawn and picked. Not saved.
+    face_style: FaceStyle,
     /// What the user is typing for the tool.
     typed: String,
     /// The Outliner's lines and what is open in it, refreshed when something changed.
@@ -416,6 +418,7 @@ impl App {
             toolbar_file: None,
             theme_file: None,
             theme: egui::Theme::Light,
+            face_style: FaceStyle::default(),
             lang_file: None,
             typed: String::new(),
             outline_rows: Vec::new(),
@@ -474,6 +477,7 @@ impl App {
     /// Starts over on `scene`: every tile uploaded, tool and typing cleared.
     fn adopt(&mut self, scene: Scene) {
         self.scene = scene;
+        self.scene.set_face_policy(face_policy(self.face_style));
         self.validation.clear(self.scene.project());
         self.renderer.clear_tiles();
         self.renderer.clear_clouds();
@@ -1877,6 +1881,12 @@ impl App {
             }
             Action::SetLang(lang) => self.set_lang(lang),
             Action::SetTheme(choice) => self.set_theme(ctx, choice),
+            Action::Style(style) => {
+                self.face_style = style;
+                self.renderer.set_face_style(style);
+                self.scene.set_face_policy(face_policy(style));
+                self.camera_moved();
+            }
             Action::Parallel(parallel) => {
                 self.orbit.parallel = parallel;
                 self.camera_moved();
@@ -1932,6 +1942,7 @@ impl App {
             group: editing && !typing && (picked || drawing),
             zoom_selection: free && self.has_selection(),
             parallel: self.orbit.parallel,
+            face_style: self.face_style,
         }
     }
 
@@ -2436,6 +2447,15 @@ impl App {
 
 fn empty_scene() -> Scene {
     Scene::new(Project::new(None).expect("an empty project without origin is always valid"))
+}
+
+/// How snapping and picking treat faces drawn in `style`.
+fn face_policy(style: FaceStyle) -> FacePolicy {
+    match style {
+        FaceStyle::Shaded | FaceStyle::Textured => FacePolicy::Opaque,
+        FaceStyle::XRay => FacePolicy::SeeThrough,
+        FaceStyle::Wireframe => FacePolicy::Absent,
+    }
 }
 
 /// The project axes, so an empty view still has a reference.
@@ -4025,7 +4045,8 @@ impl App {
         };
         // `dir` is 1 ahead and this long.
         let len = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
-        let face = self.scene.pick_face(&ray).map(|h| h.depth / len);
+        // Wireframe faces cannot be picked, but zooming still goes to them.
+        let face = self.scene.surface_depth(&ray).map(|d| d / len);
         let cloud = self
             .scene
             .cloud_under(ray, aperture(&self.orbit, viewport_h))

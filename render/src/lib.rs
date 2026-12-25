@@ -133,6 +133,24 @@ struct Uniform {
 /// Also written in `fs_edge`.
 const EDGE: [f32; 3] = [0.1, 0.1, 0.1];
 
+/// How faces are drawn, over the whole model. Clouds and layers are the same in all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FaceStyle {
+    /// The material color only, without its image.
+    Shaded,
+    #[default]
+    Textured,
+    /// Faces see-through, so that every edge shows.
+    XRay,
+    /// Edges only.
+    Wireframe,
+}
+
+/// How much of a face shows in X-ray.
+// ponytail: no sorting, so where faces stack the color depends a little on draw
+// order; sorting every frame costs too much on a city.
+const XRAY_ALPHA: f64 = 0.4;
+
 /// What of a view follows the theme. Values are written to the target as they are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewColors {
@@ -811,6 +829,11 @@ pub struct Renderer {
     /// What the next [`Renderer::draw`] shows, in draw order.
     cloud_draws: Vec<DrawChunk>,
     tri: wgpu::RenderPipeline,
+    /// The plain faces' shading over [`TexVertex`]es: an image skipped.
+    tri_skip: wgpu::RenderPipeline,
+    xray: wgpu::RenderPipeline,
+    xray_textured: wgpu::RenderPipeline,
+    style: FaceStyle,
     edge: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     free: wgpu::RenderPipeline,
@@ -1094,6 +1117,78 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // The other face styles: the same shaders and buffers.
+        let styled = |module: &wgpu::ShaderModule,
+                      layout: &wgpu::PipelineLayout,
+                      (vs, fs): (&str, &str),
+                      stride: u64,
+                      attrs: &[wgpu::VertexAttribute],
+                      xray: bool| {
+            // Blended by the pass's constant, the target's alpha kept, and no
+            // depth written: what is behind still draws.
+            let blend = xray.then_some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Constant,
+                    dst_factor: wgpu::BlendFactor::OneMinusConstant,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("style"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: stride,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: attrs,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: depth(!xray, face_bias),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let tex_stride = std::mem::size_of::<TexVertex>() as u64;
+        let tri_skip = styled(
+            &module,
+            &layout,
+            ("vs", "fs"),
+            tex_stride,
+            &tri_attrs,
+            false,
+        );
+        let xray = styled(&module, &layout, ("vs", "fs"), 28, &tri_attrs, true);
+        let xray_textured = styled(
+            &tex_module,
+            &tex_layout,
+            ("vs_tex", "fs_tex"),
+            tex_stride,
+            &tex_attrs,
+            true,
+        );
         let image_format = if format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
@@ -1109,6 +1204,10 @@ impl Renderer {
             cloud_chunks: Default::default(),
             cloud_draws: Vec::new(),
             tri,
+            tri_skip,
+            xray,
+            xray_textured,
+            style: FaceStyle::default(),
             edge,
             over,
             free,
@@ -1125,6 +1224,11 @@ impl Renderer {
     /// Takes effect at the next [`Renderer::prepare`].
     pub fn set_colors(&mut self, colors: ViewColors) {
         self.colors = colors;
+    }
+
+    /// Takes effect at the next [`Renderer::draw`]. Nothing is uploaded again.
+    pub fn set_face_style(&mut self, style: FaceStyle) {
+        self.style = style;
     }
 
     /// What to clear the color target with, so that it matches the faded faces.
@@ -1566,28 +1670,82 @@ impl Renderer {
         }
     }
 
+    fn draw_clouds(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
+        let mut calls = 0;
+        if !self.cloud_draws.is_empty() {
+            pass.set_pipeline(&self.cloud);
+        }
+        for d in &self.cloud_draws {
+            let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
+                continue;
+            };
+            pass.set_bind_group(0, &c.bg, &[]);
+            pass.set_vertex_buffer(0, c.vb.slice(..));
+            pass.draw(0..4, 0..d.count.min(c.n));
+            calls += 1;
+        }
+        calls
+    }
+
     /// Records the draws: per tile the faces, one per image, and the edges; then one per overlay
     /// group; empty buffers, and tiles and layers out of view, are skipped. Returns the number of draw calls issued.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
         let mut calls = 0;
+        // X-ray: the faces of every tile first, so that no tile's tint another's edges.
+        // Points before them: they have depth, faces in X-ray do not, and a point
+        // behind a face is to be seen through it, not over it.
+        if self.style == FaceStyle::XRay {
+            calls += self.draw_clouds(pass);
+            pass.set_blend_constant(wgpu::Color {
+                r: XRAY_ALPHA,
+                g: XRAY_ALPHA,
+                b: XRAY_ALPHA,
+                a: XRAY_ALPHA,
+            });
+            for t in self.tiles.iter().filter(|t| t.content.seen) {
+                pass.set_bind_group(0, &t.bg, &[]);
+                if t.n_idx > 0 {
+                    pass.set_pipeline(&self.xray);
+                    pass.set_vertex_buffer(0, t.vb.slice(..));
+                    pass.set_index_buffer(t.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..t.n_idx, 0, 0..1);
+                    calls += 1;
+                }
+                for i in &t.textured {
+                    pass.set_pipeline(&self.xray_textured);
+                    pass.set_bind_group(1, &*i.image, &[]);
+                    pass.set_vertex_buffer(0, i.vb.slice(..));
+                    pass.draw(0..i.n, 0..1);
+                    calls += 1;
+                }
+            }
+        }
+        let opaque = matches!(self.style, FaceStyle::Shaded | FaceStyle::Textured);
         for t in self.tiles.iter().filter(|t| t.content.seen) {
             pass.set_bind_group(0, &t.bg, &[]);
-            if t.n_idx > 0 {
+            if opaque && t.n_idx > 0 {
                 pass.set_pipeline(&self.tri);
                 pass.set_vertex_buffer(0, t.vb.slice(..));
                 pass.set_index_buffer(t.ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..t.n_idx, 0, 0..1);
                 calls += 1;
             }
-            for i in &t.textured {
-                pass.set_pipeline(&self.textured);
-                pass.set_bind_group(1, &*i.image, &[]);
+            for i in t.textured.iter().filter(|_| opaque) {
+                if self.style == FaceStyle::Shaded {
+                    pass.set_pipeline(&self.tri_skip);
+                } else {
+                    pass.set_pipeline(&self.textured);
+                    pass.set_bind_group(1, &*i.image, &[]);
+                }
                 pass.set_vertex_buffer(0, i.vb.slice(..));
                 pass.draw(0..i.n, 0..1);
                 calls += 1;
             }
-            // One call for both while the two colors are the same.
-            let solid = if self.colors.line == EDGE {
+            // One call for both while the two colors are the same. Wireframe has no
+            // faces under its lines, so all of them take the theme's line color.
+            let solid = if self.style == FaceStyle::Wireframe {
+                0
+            } else if self.colors.line == EDGE {
                 t.n_edge
             } else {
                 t.n_solid_edge
@@ -1601,17 +1759,8 @@ impl Renderer {
                 }
             }
         }
-        if !self.cloud_draws.is_empty() {
-            pass.set_pipeline(&self.cloud);
-        }
-        for d in &self.cloud_draws {
-            let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
-                continue;
-            };
-            pass.set_bind_group(0, &c.bg, &[]);
-            pass.set_vertex_buffer(0, c.vb.slice(..));
-            pass.draw(0..4, 0..d.count.min(c.n));
-            calls += 1;
+        if self.style != FaceStyle::XRay {
+            calls += self.draw_clouds(pass);
         }
         // After what is solid: the fill blends over it.
         for l in self.layers.iter().filter(|l| l.content.seen) {
