@@ -1670,12 +1670,32 @@ impl Renderer {
         }
     }
 
+    fn draw_clouds(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
+        let mut calls = 0;
+        if !self.cloud_draws.is_empty() {
+            pass.set_pipeline(&self.cloud);
+        }
+        for d in &self.cloud_draws {
+            let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
+                continue;
+            };
+            pass.set_bind_group(0, &c.bg, &[]);
+            pass.set_vertex_buffer(0, c.vb.slice(..));
+            pass.draw(0..4, 0..d.count.min(c.n));
+            calls += 1;
+        }
+        calls
+    }
+
     /// Records the draws: per tile the faces, one per image, and the edges; then one per overlay
     /// group; empty buffers, and tiles and layers out of view, are skipped. Returns the number of draw calls issued.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
         let mut calls = 0;
         // X-ray: the faces of every tile first, so that no tile's tint another's edges.
+        // Points before them: they have depth, faces in X-ray do not, and a point
+        // behind a face is to be seen through it, not over it.
         if self.style == FaceStyle::XRay {
+            calls += self.draw_clouds(pass);
             pass.set_blend_constant(wgpu::Color {
                 r: XRAY_ALPHA,
                 g: XRAY_ALPHA,
@@ -1739,17 +1759,8 @@ impl Renderer {
                 }
             }
         }
-        if !self.cloud_draws.is_empty() {
-            pass.set_pipeline(&self.cloud);
-        }
-        for d in &self.cloud_draws {
-            let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
-                continue;
-            };
-            pass.set_bind_group(0, &c.bg, &[]);
-            pass.set_vertex_buffer(0, c.vb.slice(..));
-            pass.draw(0..4, 0..d.count.min(c.n));
-            calls += 1;
+        if self.style != FaceStyle::XRay {
+            calls += self.draw_clouds(pass);
         }
         // After what is solid: the fill blends over it.
         for l in self.layers.iter().filter(|l| l.content.seen) {

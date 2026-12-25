@@ -898,6 +898,16 @@ fn points_and_solids_share_the_depth_buffer() {
     assert!(red(&hidden) < red(&open), "{} {}", red(&hidden), red(&open));
     assert!(red(&hidden) > 100, "the rest stays");
 
+    // In X-ray they are seen through the faces: tinted, not on top of them.
+    r.set_face_style(FaceStyle::XRay);
+    let (through, calls) = shoot(&dq, &mut r, &cam);
+    assert_eq!(calls, 3);
+    assert!(through != hidden);
+    let bare = |px: &[u8]| px.chunks(4).filter(|p| p[..3] == [200, 40, 40]).count();
+    let (clear, solid) = (bare(&through), bare(&hidden));
+    assert!(clear.abs_diff(solid) < solid / 50, "{clear} {solid}");
+    r.set_face_style(FaceStyle::Textured);
+
     r.clear_clouds();
     let (none, calls) = shoot(&dq, &mut r, &cam);
     assert_eq!(calls, 2);
