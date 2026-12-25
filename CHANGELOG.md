@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Snapping now finds where two lines cross (edge and edge, construction line and edge or line, drawing axis and edge) also when the two lie in different parts of a large project.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

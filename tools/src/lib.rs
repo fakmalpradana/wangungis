@@ -8,6 +8,7 @@
 //! same priority Hew uses inside one scene.
 
 mod building;
+mod crossing;
 pub use building::PartPlace;
 mod deform;
 mod facade;
@@ -291,6 +292,33 @@ fn planes_coincide(p: &Plane, q: &Plane) -> bool {
     let anchor = Point3::ORIGIN + p.normal() * (-p.signed_distance(Point3::ORIGIN));
     (p.normal() - q.normal()).length() < kernel::tol::NORMAL_DIRECTION
         && q.signed_distance(anchor).abs() <= kernel::tol::PLANE_DIST
+}
+
+/// The tile-local ends of the edge `snap` names. `at`, on that edge, tells the
+/// placements of a component apart.
+fn edge_ends(doc: &Document, snap: &Snap, at: Point3) -> Option<(Point3, Point3)> {
+    if let Some((sketch, edge)) = snap.sketch_source {
+        let sk = doc.sketch(sketch)?;
+        let e = sk.edges().get(edge)?;
+        return Some((sk.vertices()[e.from].position, sk.vertices()[e.to].position));
+    }
+    let source = snap.source?;
+    let inference::ElementRef::Edge(edge) = source.element else {
+        return None;
+    };
+    let (a, b) = doc.object(source.object)?.edge_endpoints(edge)?;
+    let Some(inst) = source.instance else {
+        return Some((a, b));
+    };
+    let pose = doc.instance_pose(inst)?;
+    doc.expanded_def_placements(doc.instance_def(inst)?)
+        .into_iter()
+        .filter(|(m, _)| *m == source.object)
+        .map(|(_, local)| {
+            let t = local.then(&pose);
+            (t.apply_point(a), t.apply_point(b))
+        })
+        .find(|&(a, b)| on_segment(at, a, b))
 }
 
 /// Whether `p` lies on the segment `a`–`b`.
@@ -1661,7 +1689,7 @@ impl Scene {
         let mut found: Vec<(u8, f64, f64, Hit, Point3)> = Vec::new();
         // Hew ignores a lock without an anchor.
         let locked = query.lock.is_some() && query.anchor.is_some();
-        let mut offer = |key: TileKey, mut snap: Snap| {
+        let offer = |found: &mut Vec<_>, key: TileKey, mut snap: Snap| {
             let c = key.center();
             snap.position = onset(snap.position, c);
             snap.projected_from = snap.projected_from.map(|p| onset(p, c));
@@ -1687,8 +1715,21 @@ impl Scene {
             found.push((rank, angle, depth, hit, aim));
         };
         let unit = SnapQuery { ray, ..*query };
+        // The answers without the lock, for the crossings: a lock culls a line
+        // it runs along, and hides the direction of the others. Without the
+        // anchor too: its axes are only offered when nothing is locked.
+        let mut unlocked = Vec::new();
         if let Some(snap) = self.base.resolve(&unit) {
-            offer(TileKey::ORIGIN, snap);
+            offer(&mut found, TileKey::ORIGIN, snap);
+        }
+        if locked
+            && let Some(snap) = self.base.resolve(&SnapQuery {
+                lock: None,
+                anchor: None,
+                ..unit
+            })
+        {
+            offer(&mut unlocked, TileKey::ORIGIN, snap);
         }
         self.for_cells_near(&ray, cone_tan, |key, scene| {
             let c = key.center();
@@ -1705,9 +1746,29 @@ impl Scene {
                 ..*query
             };
             if let Some(snap) = scene.resolve(&local) {
-                offer(key, snap);
+                offer(&mut found, key, snap);
+            }
+            if locked
+                && let Some(snap) = scene.resolve(&SnapQuery {
+                    lock: None,
+                    anchor: None,
+                    ..local
+                })
+            {
+                offer(&mut unlocked, key, snap);
             }
         });
+        let mut lines: Vec<_> = if locked { &unlocked } else { &found }.iter().collect();
+        // In angle order, so a crossing names its nearer line first.
+        lines.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let answers: Vec<&Hit> = lines.iter().map(|f| &f.3).collect();
+        for hit in crossing::crossings(&self.project, query, &answers) {
+            // Already project-local.
+            offer(&mut found, TileKey::ORIGIN, hit.snap);
+            if let Some(last) = found.last_mut() {
+                last.3.tile = hit.tile;
+            }
+        }
         if let Some(hit) = self.cloud_snap(&unit) {
             let aim = hit.snap.projected_from.unwrap_or(hit.snap.position);
             let to = aim - ray.origin;
@@ -2943,34 +3004,9 @@ impl Scene {
     /// drawn. `None` on a corner, a face or a guide.
     pub fn edge_direction(&self, hit: &Hit) -> Option<Vec3> {
         let doc = self.project.tiles.get(&hit.tile)?;
-        let span = if let Some((sketch, edge)) = hit.snap.sketch_source {
-            let sk = doc.sketch(sketch)?;
-            let e = sk.edges().get(edge)?;
-            sk.vertices()[e.to].position - sk.vertices()[e.from].position
-        } else {
-            let source = hit.snap.source?;
-            let inference::ElementRef::Edge(edge) = source.element else {
-                return None;
-            };
-            let (a, b) = doc.object(source.object)?.edge_endpoints(edge)?;
-            match source.instance {
-                None => b - a,
-                Some(inst) => {
-                    let pose = doc.instance_pose(inst)?;
-                    let def = doc.instance_def(inst)?;
-                    let placements = doc.expanded_def_placements(def);
-                    let mut placed = placements.iter().filter(|(m, _)| *m == source.object);
-                    let (_, local) = placed.next()?;
-                    // A leaf placed twice in its definition: the snap does not say
-                    // which placement, so the direction is not known.
-                    if placed.next().is_some() {
-                        return None;
-                    }
-                    local.then(&pose).apply_vector(b - a)
-                }
-            }
-        };
-        span.normalized().ok()
+        let at = hit.snap.projected_from.unwrap_or(hit.snap.position);
+        let (a, b) = edge_ends(doc, &hit.snap, offset(at, hit.tile.center()))?;
+        (b - a).normalized().ok()
     }
 
     /// Sweeps a region along the drawing connected to `path_edge`, into a solid.
