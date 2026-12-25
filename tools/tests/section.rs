@@ -488,8 +488,16 @@ fn a_placed_plane_slides_by_its_handle_and_by_typing() {
     // Grab the handle, pull down, and put it back with Esc.
     let [x, y, h] = s.project().section().unwrap().point;
     let eye = [x, y - 40.0, h];
-    tool.handle(&mut s, Input::Click(ray(eye, [x, y, h])))
+    // It is drawn as large as what a click takes: here 40 m away, twice 0.01 rad.
+    tool.handle(&mut s, Input::Hover(ray(eye, [x, y, h])))
         .unwrap();
+    let at = Point3::new(x, y, h);
+    let arms = tool.preview().lines.iter().filter(|(a, b)| {
+        ((*a - at).length() - 0.8).abs() < 1e-6 && ((*b - at).length() - 0.8).abs() < 1e-6
+    });
+    assert_eq!(arms.count(), 7, "three arms and the four sides around them");
+    let edge = ray(eye, [x + 0.75, y, h]);
+    tool.handle(&mut s, Input::Click(edge)).unwrap();
     tool.handle(&mut s, Input::Hover(ray(eye, [x, y, 2.5])))
         .unwrap();
     assert!((z(&s) - 2.5).abs() < 0.2, "{}", z(&s));

@@ -17,6 +17,8 @@ pub struct Colors {
     pub guide: [f32; 3],
     /// Tool preview and what is selected.
     pub preview: [f32; 3],
+    /// The section plane and its handle, which lies on the cut fill.
+    pub section: [f32; 3],
     /// The selection box dragged over the view.
     pub select_box: Color32,
     /// Snap markers: end and centre, middle, intersection, edge, face, axis.
@@ -37,6 +39,7 @@ const LIGHT: Colors = Colors {
     axes: [[0.8, 0.0, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 0.8]],
     guide: [0.85, 0.0, 0.55],
     preview: [0.85, 0.4, 0.0],
+    section: [0.0, 0.0, 0.0],
     select_box: Color32::from_rgb(0, 110, 170),
     snap_end: [0.0, 0.6, 0.1],
     snap_mid: [0.0, 0.55, 0.65],
@@ -58,6 +61,7 @@ const DARK: Colors = Colors {
         line: [0.45, 0.46, 0.48],
     },
     axes: [[0.9, 0.2, 0.2], [0.0, 0.6, 0.0], [0.25, 0.45, 1.0]],
+    section: [1.0, 1.0, 1.0],
     select_box: Color32::from_rgb(0, 130, 200),
     snap_face: [0.25, 0.45, 1.0],
     snap_axis: [0.8, 0.25, 0.8],
@@ -150,6 +154,7 @@ mod tests {
                 ("z", c.axes[2]),
                 ("guide", c.guide),
                 ("preview", c.preview),
+                ("section", c.section),
                 ("select box", rgb(c.select_box)),
                 ("snap end", c.snap_end),
                 ("snap mid", c.snap_mid),
@@ -162,6 +167,22 @@ mod tests {
                 let got = contrast(line, c.view.background);
                 assert!(got >= 3.0, "{theme:?} {name}: {got:.2}");
             }
+        }
+    }
+
+    /// The handle of the section plane lies on the cut fill.
+    #[test]
+    fn the_section_handle_stands_out_on_the_cut_fill() {
+        // The renderer keeps the fill colour to itself, so hold the copy to it.
+        let fill = [0.62, 0.36, 0.30];
+        assert!(
+            include_str!("../../render/src/lib.rs")
+                .contains("const CUT_FILL: [f32; 3] = [0.62, 0.36, 0.30];"),
+            "the fill changed: change it here too"
+        );
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let got = contrast(of(theme).section, fill);
+            assert!(got >= 3.0, "{theme:?}: {got:.2}");
         }
     }
 
