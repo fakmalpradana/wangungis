@@ -903,6 +903,7 @@ pub(crate) fn surface(
         },
     };
     let scene = ImportScene {
+        geo: None,
         materials: Vec::new(),
         defs: Vec::new(),
         roots: vec![ImportNode::Mesh(recipe)],

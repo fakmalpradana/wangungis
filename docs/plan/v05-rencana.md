@@ -42,6 +42,8 @@ Dikerjakan pertama karena hasilnya menentukan cara membuat tahap 2 dan 3.
 
 Biayanya: versi manifest berkas `.hew` naik dari 22 menjadi 33 dan versi geometri dari 8 menjadi 11. Berkas dari v0.5 mungkin tidak bisa dibuka v0.4; ini diperiksa di 0.3. **Pin tidak diganti sebelum pemilik menyetujui hasil percobaan.** Bila disetujui, aplikasi menyimpan cadangan berkas lama sebelum menimpanya dengan format baru. Bila ditolak, cermin dibuat dengan membangun ulang solid, dan impor CityJSON keluar dari v0.5.0 sampai ada cara lain yang disetujui pemilik.
 
+**Hasil.** Percobaan lolos dan pemilik menyetujui penggantian pin (2026-12-25). Penggantiannya dikerjakan di PR sendiri sebagai pembuka tahap 2, dengan cadangan `<nama>.v0.4.bak`.
+
 ## Tahap 1: Melihat model
 
 | Fitur | Yang didapat pengguna |

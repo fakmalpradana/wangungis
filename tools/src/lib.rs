@@ -266,6 +266,7 @@ fn boolean_err(e: kernel::DocumentError) -> EditError {
         D::Boolean(B::OperandNotSolid { which: Operand::A }) => "error.boolean_not_solid_a",
         D::Boolean(B::OperandNotSolid { which: Operand::B }) => "error.boolean_not_solid_b",
         D::Boolean(B::EmptyResult) => "error.boolean_empty",
+        D::Boolean(B::NothingRemoved) => "error.boolean_nothing",
         D::Boolean(B::DegenerateContact) => "error.boolean_contact",
         D::GroupedOperand | D::UnknownObject => "error.boolean_operand",
         _ => "error.boolean_failed",
@@ -600,6 +601,9 @@ fn extrude_prism(
     let options = kernel::InsertOptions {
         pose: Transform::IDENTITY,
         provenance: None,
+        origin: None,
+        drawing: kernel::DrawingInsert::Skip,
+        hidden_objects: Default::default(),
     };
     if let Err(e) = doc.insert_document(&item, &options) {
         *rolled_back |= doc.undo_depth() > before;
@@ -666,6 +670,7 @@ fn terrain_scene(patch: &TerrainPatch) -> Result<ImportScene, EditError> {
         },
     };
     let mut scene = ImportScene {
+        geo: None,
         materials: Vec::new(),
         defs: Vec::new(),
         roots: vec![ImportNode::Mesh(recipe)],
@@ -837,6 +842,7 @@ fn poly_scene(
         },
     };
     let mut scene = ImportScene {
+        geo: None,
         materials: Vec::new(),
         defs: Vec::new(),
         roots: vec![ImportNode::Mesh(recipe)],
@@ -1016,6 +1022,7 @@ fn palette(
         .map(|(id, _)| id);
     same.unwrap_or_else(|| {
         doc.add_material(Material {
+            pbr: None,
             name: name.to_owned(),
             color,
             texture: texture.cloned(),
@@ -2064,6 +2071,8 @@ impl Scene {
                     direction: None,
                     projected_from: None,
                     crossed_edge: None,
+                    pierced_face: None,
+                    meeting_line: None,
                 },
             );
         }
@@ -2090,7 +2099,7 @@ impl Scene {
                 .then(a.2.total_cmp(&b.2))
         });
         let cut = self.cut();
-        for (rank, _, _, hit, aim) in found {
+        for (rank, _, _, mut hit, aim) in found {
             // Axes, crossings: whatever else aims at the removed side.
             if rank != u8::MAX && cut.is_some_and(|h| !section::visible(h, aim)) {
                 continue;
@@ -2104,6 +2113,15 @@ impl Scene {
             };
             let free = query.see_through_points || rank == u8::MAX || !self.is_occluded(from, aim);
             if free {
+                // Where two faces meet Hew names either: take the one aimed at.
+                if hit.snap.meeting_line.is_some()
+                    && let Some(face) = self.pick_face(&ray)
+                    && matches!(face.source.element, inference::ElementRef::Face(_))
+                {
+                    hit.tile = face.tile;
+                    hit.snap.source = Some(face.source);
+                    hit.snap.sketch_region_source = None;
+                }
                 return Some(hit);
             }
         }
@@ -2174,6 +2192,8 @@ impl Scene {
                 direction: None,
                 projected_from: (position != point).then_some(point),
                 crossed_edge: None,
+                pierced_face: None,
+                meeting_line: None,
             },
             cloud: Some(id),
         })
@@ -3144,7 +3164,7 @@ impl Scene {
         let local = tile_transform(step, tile.center());
         let doc = self.project.tile_mut(tile)?;
         let (copies, _) = doc
-            .duplicate_nodes_array(&nodes, &local, count)
+            .duplicate_nodes_array(&nodes, &local, count, kernel::LinkPolicy::Independent)
             .map_err(kernel_err)?;
         lods::keep_hidden(doc, &nodes, &copies);
         self.record(tile);
@@ -3226,7 +3246,7 @@ impl Scene {
         match m {
             Movable::Node { node, .. } => {
                 let (copies, _) = doc
-                    .duplicate_nodes_array(&[*node], &local, count)
+                    .duplicate_nodes_array(&[*node], &local, count, kernel::LinkPolicy::Independent)
                     .map_err(kernel_err)?;
                 lods::keep_hidden(doc, &[*node], &copies);
                 self.record(key);
@@ -3499,7 +3519,7 @@ impl Scene {
         self.check_nodes(tile, nodes)?;
         self.project
             .tile_mut(tile)?
-            .delete_selection(nodes)
+            .delete_selection(nodes, &[], &[])
             .map_err(kernel_err)?;
         self.record(tile);
         Ok(())
@@ -3822,7 +3842,7 @@ impl Scene {
                     .map_err(kernel_err)?;
             }
             finish(doc, made, &faces)?;
-            doc.delete_selection(&[NodeId::Object(old)])
+            doc.delete_selection(&[NodeId::Object(old)], &[], &[])
                 .map_err(kernel_err)?;
             Ok(made)
         })
@@ -3911,6 +3931,17 @@ impl Scene {
                 .ok_or(EditError::Unsupported("error.boolean_failed"))?;
             let z_span = single_solid(obj)?;
             let target = kernel::AttrTarget::Entity(kernel::EntityRef::Object(made));
+            // Since v1.5 Hew hands the first operand's attributes on itself.
+            for k in ["roof", "roof_overhang"] {
+                let has = doc.attr_get(&target).map_err(kernel_err)?;
+                if has
+                    .and_then(|d| d.get(wangungis_scene::NS)?.get(k))
+                    .is_some()
+                {
+                    doc.attr_delete(target.clone(), wangungis_scene::NS, Some(k))
+                        .map_err(kernel_err)?;
+                }
+            }
             for (ns, entries) in &attrs {
                 for (k, v) in entries {
                     let own = ns == wangungis_scene::NS;

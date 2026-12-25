@@ -82,7 +82,8 @@ pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
             if doc.top_level_nodes().into_iter().all(empty) {
                 return Err(ExportError::NothingToExport);
             }
-            mesh_export::export(&doc, &format, SEGMENTS_PER_TURN, false).map_err(ExportError::Hew)
+            mesh_export::export(&doc, &format, SEGMENTS_PER_TURN, false, false)
+                .map_err(ExportError::Hew)
         }
         _ => Err(ExportError::UnknownFormat),
     }
@@ -106,7 +107,7 @@ fn shown(doc: &Document) -> Result<Cow<'_, Document>, ExportError> {
     if !hidden.is_empty() {
         closed
             .to_mut()
-            .delete_selection(&hidden)
+            .delete_selection(&hidden, &[], &[])
             .map_err(|e| ExportError::Merge(e.to_string()))?;
     }
     Ok(closed)
@@ -126,6 +127,9 @@ fn merge_tiles(project: &Project) -> Result<Document, ExportError> {
         let options = InsertOptions {
             pose: Transform::translation(Vec3::new(x, y, z)),
             provenance: None,
+            origin: None,
+            drawing: kernel::DrawingInsert::Skip,
+            hidden_objects: Default::default(),
         };
         merged
             .insert_document(&*shown(doc)?, &options)

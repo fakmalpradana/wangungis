@@ -411,7 +411,7 @@ impl Scene {
 
         self.edit_parts(tile, "Lower LODs", |doc| {
             if !old.is_empty() {
-                doc.delete_selection(&old).map_err(kernel_err)?;
+                doc.delete_selection(&old, &[], &[]).map_err(kernel_err)?;
             }
             let mut made = vec![(1, add_solid(doc, name.clone(), lod1)?.0)];
             if let Some((scene, from, bare)) = lod2 {

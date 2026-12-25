@@ -1626,6 +1626,7 @@ fn boxes_in_one(at: &[f64], faces: usize, extra: MeshExtra) -> (Scene, TileKey, 
         };
         doc.ingest(
             ImportScene {
+                geo: None,
                 materials: Vec::new(),
                 defs: Vec::new(),
                 roots: vec![ImportNode::Mesh(recipe)],
@@ -1640,7 +1641,8 @@ fn boxes_in_one(at: &[f64], faces: usize, extra: MeshExtra) -> (Scene, TileKey, 
             Vec::new(),
         )
         .unwrap();
-        doc.delete_selection(&[NodeId::Object(o)]).unwrap();
+        doc.delete_selection(&[NodeId::Object(o)], &[], &[])
+            .unwrap();
     })
 }
 
@@ -2365,4 +2367,44 @@ fn a_center_or_a_crossing_of_two_edges_takes_the_whole() {
     assert_eq!(kind(&s, SnapKind::Intersection, true), None);
     assert_eq!(kind(&s, SnapKind::Center, false), None);
     assert_eq!(kind(&s, SnapKind::Quadrant, false), None);
+}
+
+/// A tower standing through a slab: along the line where the wall meets the
+/// slab's top, Move takes the face the ray is on, not whichever Hew names.
+#[test]
+fn where_two_faces_meet_the_one_aimed_at_is_taken() {
+    let mut s = scene();
+    let prism = |lo: f64, hi: f64, height: f64| Prism {
+        outer: vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]],
+        holes: vec![],
+        height,
+        attrs: vec![],
+    };
+    s.add_footprints(&[prism(0.0, 20.0, 3.0), prism(8.0, 12.0, 10.0)])
+        .unwrap();
+    // (aimed at, the height or depth all corners of that face share)
+    for (at, axis, level) in [([9.0, 7.95, 3.0], 2, 3.0), ([9.0, 8.0, 3.05], 1, 8.0)] {
+        let query = SnapQuery {
+            ray: ray(at),
+            anchor: None,
+            lock: None,
+            aperture: APERTURE,
+            aperture_mode: inference::ApertureMode::Cone,
+            constraint_plane: None,
+            weights: SnapWeights::default(),
+            soft_axis_aperture_scale: None,
+            off_plane_points: false,
+            see_through_points: false,
+        };
+        let hit = s.snap(&query).unwrap();
+        assert_eq!(hit.snap.kind, SnapKind::OnIntersectionLine, "{at:?}");
+        let got = s.part_at(&hit).unwrap();
+        assert_eq!(got.kind, PartKind::Face);
+        assert!(!got.points.is_empty());
+        let c = hit.tile.center();
+        for p in &got.points {
+            let p = [p.x + c[0], p.y + c[1], p.z + c[2]];
+            assert!((p[axis] - level).abs() < MM, "{at:?}: {p:?}");
+        }
+    }
 }

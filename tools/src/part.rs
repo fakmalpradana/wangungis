@@ -126,17 +126,13 @@ pub(crate) fn move_scene(
         }
     }
     for surface in object.faces().values().filter_map(|f| f.surface) {
-        let SurfaceRef::Cylinder {
-            axis_point,
-            axis,
-            radius,
-        } = surface;
         // As it was, and as it is if it went along: a face takes what fits.
-        let shifted = SurfaceRef::Cylinder {
-            axis_point: axis_point + delta,
-            axis,
-            radius,
-        };
+        let mut shifted = surface;
+        let (SurfaceRef::Cylinder { axis_point: at, .. }
+        | SurfaceRef::Sphere { center: at, .. }
+        | SurfaceRef::Torus { center: at, .. }
+        | SurfaceRef::Cone { apex: at, .. }) = &mut shifted;
+        *at = *at + delta;
         for s in [surface, shifted] {
             if !extra.surfaces.contains(&s) {
                 extra.surfaces.push(s);
@@ -168,6 +164,7 @@ pub(crate) fn move_scene(
         }
     }
     let mut scene = ImportScene {
+        geo: None,
         materials: Vec::new(),
         defs: Vec::new(),
         roots: vec![ImportNode::Mesh(recipe)],
@@ -289,7 +286,11 @@ impl Scene {
             (SnapKind::Intersection, ElementRef::Edge(_)) if hit.snap.crossed_edge.is_none() => {
                 PartKind::Edge
             }
-            (SnapKind::OnFace, ElementRef::Face(_)) => PartKind::Face,
+            // Where two solids meet, the snap names the face the line lies on.
+            (
+                SnapKind::OnFace | SnapKind::OnIntersectionLine | SnapKind::Midpoint,
+                ElementRef::Face(_),
+            ) => PartKind::Face,
             _ => return None,
         };
         let object = self.reshapable(hit.tile, source.object).ok()?;

@@ -675,8 +675,19 @@ impl App {
             self.error = Some(tf("error.save_exists", &[&target.display()]));
             return;
         }
+        let kept = match keep_old_format(&target) {
+            Ok(kept) => kept,
+            Err(e) => {
+                self.error = Some(tf("error.save_backup_failed", &[&target.display(), &e]));
+                return;
+            }
+        };
         match write_atomic(&target, &project.save()) {
             Ok(()) => {
+                self.notice = kept.map(|k| {
+                    let name = k.file_name().unwrap_or_default().to_string_lossy();
+                    tf("status.old_format_kept", &[&name])
+                });
                 self.source = Source {
                     path: Some(target),
                     container: !single,
@@ -700,7 +711,13 @@ impl App {
                     Err(e) => self.error = Some(e),
                 }
             }
-            Err(e) => self.error = Some(tf("error.save_failed", &[&target.display(), &e])),
+            Err(e) => {
+                // The target is as it was, so its copy is only in the way.
+                if let Some(kept) = kept {
+                    let _ = std::fs::remove_file(kept);
+                }
+                self.error = Some(tf("error.save_failed", &[&target.display(), &e]));
+            }
         }
     }
 
@@ -2554,7 +2571,7 @@ fn snap_color(colors: &theme::Colors, kind: SnapKind) -> [f32; 3] {
     match kind {
         SnapKind::Endpoint | SnapKind::Center | SnapKind::Quadrant => colors.snap_end,
         SnapKind::Midpoint | SnapKind::Tangent => colors.snap_mid,
-        SnapKind::Intersection => colors.snap_cross,
+        SnapKind::Intersection | SnapKind::OnIntersectionLine => colors.snap_cross,
         SnapKind::OnEdge => colors.snap_edge,
         SnapKind::OnFace => colors.snap_face,
         SnapKind::OnAxis => colors.snap_axis,
@@ -2619,6 +2636,7 @@ fn snap_label(kind: SnapKind) -> &'static str {
         SnapKind::Center => t("snap.center"),
         SnapKind::Quadrant => t("snap.quadrant"),
         SnapKind::Intersection => t("snap.intersection"),
+        SnapKind::OnIntersectionLine => t("snap.on_intersection_line"),
         SnapKind::Tangent => t("snap.tangent"),
         SnapKind::OnGuide => t("snap.on_guide"),
         SnapKind::OnEdge => t("snap.on_edge"),
@@ -2891,6 +2909,46 @@ fn sidecar_path(target: &Path, suffix: &str) -> PathBuf {
     let mut name = base.into_os_string();
     name.push(suffix);
     name.into()
+}
+
+/// Copies a project of the format v0.4 reads to `<name>.v0.4.bak` beside it, before
+/// a save replaces it with one that v0.4 cannot open. Never over another file.
+/// `None` when there is nothing to keep.
+fn keep_old_format(target: &Path) -> std::io::Result<Option<PathBuf>> {
+    // Read whole, so that a disk error stops the save instead of hiding the format.
+    let old = match std::fs::read(target) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !Project::is_older_format(&old) {
+        return Ok(None);
+    }
+    for n in 1.. {
+        let mut name = target.as_os_str().to_owned();
+        name.push(if n == 1 {
+            ".v0.4.bak".to_owned()
+        } else {
+            format!(".v0.4-{n}.bak")
+        });
+        let kept = PathBuf::from(name);
+        let mut copy = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&kept)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let copied = std::io::Write::write_all(&mut copy, &old).and_then(|()| copy.sync_all());
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&kept);
+            return Err(e);
+        }
+        return Ok(Some(kept));
+    }
+    unreachable!("some number is free")
 }
 
 /// Writes through a temporary file, so a failed write cannot damage `target`.

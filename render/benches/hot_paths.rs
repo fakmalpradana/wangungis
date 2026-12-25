@@ -484,6 +484,7 @@ fn city(faces: usize) -> Project {
         let asked = roots.len();
         let doc: &mut Document = project.tile_mut(key).expect("tile in bounds");
         let scene = ImportScene {
+            geo: None,
             materials: Vec::new(),
             defs: Vec::new(),
             roots,

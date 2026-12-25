@@ -253,12 +253,17 @@ proptest! {
                         e,
                         EditError::Unsupported(
                             "error.boolean_empty"
+                                | "error.boolean_nothing"
                                 | "error.boolean_contact"
                                 | "error.boolean_pieces"
                         )
                     ),
                     "{e:?}"
                 );
+                if e == EditError::Unsupported("error.boolean_nothing") {
+                    // A turned box may miss the other inside its bounds.
+                    prop_assert!(op == BooleanOp::Subtract && (turn != 0 || !shared));
+                }
                 prop_assert_eq!(s.project().save(), before);
                 prop_assert_eq!(depth(&mut s), steps);
                 prop_assert!(!s.can_redo());
@@ -364,6 +369,13 @@ fn an_empty_result_is_refused() {
         far,
         BooleanOp::Intersect,
         "error.boolean_empty",
+    );
+    refused(
+        &mut s,
+        big,
+        far,
+        BooleanOp::Subtract,
+        "error.boolean_nothing",
     );
 }
 

@@ -1026,7 +1026,8 @@ fn turned_frames() -> Scene {
         let mut frames = doc.group_members(group).unwrap();
         frames.retain(|&n| n != wall);
         doc.reparent_nodes(&frames, None).unwrap();
-        doc.delete_selection(&[NodeId::Group(group)]).unwrap();
+        doc.delete_selection(&[NodeId::Group(group)], &[], &[])
+            .unwrap();
     }
     Scene::new(p)
 }
@@ -1334,6 +1335,7 @@ fn openings_without_a_wall_face_have_no_parent() {
     let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
     let id = doc.visible_object_ids()[0];
     let window = doc.add_material(kernel::Material {
+        pbr: None,
         name: "wangungis:window".into(),
         color: kernel::Rgba8::rgb(0, 0, 0),
         texture: None,

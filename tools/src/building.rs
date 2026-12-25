@@ -468,8 +468,10 @@ fn put(doc: &mut Document, source: Source, pose: Transform) -> Result<InstanceId
     let (variant, sizes) = encode(&part);
     let sizes = sizes.into_iter().map(AttrValue::Float).collect();
     let mut scene = ImportScene {
+        geo: None,
         materials: Vec::new(),
         defs: vec![DefRecipe {
+            locked: false,
             name: None,
             children: vec![ImportNode::Mesh(recipe)],
         }],
@@ -927,6 +929,7 @@ impl Scene {
         match edit(doc) {
             Ok(made) => {
                 let meta = CompoundMeta {
+                    coalesce: None,
                     label: label.into(),
                     origin: HistoryOrigin::User,
                 };

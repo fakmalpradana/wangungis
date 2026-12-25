@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Section** tool (Tools menu and toolbar) and View menu entries Section active, Flip section and Delete section: cut the view with one plane, with cut solids filled in one colour. Snapping, picking and box selection only see what is left; the plane is saved with the project and does not change exports.
 
 ### Changed
+- **Projects saved by this version cannot be opened by v0.4 or older.** The geometry kernel (Hew) is now v1.5.2. Older projects still open. The first time one is saved, the old file is kept beside it as `<name>.v0.4.bak`; to use it in v0.4, copy it and remove `.v0.4.bak` from the name.
+- Subtracting a solid that does not overlap is now refused with a message; before, it only removed the second solid.
+- Snapping also finds the line where the faces of two solids meet.
 - The Top view now looks exactly straight down, with north up, and you can orbit all the way to vertical.
 - Orbiting and panning large models is smoother: snapping rests while the view is being dragged, and tiles and footprint layers outside the view are no longer drawn.
 

@@ -8,7 +8,7 @@ edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/fakmalpradana/wangungis"
 
-# Hew core crates (ADR-000 option A2), pinned to one commit: v1.3.1.
+# Hew core crates (ADR-000 option A2), pinned to one commit: v1.5.2.
 # Changing this rev needs human approval (AGENTS.md §14).
 [workspace.dependencies]
 wangungis-i18n = { path = "i18n" }
@@ -20,10 +20,10 @@ wangungis-pointcloud = { path = "pointcloud" }
 wangungis-geo = { path = "geo" }
 wangungis-lod = { path = "lod" }
 wangungis-account = { path = "account" }
-kernel = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
-tessellate = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
-inference = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
-mesh-export = { git = "https://github.com/hew3d/hew", rev = "612c1c15e68f7d9ce3763dca17079f5263dc6137" }
+kernel = { git = "https://github.com/hew3d/hew", rev = "9aa3e7f00206dc703e3ced5b6d1dfdfe5a7649c9" }
+tessellate = { git = "https://github.com/hew3d/hew", rev = "9aa3e7f00206dc703e3ced5b6d1dfdfe5a7649c9" }
+inference = { git = "https://github.com/hew3d/hew", rev = "9aa3e7f00206dc703e3ced5b6d1dfdfe5a7649c9" }
+mesh-export = { git = "https://github.com/hew3d/hew", rev = "9aa3e7f00206dc703e3ced5b6d1dfdfe5a7649c9" }
 wgpu = "30"
 # OS file windows (ADR-008).
 rfd = "0.17"

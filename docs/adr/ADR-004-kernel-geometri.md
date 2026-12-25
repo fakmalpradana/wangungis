@@ -24,7 +24,7 @@
 - Toleransi: konstanta Hew (`POINT_MERGE` = `PLANE_DIST` = 1e-9 m) dipertahankan (K6, **dikunci 2026-11-01** lewat `scene/tests/kernel_bound.rs`).
   - **Satu `Document` Hew hanya memuat geometri dalam radius 1,5 km dari origin-nya** (`KERNEL_FRAME_BOUND_M`).
     - Push/pull pada bidang miring dan ekstrusi lingkaran lulus sampai ±50 km.
-    - Tetapi boolean Hew pada kotak yang diputar mulai ditolak (`DegenerateContact`) antara 2,5 dan 2,8 km: 20/3.000 kasus di 2,79 km, 47/3.000 di 3 km, dan 63/72 rotasi di 10 km. Sampai 2,5 km tidak ada yang ditolak (0/3.000).
+    - Tetapi boolean Hew pada kotak yang diputar mulai ditolak (`DegenerateContact`) antara 2,5 dan 2,8 km: 20/3.000 kasus di 2,79 km, 47/3.000 di 3 km, dan 63/72 rotasi di 10 km. Sampai 2,5 km tidak ada yang ditolak (0/3.000). Angka ini dari Hew v1.3.1. Di v1.5.2 (pin sejak v0.5) kotak uji yang sama berhasil di semua 72 rotasi pada 10 km. Batasnya tetap 1,5 km: hanya kotak itu yang diuji, dan v0.5 tidak membutuhkan batas yang lebih besar.
     - Batas 1,5 km memberi margin ±40%.
   - **Akibatnya, proyek dipecah menjadi tile kernel.** Satu `Document` Hew per tile 1 km, dengan frame di pusat tile.
     - Bangunan masuk ke tile titik acuannya. Geometrinya tetap ≤ 1,5 km dari frame, karena pojok tile berjarak 0,71 km dan bangunan < 0,5 km.

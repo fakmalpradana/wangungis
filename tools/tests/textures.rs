@@ -531,6 +531,7 @@ fn an_opening_in_a_wall_with_a_damaged_image_size_works() {
         let mut texture = brick().texture.unwrap();
         texture.world_size = [0.0, 1.0];
         let m = doc.add_material(kernel::Material {
+            pbr: None,
             name: "bad".into(),
             color: Rgba8::rgb(1, 2, 3),
             texture: Some(texture),

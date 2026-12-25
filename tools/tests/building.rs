@@ -659,6 +659,7 @@ fn a_hidden_twin_does_not_take_the_click() {
         .duplicate_node(
             NodeId::Object(first),
             &Transform::translation(Vec3::new(0.0, 0.0, 0.0)),
+            kernel::LinkPolicy::Independent,
         )
         .unwrap();
     d.reparent_nodes(&[twin], Some(group)).unwrap();
