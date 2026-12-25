@@ -50,6 +50,9 @@ fn line_at(pos: vec3<f32>) -> E {
   return E(u.view_proj * vec4<f32>(rel, 1.0), dot(u.cut.xyz, rel) - u.cut.w);
 }
 @vertex fn vs_edge(@location(0) pos: vec3<f32>) -> E { return line_at(pos); }
+// For no section plane. An edge shader that may discard takes about a third more GPU
+// time on a city; measured, the face shaders do not mind.
+@fragment fn fs_edge_whole() -> @location(0) vec4<f32> { return vec4<f32>(0.1, 0.1, 0.1, 1.0); }
 @fragment fn fs_edge(i: E) -> @location(0) vec4<f32> {
   if (i.side > 0.0) { discard; }
   return vec4<f32>(0.1, 0.1, 0.1, 1.0);
@@ -974,6 +977,8 @@ pub struct Renderer {
     xray_textured: wgpu::RenderPipeline,
     style: FaceStyle,
     edge: wgpu::RenderPipeline,
+    /// `edge`, for while there is a section plane.
+    edge_cut: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     free: wgpu::RenderPipeline,
     colors: ViewColors,
@@ -1097,17 +1102,19 @@ impl Renderer {
             },
             depth(true, face_bias),
         );
-        let edge = pipeline(
-            "vs_edge",
-            "fs_edge",
-            12,
-            &edge_attrs,
-            wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth(false, Default::default()),
-        );
+        let [edge, edge_cut] = ["fs_edge_whole", "fs_edge"].map(|fs| {
+            pipeline(
+                "vs_edge",
+                fs,
+                12,
+                &edge_attrs,
+                wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth(false, Default::default()),
+            )
+        });
         let free = pipeline(
             "vs_edge",
             "fs_line",
@@ -1483,6 +1490,7 @@ impl Renderer {
             xray_textured,
             style: FaceStyle::default(),
             edge,
+            edge_cut,
             over,
             free,
             colors: ViewColors::LIGHT,
@@ -2166,7 +2174,12 @@ impl Renderer {
             } else {
                 t.n_solid_edge
             };
-            for (pipeline, run) in [(&self.edge, 0..solid), (&self.free, solid..t.n_edge)] {
+            let edge = if self.section.is_some() {
+                &self.edge_cut
+            } else {
+                &self.edge
+            };
+            for (pipeline, run) in [(edge, 0..solid), (&self.free, solid..t.n_edge)] {
                 if !run.is_empty() {
                     pass.set_pipeline(pipeline);
                     pass.set_vertex_buffer(0, t.eb.slice(..));

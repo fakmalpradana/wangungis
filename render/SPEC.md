@@ -44,7 +44,7 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - Hitungan isian memakai face di seberang bidang dilihat dari mata, karena mata sendiri bisa berada di dalam solid. Face yang berimpit dengan bidang dihitung sebagai terbuang, jadi solid yang hanya menyentuh bidang dari sisi terbuang tidak diisi.
 - Isian hanya digambar bila pandangan datang dari sisi yang dibuang. Dari sisi yang dipertahankan, permukaan potongan tertutup solidnya sendiri. Pada X-ray isian setengah tembus dan digambar dari kedua sisi; pada wireframe tidak ada isian.
 - Tanpa bidang potong, tidak ada pass tambahan dan gambarnya sama persis. Tile dan layer yang seluruhnya di sisi terbuang tidak digambar.
-- Batas sengaja (ponytail): stencil 8 bit, jadi 256 solid bertumpuk di satu titik terbaca kosong. Shader yang bisa `discard` dipakai juga saat tidak ada bidang potong; bila waktu frame naik, buat pipeline terpisah.
+- Batas sengaja (ponytail): stencil 8 bit, jadi 256 solid bertumpuk di satu titik terbaca kosong. Edge lalu memakai shader tanpa `discard`: yang bisa membuang fragmen menambah waktu GPU sekitar 30% pada kota 1 juta face (diukur di Apple Silicon; shader face tidak terpengaruh).
 - Belum ada: garis tepi potongan (perlu geometri di CPU).
 
 ## Benchmark
