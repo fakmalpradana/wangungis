@@ -7,9 +7,9 @@ Tanggal: 2026-12-24. Tahap 0.3 di `docs/plan/v05-rencana.md`. Branch percobaan `
 
 ## Kesimpulan
 
-**Lolos, dengan satu akibat yang perlu disetujui pemilik.** Berkas lama terbuka tanpa perubahan isi, dan semua test yang gagal bisa dijelaskan. Akibatnya: berkas yang disimpan v0.5 **tidak bisa dibuka v0.4**.
+**Lolos, dengan satu akibat.** Berkas lama terbuka tanpa perubahan isi, dan semua test yang gagal bisa dijelaskan. Akibatnya: berkas yang disimpan v0.5 **tidak bisa dibuka v0.4**.
 
-Usul: ganti pin di awal tahap 2, lewat PR sendiri. Aplikasi menyimpan cadangan berkas lama sebelum menimpanya dengan format baru, dan catatan rilis menyebutkannya. Yang belum diperiksa: susunan satu tile 3D BAG asli (lihat bagian terakhir).
+**Keputusan pemilik, 2026-12-25: pin diganti ke v1.5.2 di awal tahap 2**, lewat PR sendiri. Aplikasi menyimpan cadangan berkas lama sebelum menimpanya dengan format baru, dan catatan rilis menyebutkannya. Yang belum diperiksa: susunan satu tile 3D BAG asli (lihat bagian terakhir).
 
 ## Yang didapat
 
