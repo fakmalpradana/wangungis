@@ -117,11 +117,11 @@ fn render(
             &TileMesh::from_document(doc).unwrap(),
         );
     }
-    shoot(dq, &r, cam)
+    shoot(dq, &mut r, cam)
 }
 
 /// Draws `r` from `cam` into a fresh target.
-fn shoot(dq: &(wgpu::Device, wgpu::Queue), r: &Renderer, cam: &Camera) -> (Vec<u8>, usize) {
+fn shoot(dq: &(wgpu::Device, wgpu::Queue), r: &mut Renderer, cam: &Camera) -> (Vec<u8>, usize) {
     let (device, queue) = dq;
     let tex = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
@@ -410,8 +410,9 @@ fn split_project_renders_like_the_source() {
         ]
     );
     let tiles: Vec<_> = project.tiles.iter().map(|(k, d)| (k.center(), d)).collect();
+    // Faces and edges of the four tiles in view; tile (3, 0) is past the far plane.
     let (img, draws) = render(&dq, &tiles, &cam);
-    assert_eq!(draws, 10);
+    assert_eq!(draws, 8);
     let d = diff(&source, &img);
     eprintln!("DIFF split vs source: {:.4}%", d * 100.0);
     assert!(
@@ -448,7 +449,7 @@ fn add_tile_replaces_the_tile_at_that_origin() {
         [0.0; 3],
         &TileMesh::from_document(&b).unwrap(),
     );
-    let (got, draws) = shoot(&dq, &r, &cam);
+    let (got, draws) = shoot(&dq, &mut r, &cam);
     assert_eq!(draws, 2, "the old tile is gone");
     assert!(diff(&want, &got) <= 0.001);
 }
@@ -469,7 +470,7 @@ fn overlay_draws_on_top_in_its_color() {
         let doc = box_doc(0.0, 0.0);
         let mut r = Renderer::new(&dq.0, FORMAT);
         r.add_tile(&dq.0, &dq.1, at, &TileMesh::from_document(&doc).unwrap());
-        let (plain, draws) = shoot(&dq, &r, &cam);
+        let (plain, draws) = shoot(&dq, &mut r, &cam);
         assert_eq!((reds(&plain), draws), (0, 2));
         // Through the middle of the box: the depth test would hide it.
         let p = |x: f64, y: f64, z: f64| [at[0] + x, at[1] + y, at[2] + z];
@@ -480,7 +481,7 @@ fn overlay_draws_on_top_in_its_color() {
                 lines: vec![(p(0.5, 2.0, 1.5), p(4.5, 2.0, 1.5))],
             }],
         );
-        let (with, draws) = shoot(&dq, &r, &cam);
+        let (with, draws) = shoot(&dq, &mut r, &cam);
         assert_eq!(draws, 3);
         assert!(
             reds(&with) > 20,
@@ -488,7 +489,7 @@ fn overlay_draws_on_top_in_its_color() {
             reds(&with)
         );
         r.set_overlay(&dq.0, &[]);
-        let (off, draws) = shoot(&dq, &r, &cam);
+        let (off, draws) = shoot(&dq, &mut r, &cam);
         assert_eq!((reds(&off), draws), (0, 2));
     }
 }
@@ -510,7 +511,7 @@ fn overlay_line_past_the_eye_is_clipped_not_lost() {
             lines: vec![(along(-5.0), along(5.0))],
         }],
     );
-    let (px, _) = shoot(&dq, &r, &cam);
+    let (px, _) = shoot(&dq, &mut r, &cam);
     let reds = px
         .chunks(4)
         .filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60)
@@ -549,7 +550,7 @@ fn overlay_lines_of_any_reach_draw() {
                 lines: vec![line],
             }],
         );
-        let (px, _) = shoot(&dq, &r, cam);
+        let (px, _) = shoot(&dq, &mut r, cam);
         let reds = px
             .chunks(4)
             .filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60)
@@ -675,8 +676,8 @@ fn sketch_regions_fill_from_both_sides_around_holes() {
     };
     let mut r = Renderer::new(&dq.0, FORMAT);
     r.add_tile(&dq.0, &dq.1, [0.0; 3], &mesh);
-    let (above, _) = shoot(&dq, &r, &eye(20.0));
-    let (below, _) = shoot(&dq, &r, &eye(-20.0));
+    let (above, _) = shoot(&dq, &mut r, &eye(20.0));
+    let (below, _) = shoot(&dq, &mut r, &eye(-20.0));
     let solid = |px: &[u8]| coverage(px);
     assert!(solid(&above) > 0.1, "above: {}", solid(&above));
     assert!(solid(&below) > 0.1, "below: {}", solid(&below));
@@ -696,7 +697,7 @@ fn sketch_regions_fill_from_both_sides_around_holes() {
     let mesh = TileMesh::from_document(&doc).unwrap();
     let mut r = Renderer::new(&dq.0, FORMAT);
     r.add_tile(&dq.0, &dq.1, [0.0; 3], &mesh);
-    let (holed, _) = shoot(&dq, &r, &eye(20.0));
+    let (holed, _) = shoot(&dq, &mut r, &eye(20.0));
     let (a, b) = (solid(&above), solid(&holed));
     // The hole takes 16 of the 100 square meters, give or take perspective.
     assert!(b < a * 0.9 && b > a * 0.7, "filled {a}, with hole {b}");
@@ -758,7 +759,7 @@ fn cloud_pixels_hiding(
         height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, slice);
-    shoot(dq, &r, &cam)
+    shoot(dq, &mut r, &cam)
 }
 
 /// Pixels of the points' color.
@@ -869,7 +870,7 @@ fn points_and_solids_share_the_depth_buffer() {
         height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
-    let (open, _) = shoot(&dq, &r, &cam);
+    let (open, _) = shoot(&dq, &mut r, &cam);
     let doc = box_doc(1.0, 1.0);
     r.add_tile(
         &dq.0,
@@ -877,13 +878,13 @@ fn points_and_solids_share_the_depth_buffer() {
         [0.0; 3],
         &TileMesh::from_document(&doc).unwrap(),
     );
-    let (hidden, calls) = shoot(&dq, &r, &cam);
+    let (hidden, calls) = shoot(&dq, &mut r, &cam);
     assert_eq!(calls, 3, "faces, edges, one chunk");
     assert!(red(&hidden) < red(&open), "{} {}", red(&hidden), red(&open));
     assert!(red(&hidden) > 100, "the rest stays");
 
     r.clear_clouds();
-    let (none, calls) = shoot(&dq, &r, &cam);
+    let (none, calls) = shoot(&dq, &mut r, &cam);
     assert_eq!(calls, 2);
     assert_eq!(red(&none), 0);
 }
@@ -910,11 +911,11 @@ fn cloud_chunks_replace_and_go() {
         height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
-    let (few, calls) = shoot(&dq, &r, &cam);
+    let (few, calls) = shoot(&dq, &mut r, &cam);
     assert_eq!(calls, 1);
     assert!(red(&few) > 0);
     r.remove_cloud(7);
-    let (none, calls) = shoot(&dq, &r, &cam);
+    let (none, calls) = shoot(&dq, &mut r, &cam);
     assert_eq!(calls, 0);
     assert_eq!(red(&none), 0);
 }
@@ -971,7 +972,7 @@ fn an_offset_is_the_same_as_being_there() {
         height: [0.0; 2],
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
-    let (moved, _) = shoot(&dq, &r, &cam);
+    let (moved, _) = shoot(&dq, &mut r, &cam);
     assert!(red(&moved) > 500);
     let d = diff(&there, &moved);
     assert!(d <= 0.001, "{:.3}% differ", d * 100.0);
@@ -1110,7 +1111,7 @@ fn an_image_is_read_once_and_a_bad_one_shows_the_color() {
         // A second tile with the same image shares it.
         r.add_tile(&dq.0, &dq.1, [5000.0, 0.0, 0.0], &mesh);
         assert_eq!((r.images_decoded(), r.image_count()), (1, 1));
-        let (got, _) = shoot(&dq, &r, &cam);
+        let (got, _) = shoot(&dq, &mut r, &cam);
         assert_eq!(diff(&want, &got), 0.0);
         r.add_tile(
             &dq.0,
@@ -1209,7 +1210,7 @@ fn mode_colors(
         height,
     }];
     r.prepare_clouds(&dq.1, &cam, &draws, [W, H], 1.0, None);
-    let (px, _) = shoot(dq, &r, &cam);
+    let (px, _) = shoot(dq, &mut r, &cam);
     let vp = cam.view_proj_at_eye();
     std::array::from_fn(|i| {
         let z = low + lift + f64::from(MODE_POINTS[i].1) * size_z / 2.0;
@@ -1282,10 +1283,10 @@ fn a_layer_fills_around_holes_and_looks_the_same_at_utm() {
         let mut r = Renderer::new(&dq.0, FORMAT);
         r.set_layer(&dq.0, 7, &mesh);
         let cam = camera([at[0], at[1], 0.0]);
-        let (px, draws) = shoot(&dq, &r, &cam);
+        let (px, draws) = shoot(&dq, &mut r, &cam);
         assert_eq!(draws, 2);
         r.remove_layer(7);
-        assert_eq!(shoot(&dq, &r, &cam).1, 0);
+        assert_eq!(shoot(&dq, &mut r, &cam).1, 0);
         px
     };
     let near = shot([0.0, 0.0]);
@@ -1296,4 +1297,145 @@ fn a_layer_fills_around_holes_and_looks_the_same_at_utm() {
         .filter(|p| p[2] > p[0].saturating_add(20))
         .count();
     assert!(blue > 500, "{blue}");
+}
+
+/// Three tiles, 100 m apart, and a footprint layer beyond them.
+fn spread(dq: &(wgpu::Device, wgpu::Queue)) -> Renderer {
+    let mut r = Renderer::new(&dq.0, FORMAT);
+    // Two boxes with a gap: the eye can stand inside the tile's content box.
+    let mut near = box_doc(0.0, 0.0);
+    add_box(&mut near, 20.0, 20.0);
+    for (origin, doc) in [
+        ([0.0; 3], &near),
+        ([100.0, 0.0, 0.0], &box_doc(0.0, 0.0)),
+        ([0.0, 100.0, 0.0], &box_doc(0.0, 0.0)),
+    ] {
+        r.add_tile(&dq.0, &dq.1, origin, &TileMesh::from_document(doc).unwrap());
+    }
+    let layer = LayerMesh::new(&[LayerPolygon {
+        outer: vec![[95.0, 95.0], [105.0, 95.0], [105.0, 105.0], [95.0, 105.0]],
+        holes: Vec::new(),
+        z: 0.0,
+    }]);
+    r.set_layer(&dq.0, 1, &layer);
+    r
+}
+
+/// The pixels of `cam` with culling, after checking that they are those of
+/// everything drawn, and the draw calls with and without.
+fn culled(
+    dq: &(wgpu::Device, wgpu::Queue),
+    r: &mut Renderer,
+    cam: &Camera,
+) -> (Vec<u8>, usize, usize) {
+    r.set_culling(false);
+    let (all, all_calls) = shoot(dq, r, cam);
+    r.set_culling(true);
+    let (some, calls) = shoot(dq, r, cam);
+    assert!(all == some, "culling changed the picture from {cam:?}");
+    (some, calls, all_calls)
+}
+
+#[test]
+fn culling_drops_only_what_is_off_screen() {
+    let _gpu = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let mut r = spread(&dq);
+    let cam = |eye, target| Camera {
+        eye,
+        target,
+        fovy: 0.8,
+        aspect: 1.0,
+        near: 0.5,
+        far: 1000.0,
+    };
+    // Faces and edges of three tiles, fill and outline of the layer.
+    let wide = cam([-150.0, -150.0, 200.0], [50.0, 50.0, 0.0]);
+    let (px, calls, all) = culled(&dq, &mut r, &wide);
+    assert_eq!((calls, all), (8, 8));
+    assert!(coverage(&px) > 0.0);
+
+    let (px, calls, _) = culled(&dq, &mut r, &camera([100.0, 0.0, 0.0]));
+    assert!(calls < all, "zoomed in on one tile: {calls} of {all}");
+    assert!(coverage(&px) > 0.01);
+
+    let inside = cam([12.0, 12.0, 1.5], [22.0, 22.0, 1.5]);
+    let (px, calls, _) = culled(&dq, &mut r, &inside);
+    assert!(calls >= 2, "the tile around the eye stays");
+    assert!(coverage(&px) > 0.0);
+
+    let away = cam([-6.0, -9.0, 7.0], [-20.0, -30.0, 7.0]);
+    assert_eq!(culled(&dq, &mut r, &away).1, 0);
+}
+
+#[test]
+fn culling_keeps_a_tile_that_only_touches_the_screen_edge() {
+    let _gpu = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let mut r = Renderer::new(&dq.0, FORMAT);
+    let mesh = TileMesh::from_document(&box_doc(0.0, 0.0)).unwrap();
+    r.add_tile(&dq.0, &dq.1, [0.0; 3], &mesh);
+    let base = camera([0.0; 3]);
+    let forward: [f64; 3] = std::array::from_fn(|k| base.target[k] - base.eye[k]);
+    // Turns the view, up and down then sideways, until the box has left it.
+    for axis in [0, 2] {
+        let (mut slivers, mut dropped) = (0, 0);
+        for step in 0..240 {
+            let turn = f64::from(step) * 0.005;
+            let mut f = forward;
+            if axis == 0 {
+                let (s, c) = turn.sin_cos();
+                f = [f[0] * c - f[1] * s, f[0] * s + f[1] * c, f[2]];
+            } else {
+                f[2] += turn * 15.0;
+            }
+            let cam = Camera {
+                target: std::array::from_fn(|k| base.eye[k] + f[k]),
+                ..base
+            };
+            let (px, calls, _) = culled(&dq, &mut r, &cam);
+            let shown = coverage(&px);
+            slivers += u32::from(shown > 0.0 && shown < 0.005);
+            dropped += u32::from(calls == 0);
+        }
+        assert!(
+            slivers > 0 && dropped > 0,
+            "axis {axis}: {slivers} {dropped}"
+        );
+    }
+}
+
+proptest::proptest! {
+    /// A box that holds a point on screen is never culled, however large it is
+    /// and wherever the eye and the project stand.
+    #[test]
+    fn a_box_with_a_visible_point_is_never_culled(
+        at in proptest::array::uniform3(-1e6f64..1e6),
+        eye in proptest::array::uniform3(-100.0f64..100.0),
+        point in proptest::array::uniform3(-100.0f64..100.0),
+        below in proptest::array::uniform3(0.0f64..500.0),
+        above in proptest::array::uniform3(0.0f64..500.0),
+    ) {
+        let shift = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| at[k] + p[k]) };
+        let cam = Camera {
+            eye: shift(eye),
+            target: shift([0.0; 3]),
+            fovy: 0.8,
+            aspect: 1.6,
+            near: 0.1,
+            far: 1000.0,
+        };
+        let m = cam.view_proj_at_eye();
+        let p = shift(point);
+        let clip: [f64; 4] = std::array::from_fn(|r| {
+            (0..3).map(|c| f64::from(m[c][r]) * (p[c] - cam.eye[c])).sum::<f64>()
+                + f64::from(m[3][r])
+        });
+        let [x, y, z, w] = clip;
+        if x.abs() <= w && y.abs() <= w && (0.0..=w).contains(&z) {
+            let min = std::array::from_fn(|k| p[k] - below[k]);
+            let size = std::array::from_fn(|k| below[k] + above[k]);
+            proptest::prop_assert!(wangungis_pointcloud::box_in_view(&m, cam.eye, min, size));
+        }
+    }
 }

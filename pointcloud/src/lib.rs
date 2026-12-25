@@ -6,7 +6,7 @@ mod set;
 pub use set::{
     Area, AreaPoints, CLASS_COLORS, ChangedChunk, Cloud, CloudSet, ColorMode, DrawChunk,
     MAX_CHUNK_POINTS, MAX_DRAW_BUDGET, MAX_POINT_SIZE, MIN_DRAW_BUDGET, MIN_POINT_SIZE, SavedCloud,
-    SavedClouds, Slice, View, class_color, saved_clouds_path,
+    SavedClouds, Slice, View, box_in_view, class_color, saved_clouds_path,
 };
 
 use std::collections::{BTreeMap, HashMap};

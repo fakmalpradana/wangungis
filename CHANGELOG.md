@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Orbiting and panning large models is smoother: snapping rests while the view is being dragged, and tiles and footprint layers outside the view are no longer drawn.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added
