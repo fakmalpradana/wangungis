@@ -146,7 +146,7 @@ Kriteria keluar:
 ## v0.5+ — Paritas lainnya, lalu AI-assist
 
 Fitur: #18, #29, #35, #38–#40, #47, #51–#56, #92, #95, #98–#99; lalu #96 (segmentasi ONNX lokal). Fitur Won't (#41, #93) dievaluasi ulang setelah v1.0.
-Kriteria keluar per sub-rilis ditetapkan saat v0.4 selesai berdasarkan data pengguna.
+Isi, urutan, dan kriteria keluar per sub-rilis: [`v05-rencana.md`](v05-rencana.md) (disetujui 2026-12-24).
 
 ## Agenda per fase (ritual tetap)
 
