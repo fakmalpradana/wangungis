@@ -219,6 +219,8 @@
   "view.left": "Trái",
   "view.right": "Phải",
   "view.iso": "Iso",
+  "view.perspective": "Phối cảnh",
+  "view.parallel": "Song song",
   "paint.label": "Màu:",
   "paint.clear": "Xóa màu",
   "paint.none": "Không màu",

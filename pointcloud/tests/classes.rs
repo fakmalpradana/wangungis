@@ -127,7 +127,8 @@ fn view(eye: [f64; 3], target: [f64; 3]) -> View {
     let cam = Camera {
         eye,
         target,
-        fovy: 0.8,
+        up: [0.0, 0.0, 1.0],
+        projection: wangungis_render::Projection::Perspective { fovy: 0.8 },
         aspect: 1.5,
         near: 0.5,
         far: 100_000.0,
@@ -135,6 +136,7 @@ fn view(eye: [f64; 3], target: [f64; 3]) -> View {
     View {
         eye,
         view_proj: cam.view_proj_at_eye(),
+        parallel: false,
         focal_px: 800.0 / (2.0 * 0.4f64.tan()),
         scale: 1.0,
     }

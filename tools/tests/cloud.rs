@@ -58,7 +58,8 @@ fn settle(s: &mut Scene) {
     let cam = Camera {
         eye,
         target: [50.0, 50.0, 0.0],
-        fovy: 0.8,
+        up: [0.0, 0.0, 1.0],
+        projection: wangungis_render::Projection::Perspective { fovy: 0.8 },
         aspect: 1.0,
         near: 0.5,
         far: 10_000.0,
@@ -67,6 +68,7 @@ fn settle(s: &mut Scene) {
         eye,
         view_proj: cam.view_proj_at_eye(),
         // Dense enough that every point of these small clouds is drawn.
+        parallel: false,
         focal_px: 1.0e5,
         scale: 1.0,
     };

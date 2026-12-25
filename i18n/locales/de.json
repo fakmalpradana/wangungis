@@ -219,6 +219,8 @@
   "view.left": "Links",
   "view.right": "Rechts",
   "view.iso": "Iso",
+  "view.perspective": "Perspektive",
+  "view.parallel": "Parallel",
   "paint.label": "Farbe:",
   "paint.clear": "Farbe entfernen",
   "paint.none": "Keine Farbe",

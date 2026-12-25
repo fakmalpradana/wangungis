@@ -219,6 +219,8 @@
   "view.left": "左",
   "view.right": "右",
   "view.iso": "Iso",
+  "view.perspective": "透視投影",
+  "view.parallel": "平行投影",
   "paint.label": "ペイント：",
   "paint.clear": "ペイントを消去",
   "paint.none": "ペイントなし",

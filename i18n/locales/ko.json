@@ -219,6 +219,8 @@
   "view.left": "왼쪽",
   "view.right": "오른쪽",
   "view.iso": "Iso",
+  "view.perspective": "원근 투영",
+  "view.parallel": "평행 투영",
   "paint.label": "페인트:",
   "paint.clear": "페인트 지우기",
   "paint.none": "페인트 없음",

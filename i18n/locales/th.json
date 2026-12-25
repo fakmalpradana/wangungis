@@ -219,6 +219,8 @@
   "view.left": "ซ้าย",
   "view.right": "ขวา",
   "view.iso": "Iso",
+  "view.perspective": "เปอร์สเปกทีฟ",
+  "view.parallel": "ขนาน",
   "paint.label": "สี:",
   "paint.clear": "ล้างสี",
   "paint.none": "ไม่มีสี",

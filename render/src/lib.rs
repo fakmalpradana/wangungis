@@ -557,14 +557,28 @@ fn in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
     inside
 }
 
-/// Perspective camera in project-local `f64` coordinates (z up).
+/// How a [`Camera`] projects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    /// Vertical field of view (rad).
+    Perspective { fovy: f32 },
+    /// World height (m) of what the view shows, at any depth.
+    Parallel { height: f32 },
+}
+
+/// Camera in project-local `f64` coordinates (z up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
+    /// The point everything is drawn relative to. Keep it near `target`, in
+    /// parallel too: a far-away one costs `f32` precision.
     pub eye: [f64; 3],
     pub target: [f64; 3],
-    /// Vertical field of view (rad).
-    pub fovy: f32,
+    /// Which way is up on screen: any vector not along the view. An orbit passes
+    /// its exact one, so that looking straight down does not roll.
+    pub up: [f64; 3],
+    pub projection: Projection,
     pub aspect: f32,
+    /// Distances ahead of `eye`; in parallel they may be negative.
     pub near: f32,
     pub far: f32,
 }
@@ -574,13 +588,11 @@ impl Camera {
     /// translation is left out and applied per tile as an `f64` offset.
     pub fn view_proj_at_eye(&self) -> [[f32; 4]; 4] {
         let f = norm_or(sub(self.target, self.eye), [0.0, 1.0, 0.0]);
-        // Z is up; looking straight up or down, take world Y as the up hint.
-        let up_hint = if f[2].abs() > 0.999 {
-            [0.0, 1.0, 0.0]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
-        let s = norm_or(cross(f, up_hint), [1.0, 0.0, 0.0]);
+        // An up hint along the view says nothing: take world Y then.
+        let s = norm_or(
+            cross(f, self.up),
+            norm_or(cross(f, [0.0, 1.0, 0.0]), [1.0, 0.0, 0.0]),
+        );
         let up = cross(s, f);
         let c = |v: [f64; 3]| v.map(|x| x as f32);
         let (s, up, f) = (c(s), c(up), c(f));
@@ -590,14 +602,27 @@ impl Camera {
             [s[2], up[2], -f[2], 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ];
-        let t = 1.0 / (self.fovy / 2.0).tan();
         let (n, fa) = (self.near, self.far);
-        let proj = [
-            [t / self.aspect, 0.0, 0.0, 0.0],
-            [0.0, t, 0.0, 0.0],
-            [0.0, 0.0, fa / (n - fa), -1.0],
-            [0.0, 0.0, n * fa / (n - fa), 0.0],
-        ];
+        let proj = match self.projection {
+            Projection::Perspective { fovy } => {
+                let t = 1.0 / (fovy / 2.0).tan();
+                [
+                    [t / self.aspect, 0.0, 0.0, 0.0],
+                    [0.0, t, 0.0, 0.0],
+                    [0.0, 0.0, fa / (n - fa), -1.0],
+                    [0.0, 0.0, n * fa / (n - fa), 0.0],
+                ]
+            }
+            Projection::Parallel { height } => {
+                let t = 2.0 / height;
+                [
+                    [t / self.aspect, 0.0, 0.0, 0.0],
+                    [0.0, t, 0.0, 0.0],
+                    [0.0, 0.0, 1.0 / (n - fa), 0.0],
+                    [0.0, 0.0, n / (n - fa), 1.0],
+                ]
+            }
+        };
         std::array::from_fn(|col| {
             std::array::from_fn(|row| (0..4).map(|k| proj[k][row] * view[col][k]).sum())
         })
@@ -1673,7 +1698,8 @@ mod tests {
         let cam = Camera {
             eye: [0.0, 0.0, 0.0],
             target: [0.0, 10.0, 0.0],
-            fovy: 0.8,
+            up: [0.0, 0.0, 1.0],
+            projection: Projection::Perspective { fovy: 0.8 },
             aspect: 2.0,
             near: 0.5,
             far: 100.0,
@@ -1704,7 +1730,8 @@ mod tests {
         let mut cam = Camera {
             eye: [5.0, 5.0, 100.0],
             target: [5.0, 5.0, 0.0],
-            fovy: 0.8,
+            up: [0.0, 0.0, 1.0],
+            projection: Projection::Perspective { fovy: 0.8 },
             aspect: 1.0,
             near: 0.5,
             far: 500.0,
@@ -1737,7 +1764,8 @@ mod tests {
         let cam = Camera {
             eye: [430_010.0, 9_150_020.0, 30.0],
             target: [430_000.0, 9_150_000.0, 5.0],
-            fovy: 0.8,
+            up: [0.0, 0.0, 1.0],
+            projection: Projection::Perspective { fovy: 0.8 },
             aspect: 1.5,
             near: 0.5,
             far: 500.0,

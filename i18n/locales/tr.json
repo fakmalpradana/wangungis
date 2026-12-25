@@ -219,6 +219,8 @@
   "view.left": "Sol",
   "view.right": "Sağ",
   "view.iso": "Iso",
+  "view.perspective": "Perspektif",
+  "view.parallel": "Paralel",
   "paint.label": "Boya:",
   "paint.clear": "Boyayı temizle",
   "paint.none": "Boya yok",

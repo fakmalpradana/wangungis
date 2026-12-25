@@ -33,7 +33,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use camera::Orbit;
 use eframe::{egui, egui_wgpu};
 use icons::Icon;
-use inference::{Axis, PickRay, SnapKind};
+use inference::{ApertureMode, Axis, PickRay, SnapKind};
 use kernel::{NodeId, Point3, Vec3};
 use menu::Action;
 use wangungis_geo::Crs;
@@ -43,12 +43,12 @@ use wangungis_pointcloud::{
     MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, class_color,
     needs_reprojection, saved_clouds_path,
 };
-use wangungis_render::{DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
+use wangungis_render::{DEPTH_FORMAT, OverlayLines, Projection, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
 use wangungis_tools::vcb::Unit;
-use wangungis_tools::{OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Scene};
+use wangungis_tools::{Aperture, OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Scene};
 
 /// egui-wgpu 0.37 `register_native_texture` requires Rgba8Unorm; the golden
 /// tests in `render` use the same format.
@@ -498,7 +498,11 @@ impl App {
         // The ids belong to the project before.
         self.outline_expanded.clear();
         self.refresh_lists();
-        self.orbit = Orbit::default();
+        // The projection is how this session looks, not part of a project.
+        self.orbit = Orbit {
+            parallel: self.orbit.parallel,
+            ..Orbit::default()
+        };
     }
 
     /// Runs `what`, after asking when that would lose changes.
@@ -1005,10 +1009,17 @@ impl App {
     /// draw, uploads what changed.
     fn update_clouds(&mut self, cam: &wangungis_render::Camera, viewport: [u32; 2]) {
         let height = f64::from(viewport[1].max(1));
+        let (focal_px, parallel) = match cam.projection {
+            Projection::Perspective { fovy } => {
+                (height / (2.0 * (f64::from(fovy) / 2.0).tan()), false)
+            }
+            Projection::Parallel { height: m } => (height / f64::from(m), true),
+        };
         let view = CloudView {
             eye: cam.eye,
             view_proj: cam.view_proj_at_eye(),
-            focal_px: height / (2.0 * (f64::from(cam.fovy) / 2.0).tan()),
+            focal_px,
+            parallel,
             scale: f64::from(self.ppp),
         };
         let clouds = &mut self.scene.clouds;
@@ -1866,6 +1877,10 @@ impl App {
             }
             Action::SetLang(lang) => self.set_lang(lang),
             Action::SetTheme(choice) => self.set_theme(ctx, choice),
+            Action::Parallel(parallel) => {
+                self.orbit.parallel = parallel;
+                self.camera_moved();
+            }
             Action::About => self.about_open = true,
             Action::Account => self.account.open_window(ctx),
             Action::Quit => self.leave(Leaving::Close),
@@ -1916,6 +1931,7 @@ impl App {
             delete: editing && !typing && (picked || self.selected_opening().is_some()),
             group: editing && !typing && (picked || drawing),
             zoom_selection: free && self.has_selection(),
+            parallel: self.orbit.parallel,
         }
     }
 
@@ -2307,7 +2323,7 @@ impl App {
             let at = p3(hit.snap.position);
             let eye = self.orbit.eye();
             let d = (0..3).map(|k| (at[k] - eye[k]).powi(2)).sum::<f64>().sqrt();
-            let r = MARKER * Orbit::m_per_unit(d, viewport_h);
+            let r = MARKER * self.orbit.m_per_unit(d, viewport_h);
             groups.push(OverlayLines {
                 color: snap_color(colors, hit.snap.kind),
                 lines: (0..3)
@@ -2821,10 +2837,19 @@ fn wangun_path(source: &std::path::Path) -> std::path::PathBuf {
     name.into()
 }
 
-/// The snap cone tracks the view: SNAP_REACH units at any window height.
-fn aperture(viewport_h: f32) -> f64 {
+/// The snap reach tracks the view: SNAP_REACH units at any window height, a
+/// cone from the eye or in parallel a cylinder along the view.
+fn aperture(orbit: &Orbit, viewport_h: f32) -> Aperture {
+    if orbit.parallel {
+        return Aperture {
+            size: orbit.m_per_unit(0.0, viewport_h) * f64::from(SNAP_REACH),
+            mode: ApertureMode::Cylinder,
+        };
+    }
     let t = (camera::FOVY as f64 / 2.0).tan();
-    (2.0 * t * SNAP_REACH as f64 / viewport_h.max(1.0) as f64).atan()
+    (2.0 * t * SNAP_REACH as f64 / viewport_h.max(1.0) as f64)
+        .atan()
+        .into()
 }
 
 /// Tile center plus that tile's own bounds (`TileMesh::bounds`).
@@ -3977,7 +4002,7 @@ impl App {
                 let at = at - resp.rect.min;
                 let (eye, dir) = self.orbit.ray(at.x, at.y, size.x, size.y);
                 let depth = self.depth_under(eye, dir, size.y);
-                self.orbit.zoom_toward(scroll / 50.0, dir, depth);
+                self.orbit.zoom_toward(scroll / 50.0, (eye, dir), depth);
                 self.camera_moved();
             }
         }
@@ -4001,11 +4026,14 @@ impl App {
         // `dir` is 1 ahead and this long.
         let len = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
         let face = self.scene.pick_face(&ray).map(|h| h.depth / len);
-        let cloud = self.scene.cloud_under(ray, aperture(viewport_h)).map(|h| {
-            let p = h.snap.position;
-            let to = [p.x - eye[0], p.y - eye[1], p.z - eye[2]];
-            (0..3).map(|k| to[k] * dir[k]).sum::<f64>() / (len * len)
-        });
+        let cloud = self
+            .scene
+            .cloud_under(ray, aperture(&self.orbit, viewport_h))
+            .map(|h| {
+                let p = h.snap.position;
+                let to = [p.x - eye[0], p.y - eye[1], p.z - eye[2]];
+                (0..3).map(|k| to[k] * dir[k]).sum::<f64>() / (len * len)
+            });
         face.into_iter().chain(cloud).reduce(f64::min)
     }
 
@@ -4018,7 +4046,7 @@ impl App {
     /// Feeds the tool. Returns whether it got anything.
     fn pointer_input(&mut self, resp: &egui::Response, rect: egui::Rect, size: egui::Vec2) -> bool {
         let mut fed = false;
-        self.tool.set_aperture(aperture(size.y));
+        self.tool.set_aperture(aperture(&self.orbit, size.y));
         let ray_at = |orbit: &Orbit, p: egui::Pos2| {
             let (eye, dir) = orbit.ray(p.x - rect.min.x, p.y - rect.min.y, size.x, size.y);
             PickRay {

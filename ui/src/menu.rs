@@ -42,6 +42,8 @@ pub enum Action {
     /// Frames what is picked; Shift+Z, which is no Cmd/Ctrl accelerator.
     ZoomSelection,
     View(usize),
+    /// Parallel projection, or perspective: a checked pair.
+    Parallel(bool),
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
     ResetToolbar,
@@ -102,6 +104,7 @@ impl Action {
         .chain((0..crate::camera::VIEWS.len()).map(View))
         .chain((0..=3).map(ShowLod))
         .chain(THEMES.map(|(choice, _)| SetTheme(choice)))
+        .chain([false, true].map(Parallel))
         .chain(Lang::ALL.into_iter().map(SetLang))
         .collect()
     }
@@ -251,6 +254,11 @@ pub fn tree(mac: bool) -> Vec<Menu> {
     );
     view.extend([
         Sep,
+        I(Item::new(Action::Parallel(false), "view.perspective")),
+        I(Item::new(Action::Parallel(true), "view.parallel")),
+    ]);
+    view.extend([
+        Sep,
         I(Item::new(Action::ShowLod(1), "menu.show_lod1")),
         I(Item::new(Action::ShowLod(2), "menu.show_lod2")),
         I(Item::new(Action::ShowLod(3), "menu.show_lod3")),
@@ -333,6 +341,8 @@ pub struct Enabled {
     pub zoom_selection: bool,
     /// The theme chosen: its entry is marked.
     pub theme: egui::ThemePreference,
+    /// Which projection is checked.
+    pub parallel: bool,
 }
 
 impl Enabled {
@@ -406,6 +416,15 @@ fn item(ui: &mut egui::Ui, it: &Item, on: Enabled) -> Option<Action> {
             ui.close();
             it.action
         });
+    }
+    if let Action::Parallel(parallel) = it.action {
+        return ui
+            .radio(on.parallel == parallel, t(it.label))
+            .clicked()
+            .then(|| {
+                ui.close();
+                it.action
+            });
     }
     let mut button = egui::Button::new(t(it.label));
     if let Some(a) = it.accel {
@@ -494,6 +513,7 @@ mod native {
     /// Something whose text follows the language.
     enum Text {
         Item(MenuItem),
+        Check(CheckMenuItem),
         Sub(Submenu),
     }
 
@@ -501,6 +521,7 @@ mod native {
         fn set(&self, text: &str) {
             match self {
                 Text::Item(i) => i.set_text(text),
+                Text::Check(c) => c.set_text(text),
                 Text::Sub(s) => s.set_text(text),
             }
         }
@@ -517,6 +538,8 @@ mod native {
         hwnd: Arc<AtomicIsize>,
         langs: Vec<(Lang, CheckMenuItem)>,
         themes: Vec<(egui::ThemePreference, CheckMenuItem)>,
+        /// The projection pair, by whether it is the parallel one.
+        projections: Vec<(bool, CheckMenuItem)>,
         on: Option<Enabled>,
         shown: Lang,
         /// Menu clicks, filled by muda's handler.
@@ -540,6 +563,7 @@ mod native {
                 hwnd: Arc::default(),
                 langs: Vec::new(),
                 themes: Vec::new(),
+                projections: Vec::new(),
                 on: None,
                 shown: wangungis_i18n::current(),
                 queue: Arc::default(),
@@ -559,6 +583,20 @@ mod native {
                                 CheckMenuItem::with_id(action.id(), t(label), true, false, None);
                             let appended = sub.append(&c);
                             b.themes.push((*choice, c));
+                            appended
+                        }
+                        Entry::Item(it) if matches!(it.action, Action::Parallel(_)) => {
+                            let parallel = it.action == Action::Parallel(true);
+                            let c = CheckMenuItem::with_id(
+                                it.action.id(),
+                                t(it.label),
+                                true,
+                                !parallel,
+                                None,
+                            );
+                            let appended = sub.append(&c);
+                            b.projections.push((parallel, c.clone()));
+                            b.texts.push((Text::Check(c), it.label));
                             appended
                         }
                         Entry::Item(it) => {
@@ -706,6 +744,11 @@ mod native {
             for (choice, c) in &b.themes {
                 if c.is_checked() != (*choice == on.theme) {
                     c.set_checked(*choice == on.theme);
+                }
+            }
+            for (parallel, c) in &b.projections {
+                if c.is_checked() != (*parallel == on.parallel) {
+                    c.set_checked(*parallel == on.parallel);
                 }
             }
             for (l, c) in &b.langs {

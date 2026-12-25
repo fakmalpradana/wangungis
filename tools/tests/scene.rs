@@ -1650,3 +1650,77 @@ proptest! {
         prop_assert!(pose_of(&s, &m).determinant() > 0.0);
     }
 }
+
+/// A parallel view's snap: within `radius` of the ray, which starts far behind.
+fn sighted(at: [f64; 3], dir: [f64; 3], radius: f64) -> SnapQuery {
+    let direction = Vec3::new(dir[0], dir[1], dir[2])
+        .normalized()
+        .expect("a direction");
+    let through = Point3::new(at[0], at[1], at[2]);
+    SnapQuery {
+        ray: PickRay {
+            origin: through - direction * 5_000.0,
+            direction,
+        },
+        aperture: radius,
+        aperture_mode: ApertureMode::Cylinder,
+        ..query([0.0; 3], at)
+    }
+}
+
+/// Across tiles the corner nearer the ray wins, however deep it is.
+#[test]
+fn a_cylinder_ranks_corners_of_two_tiles_by_their_distance_to_the_ray() {
+    let mut s = scene();
+    let left = add_box(&mut s, 496.0, 200.0, 3.95, 4.0, 3.0);
+    let right = add_box(&mut s, 500.2, 200.0, 3.8, 4.0, 1.0);
+    assert_ne!(left, right);
+    for (x, tile, corner) in [
+        (500.18, right, Point3::new(500.2, 200.0, 1.0)),
+        (499.97, left, Point3::new(499.95, 200.0, 3.0)),
+    ] {
+        let q = sighted([x, 200.0, 0.0], [0.0, 0.0, -1.0], 0.5);
+        let hit = s.snap(&q).expect("a corner");
+        assert_eq!((hit.tile, hit.snap.kind), (tile, SnapKind::Endpoint));
+        assert!((hit.snap.position - corner).length() <= MM, "{x}");
+    }
+}
+
+/// Seen along the ray direction, not from one eye: a roof of another tile over a
+/// point hides it, in a view straight down and a slanted one.
+#[test]
+fn a_cylinder_hides_along_the_ray() {
+    for dir in [[0.0, 0.0, -1.0], [0.3, 0.2, -1.0]] {
+        let mut s = scene();
+        let foot = [500.2, 200.0, 0.0];
+        draw_rect(&mut s, 500.2, 200.0, 3.0, 3.0);
+        let q = sighted(foot, dir, 0.2);
+        let seen = s.snap(&q).expect("the corner, in the open");
+        assert_eq!(seen.snap.kind, SnapKind::Endpoint);
+        // A block of the tile next door, over the corner: it starts in that tile.
+        let cover = add_box(&mut s, 498.0, 198.0, 5.0, 4.0, 3.0);
+        assert_ne!(cover, seen.tile);
+        let hit = s.snap(&q);
+        assert!(
+            hit.is_none_or(|h| (h.snap.position - Point3::new(500.2, 200.0, 0.0)).length() > MM),
+            "{dir:?}: the hidden corner was taken: {hit:?}"
+        );
+    }
+}
+
+/// Zoomed far out, a parallel ray starts tens of millions of meters away.
+#[test]
+fn a_face_is_picked_from_any_distance_behind() {
+    let mut s = scene();
+    add_box(&mut s, 0.0, 0.0, 10.0, 10.0, 10.0);
+    for far in [100.0, 1.1e7, 3e7] {
+        let hit = s
+            .pick_face(&PickRay {
+                origin: Point3::new(5.0, 5.0, far),
+                direction: Vec3::new(0.0, 0.0, -1.0),
+            })
+            .unwrap_or_else(|| panic!("no roof from {far}"));
+        let depth = far - 10.0;
+        assert!((hit.depth - depth).abs() < 1e-6, "{far}: {}", hit.depth);
+    }
+}

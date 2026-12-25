@@ -12,7 +12,7 @@ use inference::{ApertureMode, PickRay, SnapQuery, SnapWeights};
 use kernel::{Document, ImportNode, ImportScene, MeshExtra, MeshRecipe, NO_MATERIAL, Point3, Vec3};
 use wangungis_lod::{Polyhedron, RoofKind, roof_solid};
 use wangungis_pointcloud::{Progress, import_las};
-use wangungis_render::{Camera, DEPTH_FORMAT, OverlayLines, Renderer, TileMesh};
+use wangungis_render::{Camera, DEPTH_FORMAT, OverlayLines, Projection, Renderer, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_points};
 use wangungis_tools::Scene;
 
@@ -270,7 +270,8 @@ fn frame(name: &str, gpu: &Gpu, meshes: &[([f64; 3], TileMesh)]) -> Row {
             let cam = Camera {
                 eye,
                 target: center,
-                fovy: FOVY,
+                up: [0.0, 0.0, 1.0],
+                projection: Projection::Perspective { fovy: FOVY },
                 aspect: W as f32 / H as f32,
                 near: (distance * 0.01) as f32,
                 far: (distance * 100.0) as f32,
