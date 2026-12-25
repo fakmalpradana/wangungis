@@ -28,6 +28,41 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - Face diberi depth bias agar edge koplanar tidak z-fight.
 - Test GPU di-skip bila tidak ada adapter atau device (hardware lalu fallback software), kecuali `WANGUNGIS_REQUIRE_GPU` di-set. CI men-set variabel itu di ketiga OS.
 
+## Benchmark
+`benches/hot_paths.rs` (#54): satu program tanpa framework, waktu diukur dengan `std::time::Instant`.
+
+Yang diukur (semua ms, median dan p95):
+
+| Nama | Isi |
+|---|---|
+| `open` | `Project::open` dari byte proyek uji (3 kali) |
+| `meshes` | `TileMesh::from_document` untuk semua tile (3 kali) |
+| `frame` | satu frame orbit offscreen 1920x1080 sampai GPU selesai, dengan format dan jumlah sampel (1) yang sama seperti aplikasi; 240 frame satu putaran penuh setelah pemanasan. Kamera melingkari seluruh model; unggah mesh tidak dihitung |
+| `save` | `Project::save` (5 kali) |
+| `las_import` | impor LAS 5 juta titik tanpa kompresi ke cache titik (3 kali) |
+| `snap_first` | `Scene::snap` pertama, termasuk membangun indeks di sekitar sinar itu |
+| `snap` | 1.000 sinar tetap, masing-masing dibidik paling jauh 0,5 m per sumbu dari sudut sebuah bangunan, setelah satu putaran pemanasan yang membangun indeks sel lain |
+
+Dengan sampel sedikit, p95 sama dengan nilai terburuk.
+
+Proyek uji: kota deterministik sekitar 1 juta face pada 3 x 3 tile 1 km (rumah pelana dan limas, prisma 8 sampai 24 sisi, semuanya solid). Disimpan di `target/bench-fixtures/`; naikkan `FIXTURE_VERSION` bila isinya diubah.
+
+Cara menjalankan:
+
+```
+cargo bench -p wangungis-render
+cargo bench -p wangungis-render --bench hot_paths -- --save sebelum.txt
+cargo bench -p wangungis-render --bench hot_paths -- --against sebelum.txt --limit 15
+```
+
+- `--bench hot_paths` wajib bila memberi argumen, supaya target test lib tidak ikut menerimanya. Path dibaca relatif terhadap akar workspace.
+- `--against` keluar dengan kode 1 bila median atau p95 suatu baris lebih lambat dari batas (persen, bawaan 15), atau baris baseline tidak ada.
+- `WANGUNGIS_BENCH_FACES=50000` memperkecil proyek uji saat mengembangkan.
+- `WANGUNGIS_BENCH_PROJECT=<path .hew>` menambah `project_open`, `project_meshes`, `project_frame`, `project_snap_first`, dan `project_snap` untuk proyek yang ada. Berkas hanya dibaca.
+- Butuh GPU sungguhan; adapter software ditolak.
+
+Angka hanya sebanding pada mesin yang sama, dalam keadaan idle dan tersambung listrik. CI tidak menjalankan benchmark: `cargo test --all-targets` menjalankan binary ini tanpa `--bench`, lalu ia langsung keluar. Pemeriksaan regresinya diuji di `tests/bench_compare.rs`.
+
 ## Non-goals (menyusul)
 - Patch buffer inkremental saat satu Object diedit: sekarang tile di-upload ulang.
 - Ketebalan garis overlay.
