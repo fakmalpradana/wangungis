@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
-use wangungis_pointcloud::{CLASS_COLORS, ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice};
+use wangungis_pointcloud::{
+    CLASS_COLORS, ChangedChunk, CloudPoint, ColorMode, DrawChunk, Slice, box_in_view,
+};
 use wangungis_scene::project::{def_placements_shown, node_visible};
 use wgpu::util::DeviceExt;
 
@@ -655,8 +657,30 @@ fn norm_or(a: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
     }
 }
 
+/// The box around what a tile or layer draws, project-local, as min and size.
+#[derive(Clone, Copy)]
+struct Content {
+    min: [f64; 3],
+    size: [f64; 3],
+    /// In the view of the last [`Renderer::prepare`].
+    seen: bool,
+}
+
+impl Content {
+    /// `None` bounds: nothing to draw, so the box does not matter.
+    fn new(bounds: Option<([f64; 3], [f64; 3])>) -> Self {
+        let (lo, hi) = bounds.unwrap_or_default();
+        Content {
+            min: lo,
+            size: std::array::from_fn(|k| hi[k] - lo[k]),
+            seen: true,
+        }
+    }
+}
+
 struct Tile {
     origin: [f64; 3],
+    content: Content,
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     eb: wgpu::Buffer,
@@ -728,6 +752,7 @@ const LAYER_CHUNK: usize = 6_000_000;
 struct Layer {
     id: u32,
     origin: [f64; 3],
+    content: Content,
     /// Buffers of at most [`LAYER_CHUNK`] vertices, with their counts.
     fill: Vec<(wgpu::Buffer, u32)>,
     lines: Vec<(wgpu::Buffer, u32)>,
@@ -777,6 +802,7 @@ pub struct Renderer {
     images: Images,
     tiles: Vec<Tile>,
     overlays: Vec<Overlay>,
+    culling: bool,
 }
 
 impl Renderer {
@@ -1067,6 +1093,7 @@ impl Renderer {
             bgl,
             tiles: Vec::new(),
             overlays: Vec::new(),
+            culling: true,
         }
     }
 
@@ -1162,8 +1189,13 @@ impl Renderer {
             })
         };
         let (ub, bg) = self.uniform(device);
+        let bounds = mesh.bounds().map(|(lo, hi)| {
+            let at = |p: [f32; 3]| std::array::from_fn(|k| origin[k] + f64::from(p[k]));
+            (at(lo), at(hi))
+        });
         self.tiles.push(Tile {
             origin,
+            content: Content::new(bounds),
             vb: buf(
                 bytemuck::cast_slice(&mesh.verts),
                 wgpu::BufferUsages::VERTEX,
@@ -1204,6 +1236,7 @@ impl Renderer {
         self.layers.push(Layer {
             id,
             origin: mesh.origin,
+            content: Content::new(mesh.bounds()),
             fill: buf(&mesh.fill),
             lines: buf(&mesh.lines),
             ub,
@@ -1425,12 +1458,28 @@ impl Renderer {
         }
     }
 
-    /// Writes each tile's uniform for `camera`. Call before [`Renderer::draw`].
-    pub fn prepare(&self, queue: &wgpu::Queue, camera: &Camera) {
+    /// For tests: draws every tile and layer, in view or not, from the next
+    /// [`Renderer::prepare`] on.
+    #[doc(hidden)]
+    pub fn set_culling(&mut self, on: bool) {
+        self.culling = on;
+    }
+
+    /// Writes each uniform for `camera` and notes which tiles and layers it
+    /// shows. Call before [`Renderer::draw`].
+    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: &Camera) {
         let view_proj = camera.view_proj_at_eye();
         let wide = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let (background, line) = (wide(self.colors.background), wide(self.colors.line));
-        for t in &self.tiles {
+        let culling = self.culling;
+        let see = |c: &mut Content| {
+            c.seen = !culling || box_in_view(&view_proj, camera.eye, c.min, c.size);
+            c.seen
+        };
+        for t in &mut self.tiles {
+            if !see(&mut t.content) {
+                continue;
+            }
             // The f64 subtraction is the RTC step: only the small result is narrowed.
             let o = sub(t.origin, camera.eye).map(|x| x as f32);
             let u = Uniform {
@@ -1443,7 +1492,10 @@ impl Renderer {
             };
             queue.write_buffer(&t.ub, 0, bytemuck::bytes_of(&u));
         }
-        for l in &self.layers {
+        for l in &mut self.layers {
+            if !see(&mut l.content) {
+                continue;
+            }
             let o = sub(l.origin, camera.eye).map(|x| x as f32);
             let u = Uniform {
                 view_proj,
@@ -1490,10 +1542,10 @@ impl Renderer {
     }
 
     /// Records the draws: per tile the faces, one per image, and the edges; then one per overlay
-    /// group; empty buffers are skipped. Returns the number of draw calls issued.
+    /// group; empty buffers, and tiles and layers out of view, are skipped. Returns the number of draw calls issued.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
         let mut calls = 0;
-        for t in &self.tiles {
+        for t in self.tiles.iter().filter(|t| t.content.seen) {
             pass.set_bind_group(0, &t.bg, &[]);
             if t.n_idx > 0 {
                 pass.set_pipeline(&self.tri);
@@ -1537,7 +1589,7 @@ impl Renderer {
             calls += 1;
         }
         // After what is solid: the fill blends over it.
-        for l in &self.layers {
+        for l in self.layers.iter().filter(|l| l.content.seen) {
             pass.set_bind_group(0, &l.bg, &[]);
             for (pipeline, parts) in [(&self.flat, &l.fill), (&self.free, &l.lines)] {
                 pass.set_pipeline(pipeline);

@@ -16,19 +16,56 @@ Renderer wgpu ber-batching dengan RTC per tile (ADR-003). Satu tile kernel (satu
 - `Renderer::set_layer(&Device, id, &LayerMesh)`, `remove_layer(id)`, `clear_layers()`: batch statis poligon datar (layer footprint). `LayerMesh::new(&[LayerPolygon { outer, holes, z }])` membuat sekali garis tepi dan isian dalam `f32` relatif terhadap pusat batch (RTC); segitiga dibuat Hew per poligon lewat objek lembaran, dan poligon yang ditolak Hew hanya punya garis tepi. `triangle_count()` dan `bounds()`. Isian digambar dengan alpha blending, dua sisi, tanpa menulis depth, setelah tile dan titik; face sudah diberi depth bias ke belakang sehingga isian yang berimpit dengan face tidak berkedip.
 - `Renderer::set_overlay(&Device, &[OverlayLines { color, lines }])`: garis umpan balik tool. Satu warna per grup, satu draw call per grup, selalu di atas model, posisi `f64` lokal-proyek. Garis dipotong ke batas pandang di CPU setiap frame: lavapipe kehilangan garis sepanjang 200 m atau lebih di viewport lebar (terukur di CI; penyebab pastinya asumsi: ujung hasil potongan driver terlalu jauh di luar layar).
 - `Renderer::set_cloud_chunk(&Device, ChangedChunk)`, `remove_cloud(id)`, `clear_clouds()`: titik point cloud per chunk, 12 byte per titik: posisi `Unorm16x4` relatif chunk dan warna `Unorm8x4`. `Renderer::prepare_clouds(&Queue, &Camera, draws, viewport, scale, slice)` menetapkan yang digambar pada `draw` berikutnya; ukuran titik dan offset datang per `DrawChunk`, jadi tiap awan punya ukuran sendiri dan menggeser tidak mengunggah apa pun. Tiap titik satu quad (4 verteks per instance) berukuran piksel tetap, memakai depth buffer yang sama dengan solid, digambar setelah tile dan sebelum overlay. Titik di luar kotak potong dibuang di vertex shader, jadi memotong tidak mengunggah apa pun. Hal yang sama berlaku untuk kelas LAS yang disembunyikan: komponen keempat posisi berisi kelas titik (0 sampai 255), dan `DrawChunk::hidden_classes` (256 bit) dikirim lewat uniform per chunk, sehingga menyembunyikan atau menampilkan kelas tidak mengunggah ulang titik. Offset dihitung `f64` seperti RTC tile. `DrawChunk::color_mode` juga dipilih di vertex shader, jadi berganti mode tidak mengunggah ulang titik: `File` memakai warna instance; `Height` memakai gradasi biru, hijau, merah dari posisi Z pada rentang `DrawChunk::height` milik awan (offset menggeser keduanya, jadi warnanya tidak berubah; awan datar berwarna tengah gradasi); `Class` memakai `pointcloud::CLASS_COLORS`, yang dikirim lewat uniform per chunk.
-- `Renderer::prepare(&Queue, &Camera)` lalu `Renderer::draw(&mut RenderPass) -> draw_calls`.
+- `Renderer::prepare(&mut self, &Queue, &Camera)` lalu `Renderer::draw(&mut RenderPass) -> draw_calls`. `prepare` juga mencatat tile dan layer yang tampak; `draw` melewati yang seluruhnya di luar pandangan, dan hasilnya hanya menghitung draw call yang benar-benar dikeluarkan.
+- Pemotongan pandangan: kotak batas isi tile (dari `TileMesh::bounds`, digeser ke lokal proyek) dan layer diuji dengan `pointcloud::box_in_view` terhadap matriks view-proyeksi relatif ke titik acuan, bukan terhadap `Camera`, sehingga sudut pandang lain (matahari) bisa memakainya. Kotak dibuang hanya bila kedelapan sudutnya berada di luar bidang potong yang sama. Chunk point cloud sudah disaring dengan uji yang sama oleh `CloudSet::plan`. Overlay tidak disaring. `set_culling(false)` (tersembunyi dari dokumentasi) menggambar semuanya, untuk test.
 - Renderer tidak tahu apa pun soal egui maupun UI.
 
 ## Invariant
 - Offset tile terhadap kamera dihitung dalam `f64`. Hanya hasil kecilnya yang diubah ke `f32`.
 - Render tile di origin, di 40 km, dan di UTM penuh (430000, 9150000) identik selama kamera ikut bergeser. Terukur 0,00% piksel berbeda; box di tepi tile (±1,6 km dari frame) 0,003%. Ambang: ≤ 0,1% (`tests/golden.rs`).
 - Kontrol negatif: tanpa RTC, yaitu geometri `f32` di koordinat UTM, render salah (terukur 1,1–1,2% piksel berbeda, ambang > 0,5%; render tidak boleh kosong).
-- Bila `ViewColors::line` berbeda dari warna garis tepi solid, tile yang punya garis sketsa memakai satu draw call tambahan untuk garis itu.
-- Jumlah draw call (tema terang) = 2 × jumlah tile + jumlah pasangan tile dan gambar + jumlah chunk titik yang digambar + 2 × jumlah layer + jumlah grup overlay (buffer kosong dilewati). Uniform tiap tile terpisah: dua tile menghasilkan dua kotak di tempat yang benar.
+- Jumlah draw call (tema terang) = 2 × jumlah tile yang tampak + jumlah pasangan tile tampak dan gambar + jumlah chunk titik yang digambar + 2 × jumlah layer yang tampak + jumlah grup overlay (buffer kosong dilewati).
+- Gambar dengan dan tanpa pemotongan pandangan sama persis (golden image), juga untuk tile yang hanya tersentuh tepi layar dan mata di dalam kotak tile. Uniform tiap tile terpisah: dua tile menghasilkan dua kotak di tempat yang benar.
+- Bila `ViewColors::line` berbeda dari warna garis tepi solid, tile tampak yang punya garis sketsa memakai satu draw call tambahan untuk garis itu.
 - Matriks view tetap finite saat kamera tegak lurus ke bawah atau mata = target.
 - Instance dengan pose berdeterminan negatif (cermin) digambar dengan urutan segitiga dibalik, supaya culling sisi belakang tetap menyembunyikan sisi dalam.
 - Face diberi depth bias agar edge koplanar tidak z-fight.
 - Test GPU di-skip bila tidak ada adapter atau device (hardware lalu fallback software), kecuali `WANGUNGIS_REQUIRE_GPU` di-set. CI men-set variabel itu di ketiga OS.
+
+## Benchmark
+`benches/hot_paths.rs` (#54): satu program tanpa framework, waktu diukur dengan `std::time::Instant`.
+
+Yang diukur (semua ms, median dan p95):
+
+| Nama | Isi |
+|---|---|
+| `open` | `Project::open` dari byte proyek uji (3 kali) |
+| `meshes` | `TileMesh::from_document` untuk semua tile (3 kali) |
+| `frame` | satu frame orbit offscreen 1920x1080 sampai GPU selesai, dengan format dan jumlah sampel (1) yang sama seperti aplikasi; 240 frame satu putaran penuh setelah pemanasan. Kamera melingkari seluruh model; unggah mesh tidak dihitung |
+| `save` | `Project::save` (5 kali) |
+| `las_import` | impor LAS 5 juta titik tanpa kompresi ke cache titik (3 kali) |
+| `snap_first` | `Scene::snap` pertama, termasuk membangun indeks di sekitar sinar itu |
+| `snap` | 1.000 sinar tetap, masing-masing dibidik paling jauh 0,5 m per sumbu dari sudut sebuah bangunan, setelah satu putaran pemanasan yang membangun indeks sel lain |
+
+Dengan sampel sedikit, p95 sama dengan nilai terburuk.
+
+Proyek uji: kota deterministik sekitar 1 juta face pada 3 x 3 tile 1 km (rumah pelana dan limas, prisma 8 sampai 24 sisi, semuanya solid). Disimpan di `target/bench-fixtures/`; naikkan `FIXTURE_VERSION` bila isinya diubah.
+
+Cara menjalankan:
+
+```
+cargo bench -p wangungis-render
+cargo bench -p wangungis-render --bench hot_paths -- --save sebelum.txt
+cargo bench -p wangungis-render --bench hot_paths -- --against sebelum.txt --limit 15
+```
+
+- `--bench hot_paths` wajib bila memberi argumen, supaya target test lib tidak ikut menerimanya. Path dibaca relatif terhadap akar workspace.
+- `--against` keluar dengan kode 1 bila median atau p95 suatu baris lebih lambat dari batas (persen, bawaan 15), atau baris baseline tidak ada.
+- `WANGUNGIS_BENCH_FACES=50000` memperkecil proyek uji saat mengembangkan.
+- `WANGUNGIS_BENCH_PROJECT=<path .hew>` menambah `project_open`, `project_meshes`, `project_frame`, `project_snap_first`, dan `project_snap` untuk proyek yang ada. Berkas hanya dibaca.
+- Butuh GPU sungguhan; adapter software ditolak.
+
+Angka hanya sebanding pada mesin yang sama, dalam keadaan idle dan tersambung listrik. CI tidak menjalankan benchmark: `cargo test --all-targets` menjalankan binary ini tanpa `--bench`, lalu ia langsung keluar. Pemeriksaan regresinya diuji di `tests/bench_compare.rs`.
 
 ## Non-goals (menyusul)
 - Patch buffer inkremental saat satu Object diedit: sekarang tile di-upload ulang.

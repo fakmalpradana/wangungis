@@ -1,0 +1,10 @@
+# adapter: Apple M4 (Metal)
+# faces: 1000006
+name                      median         p95  unit
+open                    1024.216    1026.120  ms
+meshes                   541.192     552.475  ms
+frame                      5.160       5.561  ms
+save                     782.597     783.366  ms
+las_import               332.825     333.351  ms
+snap_first                34.815      34.815  ms
+snap                       0.026       0.044  ms
