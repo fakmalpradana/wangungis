@@ -2179,3 +2179,41 @@ fn the_fill_follows_the_face_style() {
     let wire = middle(&shoot(&dq, &mut r, &top(at, true)).0);
     assert_eq!(wire, [255; 3], "nothing between the lines");
 }
+
+/// A solid that only touches the plane from the removed side is not cut.
+#[test]
+fn a_solid_resting_on_the_plane_is_not_filled() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let doc = box_doc(0.0, 0.0);
+    for style in [FaceStyle::Textured, FaceStyle::XRay] {
+        let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(0.0));
+        r.set_face_style(style);
+        let (px, _) = shoot(&dq, &mut r, &top([2.5, 2.0], true));
+        let inside = (px.len() / 4).isqrt() / 2;
+        let at = (inside * inside * 2 + inside) * 4;
+        assert_eq!(px[at..at + 3], [255; 3], "{style:?}");
+    }
+}
+
+/// In X-ray the eye may stand inside a kept solid: the cut ahead is still filled.
+#[test]
+fn xray_fills_ahead_of_an_eye_inside_the_solid() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu_with_fill() else { return };
+    let mut doc = Document::new();
+    add_prism(&mut doc, [-20.0, -20.0], [20.0, 20.0], 10.0);
+    let cam = Camera {
+        eye: [0.0, 0.0, 1.0],
+        target: [0.0, 0.0, 5.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection::Perspective { fovy: 0.8 },
+        aspect: 1.0,
+        near: 0.1,
+        far: 100.0,
+    };
+    let mut r = renderer(&dq, &[([0.0; 3], &doc)], level(5.0));
+    r.set_face_style(FaceStyle::XRay);
+    let (px, _) = shoot(&dq, &mut r, &cam);
+    assert!(px.chunks(4).all(|p| p[..3] != [255; 3]), "filled all over");
+}

@@ -473,7 +473,10 @@ impl Project {
     /// a normal that is not unit length or a value that is not finite.
     pub fn set_section(&mut self, section: Option<Section>) -> Result<(), ProjectError> {
         let section = section.map(|s| Section {
-            point: s.point.map(|v| (v * SECTION_GRID).round() / SECTION_GRID),
+            // Plus zero: a negative zero would not survive the way into a tile and back.
+            point: s
+                .point
+                .map(|v| (v * SECTION_GRID).round() / SECTION_GRID + 0.0),
             ..s
         });
         // A plane Hew refuses, it refuses for every tile: try one that is not kept.
@@ -634,9 +637,7 @@ impl Project {
                 return Err(container(format!("tile {key:?} listed twice")));
             }
         }
-        let section = tiles
-            .first_key_value()
-            .and_then(|(k, d)| Section::of_tile(d, *k));
+        let section = tiles.iter().find_map(|(k, d)| Section::of_tile(d, *k));
         let p = Project {
             origin,
             tiles,

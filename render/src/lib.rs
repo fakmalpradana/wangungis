@@ -21,7 +21,8 @@ use wangungis_scene::project::{def_placements_shown, node_visible};
 use wgpu::util::DeviceExt;
 
 /// How far past the section plane, on the removed side, a fragment still draws:
-/// a face lying in the plane stays visible. Drawing only, not a tolerance.
+/// a face lying in the plane stays visible. Drawing only, not a tolerance. Its half
+/// again is in `fs_count`.
 const CUT_BIAS_M: f64 = 1e-3;
 /// The color of a cut solid.
 const CUT_FILL: [f32; 3] = [0.62, 0.36, 0.30];
@@ -72,8 +73,13 @@ fn line_at(pos: vec3<f32>) -> E {
   o.p.z = 0.5 * o.p.w;
   return o;
 }
+// Counts the faces beyond the plane from the eye (`light.w`: the eye is on the kept
+// side), as the eye itself may be inside a solid. A face lying in the plane is taken
+// as removed, here without the drawing's bias: a solid that only touches the plane
+// from the removed side then counts to nothing.
 @fragment fn fs_count(i: E) {
-  if (i.side > 0.0) { discard; }
+  let removed = i.side > -0.0015;
+  if (removed != (u.light.w > 0.0)) { discard; }
 }
 "#;
 
@@ -177,6 +183,14 @@ fn cut_for(section: Option<Section>, eye: [f64; 3]) -> [f32; 4] {
     let n = s.normal.map(|v| v as f32);
     let d = dot(s.normal, sub(s.point, eye)) + CUT_BIAS_M;
     [n[0], n[1], n[2], d as f32]
+}
+
+/// Whether the plane is looked at from the side it removes.
+fn seen_from_removed(s: Section, camera: &Camera) -> bool {
+    match camera.projection {
+        Projection::Perspective { .. } => dot(s.normal, sub(camera.eye, s.point)) > 0.0,
+        Projection::Parallel { .. } => dot(s.normal, sub(camera.target, camera.eye)) < 0.0,
+    }
 }
 
 /// The color of solid edges, which lie on faces: the same on every background.
@@ -1905,6 +1919,7 @@ impl Renderer {
         let culling = self.culling;
         let section = self.section;
         let cut = cut_for(section, camera.eye);
+        let from_kept = f32::from(section.is_some_and(|s| !seen_from_removed(s, camera)));
         let see = |c: &mut Content| {
             c.seen = !culling
                 || box_in_view(&view_proj, camera.eye, c.min, c.size)
@@ -1921,7 +1936,7 @@ impl Renderer {
                 view_proj,
                 offset: [o[0], o[1], o[2], 0.0],
                 // Unit vector; lights the two walls facing -x and -y differently.
-                light: [-0.4, -0.6, 0.6928, 0.0],
+                light: [-0.4, -0.6, 0.6928, from_kept],
                 background,
                 line,
                 cut,
@@ -1990,10 +2005,7 @@ impl Renderer {
         }
         // Seen from the side that is kept, a cut is inside its solid: no fill, but
         // in X-ray it shows through.
-        let towards = match camera.projection {
-            Projection::Perspective { .. } => dot(s.normal, sub(camera.eye, s.point)) > 0.0,
-            Projection::Parallel { .. } => dot(s.normal, sub(camera.target, camera.eye)) < 0.0,
-        };
+        let towards = seen_from_removed(s, camera);
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for t in &self.tiles {
             let solid = t.n_solid > 0 || t.textured.iter().any(|i| i.n_solid > 0);
@@ -2072,6 +2084,23 @@ impl Renderer {
         pass.set_vertex_buffer(0, fill.quad.slice(..));
         pass.draw(0..4, 0..1);
         calls + 1
+    }
+
+    fn draw_clouds(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
+        let mut calls = 0;
+        if !self.cloud_draws.is_empty() {
+            pass.set_pipeline(&self.cloud);
+        }
+        for d in &self.cloud_draws {
+            let Some(c) = self.cloud_chunks.get(&(d.id, d.chunk)) else {
+                continue;
+            };
+            pass.set_bind_group(0, &c.bg, &[]);
+            pass.set_vertex_buffer(0, c.vb.slice(..));
+            pass.draw(0..4, 0..d.count.min(c.n));
+            calls += 1;
+        }
+        calls
     }
 
     fn draw_clouds(&self, pass: &mut wgpu::RenderPass<'_>) -> usize {
