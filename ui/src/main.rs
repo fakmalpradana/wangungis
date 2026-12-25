@@ -2371,7 +2371,9 @@ impl App {
             .snap
             .is_some_and(|h| matches!(h.snap.kind, SnapKind::Parallel | SnapKind::Perpendicular));
         groups.push(OverlayLines {
-            color: if inferred {
+            color: if self.tool.same_kind(&Tool::section(0.0)) {
+                colors.section
+            } else if inferred {
                 colors.guide
             } else {
                 colors.preview

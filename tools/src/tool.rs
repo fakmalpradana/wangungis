@@ -1149,7 +1149,11 @@ fn plane_at(
     (plane, hit)
 }
 
-/// The plane as drawn: a square as wide as the model, and the handle.
+/// How far around the handle a click takes it, in apertures. It is drawn as large.
+const GRIP: f64 = 2.0;
+
+/// The plane as drawn: a square as wide as the model, and the handle, a diamond
+/// with its diagonals and the normal.
 /// `eye` is where it is seen from, to draw the handle as large as its reach.
 fn plane_lines(
     scene: &mut Scene,
@@ -1185,8 +1189,10 @@ fn plane_lines(
         .map(|(a, b)| mid + u * (a * half) + v * (b * half));
     let mut lines: Vec<_> = (0..4).map(|c| (corners[c], corners[(c + 1) % 4])).collect();
     let far = eye.map_or(diag.max(1.0), |e| (at - e).length());
-    let r = aperture.at(far) * 0.8;
+    let r = aperture.at(far) * GRIP;
     lines.extend([u, v, n].map(|a| (at - a * r, at + a * r)));
+    let tips = [u, v, -u, -v].map(|a| at + a * r);
+    lines.extend((0..4).map(|c| (tips[c], tips[(c + 1) % 4])));
     lines
 }
 
@@ -4437,7 +4443,7 @@ impl Tool {
                 {
                     let [x, y, z] = s.point;
                     let reach = Aperture {
-                        size: aperture.size * 2.0,
+                        size: aperture.size * GRIP,
                         ..aperture
                     };
                     if reach.off(ray.origin, dir, Point3::new(x, y, z)).is_some() {
