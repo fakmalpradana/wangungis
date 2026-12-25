@@ -3097,7 +3097,10 @@ impl App {
                 {
                     ui.painter_at(rect).extend(box_shapes(from, to));
                 }
-                if let (Some(hit), Some(at)) = (self.tool.preview().snap, resp.hover_pos()) {
+                // Left over from before a view drag, it would follow the pointer.
+                if !self.view_drag(&resp)
+                    && let (Some(hit), Some(at)) = (self.tool.preview().snap, resp.hover_pos())
+                {
                     paint_tip(ui, rect, at, hit_label(&hit));
                 }
             });
@@ -3918,8 +3921,7 @@ impl App {
     /// the tool, and Alt pressed during a box selection does not take it over.
     fn navigate(&mut self, ui: &egui::Ui, resp: &egui::Response, size: egui::Vec2) {
         let m = ui.input(|i| i.modifiers);
-        let held = resp.dragged_by(egui::PointerButton::Middle)
-            || (m.alt && self.boxing.is_none() && resp.dragged_by(egui::PointerButton::Primary));
+        let held = self.view_drag(resp);
         let d = resp.drag_delta();
         // A held button that does not move changes nothing, and must not spin.
         if held && d != egui::Vec2::ZERO {
@@ -3940,6 +3942,14 @@ impl App {
                 self.camera_moved();
             }
         }
+    }
+
+    /// Whether a drag is moving the view: the middle button, or Alt and the left one.
+    fn view_drag(&self, resp: &egui::Response) -> bool {
+        resp.dragged_by(egui::PointerButton::Middle)
+            || (resp.ctx.input(|i| i.modifiers.alt)
+                && self.boxing.is_none()
+                && resp.dragged_by(egui::PointerButton::Primary))
     }
 
     /// How far ahead of the eye the face or cloud point on the ray is; `dir` is from
@@ -3977,7 +3987,11 @@ impl App {
                 direction: Vec3::new(dir[0], dir[1], dir[2]),
             }
         };
-        if let Some(p) = resp.hover_pos()
+        // No snapping while the view is being dragged: it is of no use then, and on a
+        // city it costs more than drawing the frame. The first frame after the
+        // button is let go snaps again, as `camera_moved` forgot the pointer.
+        if !self.view_drag(resp)
+            && let Some(p) = resp.hover_pos()
             && self.last_pointer != Some(p)
         {
             self.last_pointer = Some(p);

@@ -1,6 +1,6 @@
 # Spec v0.5 tahap 1 — melihat model
 
-Status: **menunggu persetujuan pemilik** (ditulis 2026-12-25). Rencana: `v05-rencana.md`, tahap 1.
+Status: **disetujui pemilik** (2026-12-25). Rencana: `v05-rencana.md`, tahap 1.
 
 ## Tujuan
 Model kota dan bangunan mudah diperiksa: tampak tanpa distorsi perspektif, tembus pandang, dipotong untuk melihat isi, dan tetap lancar.

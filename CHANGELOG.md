@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- Orbiting and panning large models is smoother: snapping rests while the view is being dragged, and tiles and footprint layers outside the view are no longer drawn.
+
 ### Fixed
 
 - Snapping now finds where two lines cross (edge and edge, construction line and edge or line, drawing axis and edge) also when the two lie in different parts of a large project.

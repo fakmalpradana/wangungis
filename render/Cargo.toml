@@ -15,6 +15,7 @@ bytemuck.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
+proptest.workspace = true
 # Only the benchmark uses these.
 inference.workspace = true
 las.workspace = true
