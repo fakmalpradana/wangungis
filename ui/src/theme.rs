@@ -167,7 +167,8 @@ mod tests {
 
     #[test]
     fn the_choice_reads_back() {
-        let file = std::env::temp_dir().join(format!("wangungis-theme-choice-{}", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("wangungis-theme-choice-{}", std::process::id()));
         let _ = std::fs::remove_file(&file);
         assert_eq!(read(&file), ThemePreference::System, "no file yet");
         for choice in [
