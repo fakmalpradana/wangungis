@@ -131,19 +131,20 @@ Legenda:
 | 80 | Multi-LOD per bangunan | – | – | M | L | 0.4 | — | U V | T | selesai (v0.4) |
 | 81 | Generalisasi LOD3→LOD2→LOD1 | – | – | S | XL | 0.4 | — | U P V | T | selesai (v0.4) |
 | 82 | Atribut bangunan (CityGML: fungsi, tahun, tinggi) | – | – | M | S | 0.2 | — | U V | T | selesai (v0.2) |
+| 101 | Atap banyak bagian per bangunan (point cloud) | – | – | S | XL | 0.5 | — | U P V | T | belum |
 
 ## I/O
 
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 83 | Save/load format native berversi | ✓ | ✓ | M | M | 0.1 | serde, zip | U P E | T+R | parsial |
+| 83 | Save/load format native berversi | ✓ | ✓ | M | M | 0.1 | serde, zip | U P E | T+R | selesai (v0.1) |
 | 84 | Ekspor CityJSON 2.0 | – | – | M | M | 0.2 | serde, cjval | U V | T+R | selesai (v0.2) |
 | 85 | Impor CityJSON + round-trip tanpa kehilangan | – | – | M | M | 0.2 | serde_json (+ cjseq untuk CityJSONSeq) | U V | T+R | belum |
 | 86 | Ekspor CityGML 2.0 | P | – | M | M | 0.3 | citygml-tools (konversi; Java 17+) | U V | R | selesai (v0.3) |
 | 87 | Ekspor CityGML 3.0 | – | – | C | M | 0.3 | citygml-tools | U V | R | belum |
 | 88 | Ekspor 3D Tiles 1.1 | – | – | S | M | 0.3 | tyler | U | R | selesai (v0.3): tanpa tekstur, atribut, dan LOD |
-| 89 | glTF/GLB impor-ekspor | P | ✓ | M | S | 0.1 | gltf crate | U | R | parsial |
-| 90 | OBJ/STL ekspor | ✓ | P (STL saja) | S | S | 0.1 | — | U | R | parsial |
+| 89 | glTF/GLB impor-ekspor | P | ✓ | M | S | 0.1 | gltf crate | U | R | sebagian (v0.1): ekspor GLB saja, belum impor |
+| 90 | OBJ/STL ekspor | ✓ | P (STL saja) | S | S | 0.1 | — | U | R | selesai (v0.1) |
 | 91 | DXF impor (footprint dari CAD) | ✓ | – | S | M | 0.2 | dxf crate | U | R | sebagian (v0.2, sisa GH #67) |
 | 92 | IFC ekspor dasar | ✓ | – | C | L | 0.5 | IfcOpenShell (Python) | U V | R | belum |
 | 93 | USD/USDZ ekspor | P | ✓ | W | M | — | — | — | R | belum |
@@ -152,20 +153,22 @@ Legenda:
 
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 94 | Mode headless/CLI (batch) | – | ✓ | S | M | 0.2 | clap | U E | T+R | belum |
+| 94 | Mode headless/CLI (batch) | – | ✓ | S | M | 0.2 | clap | U E | T+R | sebagian (v0.4): `wangungis-automodel` saja |
 | 95 | API Python (proses terpisah) | ✓ (Ruby) | – | S | L | 0.5 | PyO3/JSON-RPC | U E | T+R | belum |
 | 96 | Segmentasi atap/fasad ML lokal | – | – | C | XL | 0.5+ | ort (ONNX) | U B | R | belum |
+| 102 | Server MCP untuk pemodelan otomatis | – | – | S | M | 0.5 | `rmcp` atau `serde_json` (ADR) | U E | T+R | belum |
 
 ## UX umum
 
 | # | Fitur | SU | Hew | Prio | Kompl | Rilis | Library | Test | Jenis | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 97 | Shortcut yang bisa diubah (preset gaya SketchUp) | ✓ | ✓ | M | S | 0.1 | — | U | T | belum |
+| 97 | Shortcut yang bisa diubah (preset gaya SketchUp) | ✓ | ✓ | M | S | 0.1 | — | U | T | belum; susunan toolbar sudah bisa diubah (v0.4) |
 | 98 | Tema terang/gelap | P | ? | C | S | 0.5 | — | G | T | belum |
-| 99 | Multi-bahasa (Inggris, Indonesia) | ✓ | ? | S | M | 0.5 | fluent crate (asumsi) | U | R | belum |
-| 100 | Autosave + crash recovery | ✓ | ✓ | M | M | 0.1 | — | U E | T | parsial |
+| 99 | Multi-bahasa (Inggris, Indonesia) | ✓ | ? | S | M | 0.5 | fluent crate (asumsi) | U | R | selesai (v0.1): 16 bahasa; selain Inggris dan Indonesia masih draf mesin |
+| 100 | Autosave + crash recovery | ✓ | ✓ | M | M | 0.1 | — | U E | T | selesai (v0.1) |
+| 103 | Masa coba dan langganan (saklar mati) | ✓ | – | S | L | 0.5 | — | U E | T | belum |
 
-Total: 100 fitur. Must = 56, Should = 26, Could = 16, Won't = 2. Hitung ulang setiap tabel berubah:
+Total: 103 fitur. Must = 56, Should = 29, Could = 16, Won't = 2. Hitung ulang setiap tabel berubah:
 
 ```bash
 awk -F'|' '/^\| [0-9]+ \|/{gsub(/ /,"",$6); c[$6]++} END{for(k in c) print k, c[k]}' docs/plan/feature-matrix.md
