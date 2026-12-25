@@ -63,6 +63,8 @@ Culling dibuat menurut sudut pandang yang diberikan, bukan hanya kamera, supaya 
 
 ## Tahap 2: Menyunting
 
+Spec: [`v05-edit-spec.md`](v05-edit-spec.md).
+
 | Fitur | Yang didapat pengguna |
 |---|---|
 | Cermin (#18, GH 51) | Membalik seleksi, juga sebagai salinan |
