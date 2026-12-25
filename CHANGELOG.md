@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **View menu > Theme**: follow the system (default), light or dark, remembered per user. The 3D view, axes, guides, markers and status texts have colours for both; material colours do not change. In the light theme the green axis, the orange preview and some snap markers are a shade darker, and status and error texts are easier to read.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

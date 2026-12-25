@@ -175,7 +175,7 @@ impl ImportDialog {
 
     fn ui(&mut self, ui: &mut egui::Ui) -> Answer {
         let red = |ui: &mut egui::Ui, text: String| {
-            ui.colored_label(egui::Color32::RED, text);
+            ui.colored_label(crate::theme::colors(ui).error, text);
         };
         ui.strong(&self.name);
         ui.label(tf("dem.size", &[&self.dem.width, &self.dem.height]));
@@ -263,7 +263,10 @@ impl ImportDialog {
                 ui.label(crs.name());
             }
             Some(Err(e)) => {
-                ui.colored_label(egui::Color32::RED, tf("crs.err_unusable", &[&e]));
+                ui.colored_label(
+                    crate::theme::colors(ui).error,
+                    tf("crs.err_unusable", &[&e]),
+                );
             }
         }
     }

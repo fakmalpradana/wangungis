@@ -20,7 +20,7 @@ use wgpu::util::DeviceExt;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32>, background: vec4<f32>, line: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) color: vec4<f32> };
 @vertex fn vs(@location(0) pos: vec3<f32>, @location(1) n: vec3<f32>, @location(2) color: vec4<f32>) -> O {
@@ -30,12 +30,14 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location
   let l = 0.35 + 0.65 * max(dot(normalize(i.n), u.light.xyz), 0.0);
   // Alpha is how solid the face looks, towards the view's background: geometry
   // outside an open group fades. Never blended, so depth stays right.
-  return vec4<f32>(mix(vec3<f32>(0.93, 0.94, 0.95), i.color.rgb * l, i.color.a), 1.0);
+  return vec4<f32>(mix(u.background.xyz, i.color.rgb * l, i.color.a), 1.0);
 }
 @vertex fn vs_edge(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
   return u.view_proj * vec4<f32>(pos + u.offset.xyz, 1.0);
 }
 @fragment fn fs_edge() -> @location(0) vec4<f32> { return vec4<f32>(0.1, 0.1, 0.1, 1.0); }
+// Lines with the background behind them, not a face: see `ViewColors::line`.
+@fragment fn fs_line() -> @location(0) vec4<f32> { return vec4<f32>(u.line.xyz, 1.0); }
 // Overlay lines carry their flat color in the `light` slot of the uniform.
 @fragment fn fs_overlay() -> @location(0) vec4<f32> { return vec4<f32>(u.light.xyz, 1.0); }
 @fragment fn fs_layer() -> @location(0) vec4<f32> { return vec4<f32>(0.15, 0.45, 0.85, 0.25); }
@@ -87,7 +89,7 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) color: vec3<f32> };
 /// Faces with an image: the plain faces' shading, times the image, which is
 /// laid over the material color by its own alpha.
 const TEXTURE_SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, offset: vec4<f32>, light: vec4<f32>, background: vec4<f32>, line: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var wrap: sampler;
@@ -99,12 +101,12 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location
   let t = textureSample(image, wrap, i.uv);
   let l = 0.35 + 0.65 * max(dot(normalize(i.n), u.light.xyz), 0.0);
   let rgb = mix(i.color.rgb, i.color.rgb * t.rgb, t.a);
-  return vec4<f32>(mix(vec3<f32>(0.93, 0.94, 0.95), rgb * l, i.color.a), 1.0);
+  return vec4<f32>(mix(u.background.xyz, rgb * l, i.color.a), 1.0);
 }
 "#;
 
 /// How solid geometry outside an open group looks, in a vertex's alpha.
-// ponytail: its edges stay dark, the edge pipeline has no color.
+// ponytail: its edges stay dark, solid edges have one fixed color.
 const FADED: u8 = 90;
 
 #[repr(C)]
@@ -121,6 +123,28 @@ struct Uniform {
     view_proj: [[f32; 4]; 4],
     offset: [f32; 4],
     light: [f32; 4],
+    background: [f32; 4],
+    line: [f32; 4],
+}
+
+/// The color of solid edges, which lie on faces: the same on every background.
+/// Also written in `fs_edge`.
+const EDGE: [f32; 3] = [0.1, 0.1, 0.1];
+
+/// What of a view follows the theme. Values are written to the target as they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewColors {
+    /// Clear the target with [`Renderer::clear_color`]; faded faces go towards it.
+    pub background: [f32; 3],
+    /// Sketch lines and layer outlines, which lie against the background.
+    pub line: [f32; 3],
+}
+
+impl ViewColors {
+    pub const LIGHT: Self = ViewColors {
+        background: [0.93, 0.94, 0.95],
+        line: EDGE,
+    };
 }
 
 #[repr(C)]
@@ -160,6 +184,8 @@ pub struct TileMesh {
     verts: Vec<Vertex>,
     indices: Vec<u32>,
     edges: Vec<[f32; 3]>,
+    /// Where in `edges` the sketch lines start: what is before lies on faces.
+    sketch_from: usize,
     /// Faces with an image: not in `indices`.
     textured: Vec<TexBatch>,
 }
@@ -220,6 +246,7 @@ impl TileMesh {
                 }
             }
         }
+        m.sketch_from = m.edges.len();
         for id in doc.visible_sketch_ids() {
             let Some(sk) = doc.sketch(id) else { continue };
             for e in sk.edges().values() {
@@ -635,6 +662,7 @@ struct Tile {
     eb: wgpu::Buffer,
     n_idx: u32,
     n_edge: u32,
+    n_solid_edge: u32,
     ub: wgpu::Buffer,
     bg: wgpu::BindGroup,
     textured: Vec<TileImage>,
@@ -735,6 +763,8 @@ pub struct Renderer {
     tri: wgpu::RenderPipeline,
     edge: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
+    free: wgpu::RenderPipeline,
+    colors: ViewColors,
     flat: wgpu::RenderPipeline,
     layers: Vec<Layer>,
     bgl: wgpu::BindGroupLayout,
@@ -842,6 +872,17 @@ impl Renderer {
         let edge = pipeline(
             "vs_edge",
             "fs_edge",
+            12,
+            &edge_attrs,
+            wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth(false, Default::default()),
+        );
+        let free = pipeline(
+            "vs_edge",
+            "fs_line",
             12,
             &edge_attrs,
             wgpu::PrimitiveState {
@@ -1019,12 +1060,25 @@ impl Renderer {
             tri,
             edge,
             over,
+            free,
+            colors: ViewColors::LIGHT,
             flat,
             layers: Vec::new(),
             bgl,
             tiles: Vec::new(),
             overlays: Vec::new(),
         }
+    }
+
+    /// Takes effect at the next [`Renderer::prepare`].
+    pub fn set_colors(&mut self, colors: ViewColors) {
+        self.colors = colors;
+    }
+
+    /// What to clear the color target with, so that it matches the faded faces.
+    pub fn clear_color(&self) -> wgpu::Color {
+        let [r, g, b] = self.colors.background.map(f64::from);
+        wgpu::Color { r, g, b, a: 1.0 }
     }
 
     /// One uniform buffer and its bind group.
@@ -1124,6 +1178,7 @@ impl Renderer {
             ),
             n_idx: mesh.indices.len() as u32,
             n_edge: mesh.edges.len() as u32,
+            n_solid_edge: mesh.sketch_from as u32,
             ub,
             bg,
             textured,
@@ -1373,6 +1428,8 @@ impl Renderer {
     /// Writes each tile's uniform for `camera`. Call before [`Renderer::draw`].
     pub fn prepare(&self, queue: &wgpu::Queue, camera: &Camera) {
         let view_proj = camera.view_proj_at_eye();
+        let wide = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        let (background, line) = (wide(self.colors.background), wide(self.colors.line));
         for t in &self.tiles {
             // The f64 subtraction is the RTC step: only the small result is narrowed.
             let o = sub(t.origin, camera.eye).map(|x| x as f32);
@@ -1381,6 +1438,8 @@ impl Renderer {
                 offset: [o[0], o[1], o[2], 0.0],
                 // Unit vector; lights the two walls facing -x and -y differently.
                 light: [-0.4, -0.6, 0.6928, 0.0],
+                background,
+                line,
             };
             queue.write_buffer(&t.ub, 0, bytemuck::bytes_of(&u));
         }
@@ -1390,6 +1449,8 @@ impl Renderer {
                 view_proj,
                 offset: [o[0], o[1], o[2], 0.0],
                 light: [0.0; 4],
+                background,
+                line,
             };
             queue.write_buffer(&l.ub, 0, bytemuck::bytes_of(&u));
         }
@@ -1400,6 +1461,8 @@ impl Renderer {
                 view_proj,
                 offset: [d[0], d[1], d[2], 0.0],
                 light: [c[0], c[1], c[2], 0.0],
+                background,
+                line,
             };
             queue.write_buffer(&o.ub, 0, bytemuck::bytes_of(&u));
             // Cut to the view here rather than leave it to the driver: lavapipe
@@ -1446,11 +1509,19 @@ impl Renderer {
                 pass.draw(0..i.n, 0..1);
                 calls += 1;
             }
-            if t.n_edge > 0 {
-                pass.set_pipeline(&self.edge);
-                pass.set_vertex_buffer(0, t.eb.slice(..));
-                pass.draw(0..t.n_edge, 0..1);
-                calls += 1;
+            // One call for both while the two colors are the same.
+            let solid = if self.colors.line == EDGE {
+                t.n_edge
+            } else {
+                t.n_solid_edge
+            };
+            for (pipeline, run) in [(&self.edge, 0..solid), (&self.free, solid..t.n_edge)] {
+                if !run.is_empty() {
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, t.eb.slice(..));
+                    pass.draw(run, 0..1);
+                    calls += 1;
+                }
             }
         }
         if !self.cloud_draws.is_empty() {
@@ -1468,7 +1539,7 @@ impl Renderer {
         // After what is solid: the fill blends over it.
         for l in &self.layers {
             pass.set_bind_group(0, &l.bg, &[]);
-            for (pipeline, parts) in [(&self.flat, &l.fill), (&self.edge, &l.lines)] {
+            for (pipeline, parts) in [(&self.flat, &l.fill), (&self.free, &l.lines)] {
                 pass.set_pipeline(pipeline);
                 for (buffer, n) in parts {
                     pass.set_vertex_buffer(0, buffer.slice(..));

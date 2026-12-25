@@ -394,7 +394,7 @@ impl App {
                         Some(n) => ui.weak(tf("layer.count", &[&n])),
                         None if loading => ui.weak(t("layer.loading")),
                         None => ui.colored_label(
-                            egui::Color32::RED,
+                            crate::theme::colors(ui).error,
                             tf("layer.missing", &[&path.display()]),
                         ),
                     };
