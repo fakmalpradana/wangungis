@@ -1290,6 +1290,7 @@ fn material(doc: &mut Document, name: &str, color: [u8; 3]) -> kernel::MaterialI
         .map(|(id, _)| id);
     found.unwrap_or_else(|| {
         doc.add_material(Material {
+            pbr: None,
             name: name.to_owned(),
             color,
             texture: None,

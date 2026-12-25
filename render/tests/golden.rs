@@ -1939,6 +1939,7 @@ fn only_closed_solids_are_filled() {
     };
     let mut doc = Document::new();
     let scene = kernel::ImportScene {
+        geo: None,
         roots: vec![kernel::ImportNode::Mesh(open)],
         materials: Vec::new(),
         defs: Vec::new(),

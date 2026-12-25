@@ -380,6 +380,9 @@ fn copy_to_tile(
         &InsertOptions {
             pose: Transform::IDENTITY,
             provenance: None,
+            origin: None,
+            drawing: kernel::DrawingInsert::Skip,
+            hidden_objects: Default::default(),
         },
     )
     .map_err(kernel)?;
@@ -434,7 +437,7 @@ impl Project {
             }
             doc.set_axes(axes.origin, axes.x, axes.y).map_err(kernel)?;
             let moved: Vec<NodeId> = moves.into_values().flatten().collect();
-            doc.delete_selection(&moved).map_err(kernel)?;
+            doc.delete_selection(&moved, &[], &[]).map_err(kernel)?;
         }
         tiles.insert(TileKey::ORIGIN, doc);
         for (key, tile) in &mut tiles {
@@ -501,6 +504,28 @@ impl Project {
     /// True when `bytes` are a project container rather than a plain `.hew`.
     pub fn is_container(bytes: &[u8]) -> bool {
         zip::ZipArchive::new(Cursor::new(bytes)).is_ok_and(|z| z.index_for_name(MANIFEST).is_some())
+    }
+
+    /// True for a project written before the format this build writes, which the
+    /// release that wrote it cannot open once it is saved again. False for what
+    /// is no project. Reads one tile: a save writes them all alike.
+    pub fn is_older_format(bytes: &[u8]) -> bool {
+        #[derive(Deserialize)]
+        struct Stamp {
+            format_version: u32,
+        }
+        let entry = |bytes: &[u8], name: &str| {
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+            let mut out = Vec::new();
+            zip.by_name(name).ok()?.read_to_end(&mut out).ok()?;
+            Some(out)
+        };
+        let tile = Self::is_container(bytes)
+            .then(|| entry(bytes, &TileKey::ORIGIN.file()))
+            .flatten();
+        entry(tile.as_deref().unwrap_or(bytes), "manifest.json")
+            .and_then(|m| serde_json::from_slice::<Stamp>(&m).ok())
+            .is_some_and(|s| s.format_version < kernel::MANIFEST_FORMAT_VERSION)
     }
 
     /// Opens a project container, or a plain `.hew` through

@@ -32,7 +32,7 @@ Diuji di `tests/kernel_bound.rs`:
   - boolean pocket pada kotak yang diputar
 
   Kernel tidak boleh menolak satu kasus pun, dan galatnya harus ≤ 1 mm.
-- Uji karakterisasi (hanya di release): boolean pada kotak yang diputar **ditolak** pada 10 km. Bila Hew memperbaikinya, test ini gagal sebagai tanda untuk meninjau ulang batas.
+- Uji karakterisasi (hanya di release): boolean pada kotak yang diputar berhasil dan tepat di 1,5 km dan 10 km, pada 72 rotasi. Hew v1.3.1 menolak sebagian besar yang di 10 km; batasnya tidak ikut diubah (ADR-004).
 
 Konsekuensinya, satu `Document` Hew tidak bisa memuat satu kota. Proyek dipecah menjadi tile kernel dengan frame di pusat tile (ADR-004).
 
@@ -64,6 +64,7 @@ Invariant (diuji di `tests/project.rs`):
 - Setelah dipecah, setiap objek muncul tepat satu kali, di tile milik jangkarnya, dengan posisi world bergeser ≤ 1 mm dan atribut tetap (property test, kotak acak ±5 km).
 - Setiap tile memiliki jangkauan ≤ `KERNEL_FRAME_BOUND_M`. Objek yang lebih panjang dari ±1 km menghasilkan `Err(TooFar)`.
 - save → open → save menghasilkan byte identik.
+- `Project::is_older_format(bytes)`: benar bila proyek ditulis dengan versi manifest Hew yang lebih lama dari yang ditulis build ini. Berkas seperti itu tidak bisa dibuka lagi oleh rilis pembuatnya setelah disimpan ulang. Salah untuk yang bukan proyek. Berkas v0.4 (`tests/fixtures/v04`) terbuka utuh, diuji di `tools/tests/old_format.rs`.
 - Setiap tile menyimpan key-nya (`wangungis.tile`) dan origin miliknya sendiri (origin proyek + pusat tile). Satu tile yang dibuka sendirian, juga di Hew, tetap bergeoreferensi benar.
 - Wadah yang tidak cocok dengan yang ditulis crate ini ditolak, bukan ditebak. Contohnya: versi atau ukuran tile lain, origin tile ≠ manifest (> 1 mm), key ganda, tile hilang, entri tambahan, wadah berisi satu tile (0, 0) yang semestinya `.hew` biasa, atau nama entri salah. Total byte yang dibaca dari semua entri tidak boleh melebihi ukuran wadah.
 

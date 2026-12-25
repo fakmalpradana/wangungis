@@ -3,9 +3,9 @@
 //! kernel frame, i.e. within KERNEL_FRAME_BOUND_M of its origin. Spike S2 only swept z-rotated boxes;
 //! this adds tilted (roof) planes, circles, and booleans.
 //!
-//! `far_rotated_boolean_is_refused` records why the frame is small: Hew's
-//! boolean refuses rotated geometry from ~2.8 km out. If Hew fixes that, the
-//! test fails and the bound can be revisited.
+//! The frame is small because Hew v1.3.1 refused booleans on rotated geometry
+//! from ~2.8 km out. `rotated_booleans_hold_near_and_far` watches that v1.5.2
+//! no longer does.
 //!
 //! Every operation that the kernel refuses here is a failure: inside the bound
 //! a user must never see "operation refused" for ordinary geometry.
@@ -160,27 +160,19 @@ fn pocket_box(ox: f64, oy: f64, rot: f64) -> Result<usize, kernel::DocumentError
     Ok(verts(&doc, r).len())
 }
 
-/// Characterization of the Hew limit behind KERNEL_FRAME_BOUND_M (release
-/// only: in debug builds the kernel's invariant check panics before the typed
-/// refusal). Measured 2026-11-01 on Hew 612c1c1 with random boxes and
-/// rotations: 0/3000 refused up to 2.5 km, 20/3000 at 2.79 km, 47/3000 at
-/// 3 km; with this fixed box, 63/72 rotations at 10 km.
+/// Booleans on rotated solids, at the edge of the kernel frame and at 10 km.
+/// Hew v1.3.1 refused 63 of these 72 rotations at 10 km; v1.5.2 refuses none.
+/// KERNEL_FRAME_BOUND_M stays as it is: only this box was measured (ADR-004).
 #[cfg(not(debug_assertions))]
 #[test]
-fn far_rotated_boolean_is_refused() {
-    let rots = (0..72).map(|k| (k as f64 * 5.0).to_radians() + 1e-4);
-    let refused = rots
-        .clone()
-        .filter(|&r| pocket_box(0.0, -10_000.0, r).is_err())
-        .count();
-    assert!(
-        refused > 0,
-        "Hew booleans no longer refuse at 10 km: revisit KERNEL_FRAME_BOUND_M (ADR-004)"
-    );
-    let near = rots
-        .filter(|&r| pocket_box(0.0, -BOUND, r).is_err())
-        .count();
-    assert_eq!(near, 0, "refusals inside the kernel frame");
+fn rotated_booleans_hold_near_and_far() {
+    for k in 0..72 {
+        let rot = (k as f64 * 5.0).to_radians() + 1e-4;
+        for y in [-BOUND, -10_000.0] {
+            // The box's 8 corners, and 8 of the pocket cut into its top.
+            assert_eq!(pocket_box(0.0, y, rot), Ok(16), "at {y} m, turn {k}");
+        }
+    }
 }
 
 /// The matcher itself must reject a moved corner and a duplicated one.

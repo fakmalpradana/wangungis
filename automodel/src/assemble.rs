@@ -166,6 +166,9 @@ pub fn assemble(work: &Path, out: &Path) -> Result<Summary> {
                     &InsertOptions {
                         pose: Transform::IDENTITY,
                         provenance: None,
+                        origin: None,
+                        drawing: kernel::DrawingInsert::Skip,
+                        hidden_objects: Default::default(),
                     },
                 )
                 .map_err(|e| format!("building {id}: {e}"))?;

@@ -679,6 +679,79 @@ fn smoke_checklist_in_the_real_app() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The first save over a file of v0.4 keeps that file beside it, and says so. A
+/// later save has nothing to keep, and a copy is never written over another file.
+#[test]
+fn saving_over_a_v04_file_keeps_it() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let count = || std::fs::read_dir(&dir).unwrap().count();
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/v04");
+    for name in ["one-tile.hew", "two-tiles.wangun"] {
+        let old = std::fs::read(format!("{fixtures}/{name}")).unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, &old).unwrap();
+        let before = count();
+
+        d.app.open_path(&file);
+        assert_eq!(count(), before, "opening keeps nothing");
+        d.app.save();
+        assert_eq!(d.app.error, None);
+        let kept = format!("{name}.v0.4.bak");
+        assert_eq!(std::fs::read(dir.join(&kept)).unwrap(), old);
+        assert_ne!(std::fs::read(&file).unwrap(), old);
+        assert_eq!(
+            d.app.notice,
+            Some(tf("status.old_format_kept", &[&kept])),
+            "the user is told"
+        );
+        d.app.save();
+        assert_eq!((count(), &d.app.notice), (before + 1, &None));
+
+        // The old file put back and saved again: both copies stay.
+        std::fs::write(dir.join(&kept), b"milik orang").unwrap();
+        std::fs::write(&file, &old).unwrap();
+        d.app.open_path(&file);
+        d.app.save();
+        assert_eq!(std::fs::read(dir.join(&kept)).unwrap(), b"milik orang");
+        let second = dir.join(format!("{name}.v0.4-2.bak"));
+        assert_eq!(std::fs::read(second).unwrap(), old);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// No copy, no save: the old file stays as it was.
+#[cfg(unix)]
+#[test]
+fn a_v04_file_that_cannot_be_kept_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = std::env::temp_dir().join(format!("wangungis-nokeep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = include_bytes!("../../tests/fixtures/v04/one-tile.hew");
+    let file = dir.join("a.hew");
+    std::fs::write(&file, old).unwrap();
+    d.app.open_path(&file);
+    d.app.unsaved = true;
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // Root writes anywhere, so there is nothing to see.
+    let refused = std::fs::write(dir.join("probe"), b"").is_err();
+    d.app.save();
+    mode(0o755);
+    if refused {
+        assert!(d.app.error.is_some() && d.app.unsaved);
+        assert_eq!(std::fs::read(&file).unwrap(), old);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn navigation_never_reaches_the_tool() {
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());

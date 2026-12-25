@@ -20,8 +20,8 @@ pub const NS: &str = "wangungis";
 pub const PROJECT_BOUND_M: f64 = 50_000.0;
 
 /// Largest allowed horizontal distance (m) of geometry from the origin of the
-/// Hew `Document` it lives in. Hew's booleans start refusing rotated geometry
-/// between 2.5 and 2.8 km out (`tests/kernel_bound.rs`), so the project is split
+/// Hew `Document` it lives in. Hew v1.3.1 refused booleans on rotated geometry from
+/// between 2.5 and 2.8 km out (v1.5.2 does not), so the project is split
 /// into kernel tiles whose frames sit at their tile centers (ADR-004), and this
 /// bound keeps a ~40% margin. Changing it needs human approval (AGENTS.md §14, K6).
 pub const KERNEL_FRAME_BOUND_M: f64 = 1_500.0;

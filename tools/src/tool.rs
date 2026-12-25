@@ -874,6 +874,8 @@ impl Chain {
                     direction: Some(dir),
                     projected_from: None,
                     crossed_edge: None,
+                    pierced_face: None,
+                    meeting_line: None,
                 };
                 let tile = self.tile;
                 let cloud = None;
@@ -1020,7 +1022,8 @@ fn pull_to(scene: &mut Scene, ray: PickRay, aperture: Aperture, armed: &mut Arme
             | SnapKind::Quadrant
             | SnapKind::Intersection
             | SnapKind::Midpoint
-            | SnapKind::OnEdge => true,
+            | SnapKind::OnEdge
+            | SnapKind::OnIntersectionLine => true,
             // Only a face square to the pull has one height wherever the ray lands.
             SnapKind::OnFace => surface_under(scene, &hit).is_some_and(|plane| {
                 plane.normal().cross(armed.normal).length() < kernel::tol::NORMAL_DIRECTION
@@ -1059,6 +1062,7 @@ fn pull_side(scene: &mut Scene, ray: PickRay, aperture: Aperture, grip: Grip) ->
                 | SnapKind::Intersection
                 | SnapKind::Midpoint
                 | SnapKind::OnEdge
+                | SnapKind::OnIntersectionLine
         )
     });
     let at = grip_at(&slice, grip);
@@ -1317,6 +1321,7 @@ fn first_point(
         | SnapKind::Midpoint
         | SnapKind::Center
         | SnapKind::OnEdge
+        | SnapKind::OnIntersectionLine
         | SnapKind::OnFace => hit.tile,
         _ => own_tile(p),
     };
