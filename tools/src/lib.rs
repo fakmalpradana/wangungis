@@ -21,6 +21,7 @@ pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
 mod rooffit;
+mod section;
 pub use rooffit::RoofPrism;
 mod texture;
 pub use texture::TexturePosition;
@@ -29,6 +30,7 @@ pub mod vcb;
 
 pub use kernel::BooleanOp;
 pub use wangungis_lod::{Leaf, Panes, Part, RoofFit, RoofKind, Section};
+pub use wangungis_scene::project::Section as SectionPlane;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1156,9 +1158,31 @@ struct Cell {
     lo: Option<[f64; 3]>,
     hi: [f64; 3],
     scene: Option<InferenceScene>,
+    /// The index as the last section plane to reach into this cell left it.
+    cut: Option<Box<section::CutCell>>,
 }
 
 impl Cell {
+    /// Where the bounds lie against `h` (tile-local): `Some(true)` wholly
+    /// visible, `Some(false)` wholly removed, `None` both.
+    fn side(&self, h: HalfSpace) -> Option<bool> {
+        let lo = self.lo?;
+        let at = |top: bool| {
+            let p: [f64; 3] = std::array::from_fn(|k| {
+                let n = [h.1.x, h.1.y, h.1.z][k];
+                if (n > 0.0) == top { self.hi[k] } else { lo[k] }
+            });
+            Point3::new(p[0], p[1], p[2])
+        };
+        if section::visible(h, at(false)) {
+            Some(true)
+        } else if section::visible(h, at(true)) {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
     fn extend(&mut self, points: impl IntoIterator<Item = Point3>) {
         for p in points {
             let q = [p.x, p.y, p.z];
@@ -1231,6 +1255,8 @@ pub struct Scene {
     base: InferenceScene,
     /// The view's face style, as every cell's scene gets it.
     face_policy: FacePolicy,
+    /// Set only inside [`Scene::snap_whole`].
+    whole: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// A cloud changed place since [`Scene::take_clouds_moved`] last asked.
@@ -1459,6 +1485,15 @@ fn build_cell(doc: &Document, cell: &Cell) -> InferenceScene {
     s
 }
 
+/// Builds what the plane leaves of a cell, unless it is already that.
+fn refresh_cut(doc: &Document, cell: &mut Cell, h: HalfSpace, policy: FacePolicy) {
+    if cell.cut.as_ref().is_none_or(|c| c.plane != h) {
+        let mut part = section::build_cut_cell(doc, cell, h);
+        part.scene.set_face_policy(policy);
+        cell.cut = Some(Box::new(part));
+    }
+}
+
 impl Scene {
     pub fn new(project: Project) -> Self {
         Scene {
@@ -1466,6 +1501,7 @@ impl Scene {
             cells: BTreeMap::new(),
             base: InferenceScene::new(),
             face_policy: FacePolicy::default(),
+            whole: false,
             undo: Vec::new(),
             redo: Vec::new(),
             clouds_moved: false,
@@ -1487,7 +1523,119 @@ impl Scene {
             if let Some(scene) = &mut cell.scene {
                 scene.set_face_policy(policy);
             }
+            if let Some(cut) = &mut cell.cut {
+                cut.scene.set_face_policy(policy);
+            }
         }
+    }
+
+    /// The side of the section plane that shows: a point on the plane and the
+    /// unit normal into it, project-local. `None` while nothing is cut. Picking,
+    /// snapping and box selection all ask this.
+    pub fn cut(&self) -> Option<HalfSpace> {
+        let s = self.project.section().filter(|s| s.active && !self.whole)?;
+        let [x, y, z] = s.point;
+        let [i, j, k] = s.normal;
+        Some((Point3::new(x, y, z), Vec3::new(-i, -j, -k)))
+    }
+
+    /// [`Scene::snap`] on the model as if nothing were cut: what a dragged
+    /// section plane takes its distance from, so that it cannot stick to its
+    /// own outline.
+    pub(crate) fn snap_whole(&mut self, query: &SnapQuery) -> Option<Hit> {
+        self.whole = true;
+        let hit = self.snap(query);
+        self.whole = false;
+        hit
+    }
+
+    /// The unit normal of the face `hit` names, project-local; `at` tells the
+    /// placements of a component apart. `None` for a cut fill.
+    pub(crate) fn face_normal(&self, hit: &FaceHit, at: Point3) -> Option<Vec3> {
+        let inference::ElementRef::Face(id) = hit.source.element else {
+            return None;
+        };
+        let doc = self.project.tiles.get(&hit.tile)?;
+        let object = doc.object(hit.source.object)?;
+        let face = object.faces().get(id)?;
+        let Some(inst) = hit.source.instance else {
+            return Some(face.plane.normal());
+        };
+        let at = offset(at, hit.tile.center());
+        let pose = doc.instance_pose(inst)?;
+        doc.expanded_def_placements(doc.instance_def(inst)?)
+            .into_iter()
+            .filter(|(m, _)| *m == hit.source.object)
+            .find_map(|(_, local)| {
+                let t = local.then(&pose);
+                let ring: Vec<_> = object
+                    .loop_positions(face.outer_loop)
+                    .map(|p| t.apply_point(p))
+                    .collect();
+                let n = section::newell(&ring)?;
+                ((at - ring[0]).dot(n).abs() <= 1e-3).then_some(n)
+            })
+    }
+
+    /// Places, moves or removes the section plane. View state: no undo step.
+    pub fn set_section(&mut self, section: Option<SectionPlane>) -> Result<(), EditError> {
+        self.project.set_section(section).map_err(EditError::from)
+    }
+
+    /// Where the plane runs across the faces of solids, project-local: what a
+    /// view without the fill draws.
+    pub fn cut_outline(&mut self) -> Vec<(Point3, Point3)> {
+        let Some(cut) = self.cut() else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        for (&key, doc) in &self.project.tiles {
+            let c = key.center();
+            let h = (offset(cut.0, c), cut.1);
+            for cell in self
+                .cells
+                .entry(key)
+                .or_insert_with(|| partition(doc))
+                .values_mut()
+            {
+                if cell.side(h) == Some(false) {
+                    continue;
+                }
+                if cell.side(h).is_none() {
+                    refresh_cut(doc, cell, h, self.face_policy);
+                    let part = cell.cut.as_ref().expect("just built");
+                    lines.extend(
+                        part.outline
+                            .iter()
+                            .map(|(a, b)| (onset(*a, c), onset(*b, c))),
+                    );
+                }
+            }
+        }
+        lines
+    }
+
+    /// The box around everything that is indexed or in a cloud, project-local.
+    pub fn model_bounds(&mut self) -> Option<([f64; 3], [f64; 3])> {
+        let mut all = self.clouds.bounds();
+        for (&key, doc) in &self.project.tiles {
+            let c = key.center();
+            let cells = self.cells.entry(key).or_insert_with(|| partition(doc));
+            for cell in cells.values() {
+                let Some(lo) = cell.lo else { continue };
+                let (lo, hi) = (
+                    std::array::from_fn(|k| lo[k] + c[k]),
+                    std::array::from_fn(|k| cell.hi[k] + c[k]),
+                );
+                all = Some(all.map_or((lo, hi), |(a, b): ([f64; 3], [f64; 3])| {
+                    (
+                        std::array::from_fn(|k| a[k].min(lo[k])),
+                        std::array::from_fn(|k| b[k].max(hi[k])),
+                    )
+                }));
+            }
+        }
+        all
     }
 
     /// Tiles changed since the last call, for the renderer to rebuild.
@@ -1695,26 +1843,42 @@ impl Scene {
     }
 
     /// Runs `visit` on every cell near the unit ray, indexing it first if
-    /// needed. `visit` gets the tile and the cell's index.
+    /// needed. `visit` gets the tile, the cell's index, and with `snapping` what
+    /// the section plane left of a cell it reaches into. Cells wholly removed are
+    /// passed over; without `snapping` the others are indexed whole, for rays
+    /// that are clipped instead.
     fn for_cells_near(
         &mut self,
         ray: &PickRay,
         spread: [f64; 2],
-        mut visit: impl FnMut(TileKey, &InferenceScene),
+        snapping: bool,
+        mut visit: impl FnMut(TileKey, &InferenceScene, Option<&section::CutCell>),
     ) {
         let policy = self.face_policy;
+        let cut = self.cut();
         for key in self.tiles_near(ray, spread) {
             let doc = &self.project.tiles[&key];
             let origin = offset(ray.origin, key.center());
             let cells = self.cells.entry(key).or_insert_with(|| partition(doc));
             for cell in cells.values_mut() {
                 if cell.near(origin, ray.direction, spread) {
+                    let h = cut.map(|(o, n)| (offset(o, key.center()), n));
+                    let side = h.map_or(Some(true), |h| cell.side(h));
+                    if side == Some(false) {
+                        continue;
+                    }
+                    if let (true, None, Some(h)) = (snapping, side, h) {
+                        refresh_cut(doc, cell, h, policy);
+                        let part = cell.cut.as_deref().expect("just built");
+                        visit(key, &part.scene, Some(part));
+                        continue;
+                    }
                     if cell.scene.is_none() {
                         let mut scene = build_cell(doc, cell);
                         scene.set_face_policy(policy);
                         cell.scene = Some(scene);
                     }
-                    visit(key, cell.scene.as_ref().expect("just built"));
+                    visit(key, cell.scene.as_ref().expect("just built"), None);
                 }
             }
         }
@@ -1804,8 +1968,33 @@ impl Scene {
         {
             offer(&mut unlocked, TileKey::ORIGIN, snap);
         }
-        self.for_cells_near(&ray, spread, |key, scene| {
+        self.for_cells_near(&ray, spread, true, |key, scene, part| {
             let c = key.center();
+            // A cut cell's answers come without provenance, and its stand-in
+            // faces are no targets: the clipped face pick answers for those.
+            let named = |mut snap: Snap| {
+                let Some(part) = part else {
+                    return Some(snap);
+                };
+                if snap
+                    .sketch_region_source
+                    .is_some_and(|s| s.0 == SketchId::default())
+                {
+                    return None;
+                }
+                if snap.source.is_none()
+                    && snap.sketch_source.is_none()
+                    && snap.sketch_region_source.is_none()
+                {
+                    let p = snap.position;
+                    snap.source = part
+                        .edges
+                        .iter()
+                        .find(|e| on_segment(p, e.0, e.1))
+                        .map(|e| e.2);
+                }
+                Some(snap)
+            };
             let plane = query
                 .constraint_plane
                 .and_then(|p| shifted_plane(p, c).ok());
@@ -1818,15 +2007,17 @@ impl Scene {
                 constraint_plane: plane,
                 ..*query
             };
-            if let Some(snap) = scene.resolve(&local) {
+            if let Some(snap) = scene.resolve(&local).and_then(named) {
                 offer(&mut found, key, snap);
             }
             if locked
-                && let Some(snap) = scene.resolve(&SnapQuery {
-                    lock: None,
-                    anchor: None,
-                    ..local
-                })
+                && let Some(snap) = scene
+                    .resolve(&SnapQuery {
+                        lock: None,
+                        anchor: None,
+                        ..local
+                    })
+                    .and_then(named)
             {
                 offer(&mut unlocked, key, snap);
             }
@@ -1841,6 +2032,30 @@ impl Scene {
             if let Some(last) = found.last_mut() {
                 last.3.tile = hit.tile;
             }
+        }
+        // Faces the cut went through, and its fill, are not in the cut index.
+        if self.cut().is_some()
+            && !locked
+            && query.constraint_plane.is_none()
+            && let Some(face) = self.pick_face(&ray)
+        {
+            let c = face.tile.center();
+            let position = ray.origin + dir * face.depth;
+            offer(
+                &mut found,
+                face.tile,
+                Snap {
+                    position: offset(position, c),
+                    kind: SnapKind::OnFace,
+                    source: Some(face.source),
+                    sketch_source: None,
+                    sketch_region_source: None,
+                    sketch_curve_source: None,
+                    direction: None,
+                    projected_from: None,
+                    crossed_edge: None,
+                },
+            );
         }
         if let Some(hit) = self.cloud_snap(&unit) {
             let aim = hit.snap.projected_from.unwrap_or(hit.snap.position);
@@ -1864,7 +2079,12 @@ impl Scene {
                 .then(a.3.snap.kind.cmp(&b.3.snap.kind))
                 .then(a.2.total_cmp(&b.2))
         });
+        let cut = self.cut();
         for (rank, _, _, hit, aim) in found {
+            // Axes, crossings: whatever else aims at the removed side.
+            if rank != u8::MAX && cut.is_some_and(|h| !section::visible(h, aim)) {
+                continue;
+            }
             // In parallel there is no one eye: the point is seen from straight
             // behind it.
             let from = if parallel {
@@ -1907,10 +2127,16 @@ impl Scene {
         let o = query.ray.origin;
         let d = query.ray.direction;
         let (o, d) = ([o.x, o.y, o.z], [d.x, d.y, d.z]);
-        let (id, at) = match query.aperture_mode {
-            ApertureMode::Cone => self.clouds.pick(o, d, query.aperture)?,
-            ApertureMode::Cylinder => self.clouds.pick_parallel(o, d, query.aperture)?,
-        };
+        let cut = self.cut();
+        let keep =
+            |p: [f64; 3]| cut.is_none_or(|h| section::visible(h, Point3::new(p[0], p[1], p[2])));
+        let (id, at) = self.clouds.pick_where(
+            o,
+            d,
+            query.aperture,
+            query.aperture_mode == ApertureMode::Cylinder,
+            &keep,
+        )?;
         let point = Point3::new(at[0], at[1], at[2]);
         let on_line = match (query.lock, query.anchor) {
             (Some(lock), Some(anchor)) => {
@@ -1965,11 +2191,21 @@ impl Scene {
     }
 
     /// `geometry`: also the faces that are no pick targets.
+    ///
+    /// Under a section plane only the visible span of the ray counts, and where
+    /// the ray comes through the plane inside a closed solid, that solid's cut
+    /// fill is the hit.
     fn nearest_face(&mut self, ray: &PickRay, geometry: bool) -> Option<FaceHit> {
+        let cut = self.cut();
+        let (from, to) = match cut {
+            Some(h) => section::span(h, ray.origin, ray.direction)?,
+            None => (0.0, f64::INFINITY),
+        };
+        let start = ray.origin + ray.direction * from;
         let mut best: Option<FaceHit> = None;
-        self.for_cells_near(ray, [0.0, 0.0], |key, scene| {
+        self.for_cells_near(ray, [0.0, 0.0], false, |key, scene, _| {
             let local = PickRay {
-                origin: offset(ray.origin, key.center()),
+                origin: offset(start, key.center()),
                 direction: ray.direction,
             };
             let hit = if geometry {
@@ -1978,15 +2214,41 @@ impl Scene {
                 scene.pick_face(&local)
             };
             if let Some((source, depth)) = hit
-                && best.is_none_or(|b| depth < b.depth)
+                && from + depth <= to
+                && best.is_none_or(|b| from + depth < b.depth)
             {
                 best = Some(FaceHit {
                     tile: key,
                     source,
-                    depth,
+                    depth: from + depth,
                 });
             }
         });
+        let targets = geometry || self.face_policy.faces_are_targets();
+        // A face lying in the plane is itself, not the fill.
+        let beyond = best.is_none_or(|b| b.depth > from + 2.0 * section::CUT_ON_M);
+        if let Some((o, n)) = cut
+            && from > 0.0
+            && targets
+            && beyond
+        {
+            // On the plane itself, not the tolerance short of it.
+            let on = from - (start - o).dot(n) / ray.direction.dot(n);
+            let q = ray.origin + ray.direction * on;
+            let mut cap = None;
+            self.for_cells_near(ray, [0.0, 0.0], true, |key, _, part| {
+                if cap.is_none() {
+                    cap = part
+                        .and_then(|p| p.cap_at(offset(q, key.center())))
+                        .map(|source| FaceHit {
+                            tile: key,
+                            source,
+                            depth: on,
+                        });
+                }
+            });
+            best = cap.or(best);
+        }
         best
     }
 
@@ -2515,6 +2777,7 @@ impl Scene {
     // edge, takes nothing; test faces too if users miss it.
     pub fn nodes_in(&self, volume: &[HalfSpace], crossing: bool) -> BTreeMap<TileKey, Vec<NodeId>> {
         let mut found = BTreeMap::new();
+        let cut = self.cut();
         for (&tile, doc) in &self.project.tiles {
             if self.check_tile(tile).is_err() {
                 continue;
@@ -2527,8 +2790,16 @@ impl Scene {
                 if !node_visible(doc, node) {
                     return false;
                 }
-                let edges = shown_edges(doc, node);
-                let mut edges = edges.iter().map(|(a, b)| (onset(*a, c), onset(*b, c)));
+                // Under a section plane, only what it leaves counts.
+                let edges: Vec<_> = shown_edges(doc, node)
+                    .iter()
+                    .map(|(a, b)| (onset(*a, c), onset(*b, c)))
+                    .filter_map(|(a, b)| match cut {
+                        Some(h) => section::clip(h, a, b),
+                        None => Some((a, b)),
+                    })
+                    .collect();
+                let mut edges = edges.into_iter();
                 if crossing {
                     edges.any(|(a, b)| reaches(volume, a, b))
                 } else {

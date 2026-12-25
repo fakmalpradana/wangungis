@@ -678,5 +678,14 @@
   "layer.remove_tip": "केवल प्रोजेक्ट से। फ़ुटप्रिंट फ़ाइल नहीं मिटती।",
   "layer.missing": "पढ़ी नहीं गई: {0}",
   "layer.added": "फ़ुटप्रिंट लेयर: {0} बहुभुज, {1} छोड़े गए।",
-  "layer.failed": "लेयर {0} पढ़ी नहीं जा सकी: {1}"
+  "layer.failed": "लेयर {0} पढ़ी नहीं जा सकी: {1}",
+  "toolbar.section": "सेक्शन",
+  "view.section_active": "सेक्शन सक्रिय",
+  "view.section_flip": "सेक्शन पलटें",
+  "view.section_delete": "सेक्शन हटाएँ",
+  "tool.hint.section_place": "समानांतर सेक्शन तल के लिए किसी फलक पर, या क्षैतिज तल के लिए खाली ज़मीन पर क्लिक करें।",
+  "tool.hint.section_hold": "तल को खिसकाकर क्लिक करें, या दूरी लिखें। Esc से रद्द करें।",
+  "tool.hint.section_placed": "तल खिसकाने के लिए हैंडल पर क्लिक करें, या दूरी लिखें। Esc से छोड़ें; अगला क्लिक नया तल रखेगा।",
+  "error.section_place_first": "पहले सेक्शन तल रखें",
+  "error.section_distance": "एक दूरी लिखें"
 }

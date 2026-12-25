@@ -678,5 +678,14 @@
   "layer.remove_tip": "من المشروع فقط. لا يُحذف ملف المخططات.",
   "layer.missing": "لم يُقرأ: {0}",
   "layer.added": "طبقة المخططات: المضلعات {0}، المتخطاة {1}.",
-  "layer.failed": "تعذّرت قراءة الطبقة {0}: {1}"
+  "layer.failed": "تعذّرت قراءة الطبقة {0}: {1}",
+  "toolbar.section": "المقطع",
+  "view.section_active": "تفعيل المقطع",
+  "view.section_flip": "قلب المقطع",
+  "view.section_delete": "حذف المقطع",
+  "tool.hint.section_place": "انقر وجهًا لمستوى قطع موازٍ، أو أرضًا فارغة لمستوى أفقي.",
+  "tool.hint.section_hold": "حرّك المستوى ثم انقر، أو اكتب مسافة. Esc للإلغاء.",
+  "tool.hint.section_placed": "انقر المقبض لتحريك المستوى، أو اكتب مسافة. Esc للتحرير، والنقرة التالية تضع مستوى جديدًا.",
+  "error.section_place_first": "ضع مستوى قطع أولًا",
+  "error.section_distance": "اكتب مسافة واحدة"
 }

@@ -45,6 +45,10 @@ pub enum Action {
     View(usize),
     /// Parallel projection, or perspective: a checked pair.
     Parallel(bool),
+    /// The section plane: on or off, its other side, gone.
+    SectionActive,
+    SectionFlip,
+    SectionDelete,
     /// How faces are drawn and picked: one of four checked entries.
     Style(FaceStyle),
     /// Every building at this LOD; 0 is the highest of each.
@@ -101,6 +105,9 @@ impl Action {
             Account,
             About,
             Quit,
+            SectionActive,
+            SectionFlip,
+            SectionDelete,
         ]
         .into_iter()
         .chain((0..crate::TOOLS.len()).map(Tool))
@@ -269,6 +276,12 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         I(Item::new(Action::Parallel(false), "view.perspective")),
         I(Item::new(Action::Parallel(true), "view.parallel")),
     ]);
+    view.extend([
+        Sep,
+        I(Item::new(Action::SectionActive, "view.section_active")),
+        I(Item::new(Action::SectionFlip, "view.section_flip")),
+        I(Item::new(Action::SectionDelete, "view.section_delete")),
+    ]);
     view.push(Sep);
     view.extend(STYLES.map(|(style, key)| I(Item::new(Action::Style(style), key))));
     view.extend([
@@ -359,6 +372,8 @@ pub struct Enabled {
     pub parallel: bool,
     /// Which face style is checked.
     pub face_style: FaceStyle,
+    /// Whether the section plane is on; `None` without one.
+    pub section: Option<bool>,
 }
 
 impl Enabled {
@@ -370,6 +385,9 @@ impl Enabled {
             Action::Delete | Action::Dissolve => self.delete,
             Action::Group | Action::MakeComponent => self.group,
             Action::ZoomSelection => self.zoom_selection,
+            Action::SectionActive | Action::SectionFlip | Action::SectionDelete => {
+                self.section.is_some()
+            }
             _ => true,
         }
     }
@@ -439,6 +457,17 @@ fn item(ui: &mut egui::Ui, it: &Item, on: Enabled) -> Option<Action> {
             ui.close();
             it.action
         });
+    }
+    if it.action == Action::SectionActive {
+        let mut checked = on.section == Some(true);
+        let box_ = egui::Checkbox::new(&mut checked, t(it.label));
+        return ui
+            .add_enabled(on.allows(it.action), box_)
+            .clicked()
+            .then(|| {
+                ui.close();
+                it.action
+            });
     }
     if let Action::Parallel(parallel) = it.action {
         return ui
@@ -564,6 +593,7 @@ mod native {
         /// The projection pair, by whether it is the parallel one.
         projections: Vec<(bool, CheckMenuItem)>,
         styles: Vec<(FaceStyle, CheckMenuItem)>,
+        section: Option<CheckMenuItem>,
         on: Option<Enabled>,
         shown: Lang,
         /// Menu clicks, filled by muda's handler.
@@ -589,6 +619,7 @@ mod native {
                 themes: Vec::new(),
                 projections: Vec::new(),
                 styles: Vec::new(),
+                section: None,
                 on: None,
                 shown: wangungis_i18n::current(),
                 queue: Arc::default(),
@@ -620,6 +651,19 @@ mod native {
                             let appended = sub.append(&c);
                             b.styles.push((*style, c.clone()));
                             b.texts.push((Text::Check(c), label));
+                            appended
+                        }
+                        Entry::Item(it) if it.action == Action::SectionActive => {
+                            let c = CheckMenuItem::with_id(
+                                it.action.id(),
+                                t(it.label),
+                                false,
+                                false,
+                                None,
+                            );
+                            let appended = sub.append(&c);
+                            b.section = Some(c.clone());
+                            b.texts.push((Text::Check(c), it.label));
                             appended
                         }
                         Entry::Item(it) if matches!(it.action, Action::Parallel(_)) => {
@@ -664,6 +708,8 @@ mod native {
                                     | Action::Group
                                     | Action::MakeComponent
                                     | Action::Dissolve
+                                    | Action::SectionFlip
+                                    | Action::SectionDelete
                             ) {
                                 b.gated.push((it.action, mi.clone()));
                             }
@@ -782,6 +828,10 @@ mod native {
                 if c.is_checked() != (*choice == on.theme) {
                     c.set_checked(*choice == on.theme);
                 }
+            }
+            if let Some(c) = &b.section {
+                c.set_enabled(on.section.is_some());
+                c.set_checked(on.section == Some(true));
             }
             for (parallel, c) in &b.projections {
                 if c.is_checked() != (*parallel == on.parallel) {

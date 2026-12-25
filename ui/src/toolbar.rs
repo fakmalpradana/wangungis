@@ -200,7 +200,8 @@ pub fn tools_of(g: Group) -> Vec<usize> {
             "toolbar.boolean",
         ],
         Group::Cloud => &["toolbar.cloud_slice", "toolbar.cloud_move"],
-        Group::History | Group::Group | Group::View => &[],
+        Group::View => &["toolbar.section"],
+        Group::History | Group::Group => &[],
     };
     keys.iter()
         .map(|key| {

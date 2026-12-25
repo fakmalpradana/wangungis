@@ -678,5 +678,14 @@
   "layer.remove_tip": "Dari proyek saja. File footprint tidak terhapus.",
   "layer.missing": "Tidak terbaca: {0}",
   "layer.added": "Layer footprint: {0} poligon, {1} dilewati.",
-  "layer.failed": "Layer {0} tidak terbaca: {1}"
+  "layer.failed": "Layer {0} tidak terbaca: {1}",
+  "toolbar.section": "Potongan",
+  "view.section_active": "Potongan aktif",
+  "view.section_flip": "Balik potongan",
+  "view.section_delete": "Hapus potongan",
+  "tool.hint.section_place": "Klik face untuk bidang potong yang sejajar, atau tanah kosong untuk bidang datar.",
+  "tool.hint.section_hold": "Gerakkan bidang lalu klik, atau ketik jarak. Esc membatalkan.",
+  "tool.hint.section_placed": "Klik pegangan untuk menggeser bidang, atau ketik jarak. Esc melepas, klik berikutnya membuat bidang baru.",
+  "error.section_place_first": "letakkan bidang potong dulu",
+  "error.section_distance": "ketik satu jarak"
 }

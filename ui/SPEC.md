@@ -71,6 +71,8 @@ Shell aplikasi desktop F0. Membuka `.hew` atau proyek `.wangun`, menampilkannya 
 - **LOD:** untuk grup bangunan atau solid yang terpilih, Info entitas memuat baris **LOD 1 2 3** (yang ada aktif, yang tampil ditandai) dan tombol **Buat LOD lebih rendah**; setelah dibuat, grup bangunannya terpilih (grup yang dipilih tetap terpilih). Menu Tampilan (native dan egui): Tampilkan LOD 1, 2, 3, tertinggi untuk semua bangunan (`Action::ShowLod`, 0 = tertinggi); pilihan dilepas. Hasil di status bar, penolakan sebagai pesan.
 - **Bukaan terpilih:** klik Pilih pada face belakang memilih jendela atau pintu. Delete dan menu Hapus pilihan memanggil `remove_opening` (penolakan menampilkan pesan dan pilihan tetap); Grup dan Tag tidak berlaku. Info entitas memuat jenis, lebar, tinggi, ambang, dan kedalaman dalam satuan yang dipakai, hanya baca. Pindah ke Move membawa pilihan itu.
 
+- Bidang potong: tool **Potongan** (menu Tools dan toolbar grup View) menggambar bidang sebagai garis tepi seukuran model dengan pegangan, hanya selama tool aktif. Menu View: **Potongan aktif** (centang), **Balik potongan**, **Hapus potongan**, kelabu tanpa bidang. Mengubah bidang menandai proyek belum disimpan, bukan langkah undo. Pada gaya Wireframe garis potong digambar sebagai garis.
+
 ## Struktur
 - `camera.rs`: `Orbit`, logika kamera murni `f64`, dengan test unit tanpa GPU (jarak mata, batas pitch, pan mengikuti kursor, sinar lewat pikselnya, batas zoom, fit).
 - `theme.rs`: tabel warna per tema dan pilihan tema yang disimpan.

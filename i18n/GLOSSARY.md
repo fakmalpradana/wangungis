@@ -17,6 +17,7 @@ Urutan kolom: id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de 
 
 | id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de | ru | tr | vi | th | hi |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| bidang potong | section plane | 剖切面 | 剖切面 | 断面 | 단면 | مستوى القطع | plano de sección | plano de corte | plan de coupe | Schnittebene | секущая плоскость | kesit düzlemi | mặt phẳng cắt | ระนาบตัด | सेक्शन तल |
 | face | face | 面 | 面 | 面 | 면 | وجه | cara | face | face | Fläche | грань | yüz | mặt | หน้า | फलक |
 | tepi | edge | 边 | 邊 | エッジ | 모서리 | حافة | arista | aresta | arête | Kante | ребро | kenar | cạnh | ขอบ | किनारा |
 | titik ujung | endpoint | 端点 | 端點 | 端点 | 끝점 | نقطة طرفية | extremo | extremidade | extrémité | Endpunkt | конечная точка | uç nokta | điểm đầu mút | จุดปลาย | अंत बिंदु |

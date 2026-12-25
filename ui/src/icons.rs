@@ -130,6 +130,7 @@ pub enum Icon {
     Paint,
     CloudSlice,
     CloudMove,
+    Section,
     Eraser,
     // Actions.
     Undo,
@@ -152,7 +153,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 38] = [
+    pub const ALL: [Icon; 39] = [
         Icon::Select,
         Icon::Line,
         Icon::Rectangle,
@@ -175,6 +176,7 @@ impl Icon {
         Icon::Paint,
         Icon::CloudSlice,
         Icon::CloudMove,
+        Icon::Section,
         Icon::Eraser,
         Icon::Undo,
         Icon::Redo,
@@ -404,6 +406,16 @@ impl Icon {
                         dot(8.5, 16.5),
                         rect(6.0, 6.0, 12.0, 12.0).accent().dash(2.5, 2.0),
                         rect(10.8, 4.8, 2.4, 2.4).fill(),
+                    ]
+                }
+            }
+            // A block, faded above the plane that runs through it.
+            Icon::Section => {
+                const {
+                    &[
+                        path("M6 10V4h12v6").op(0.35),
+                        path("M6 14v6h12v-6"),
+                        path("M2 14l5-4h15l-5 4z").accent(),
                     ]
                 }
             }

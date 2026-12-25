@@ -20,7 +20,7 @@ use crate::vcb::{self, Unit, Vcb};
 use crate::{
     Aperture, BooleanOp, EditError, FacadeSpec, GUIDE_REACH_M, HalfSpace, Hit, Leaf, Movable,
     OpeningKind, OpeningRef, OpeningSpec, Paint, Panes, Part, PartKind, PartPlace, PartRef,
-    RoofKind, Scene, Section, mirroring_about,
+    RoofKind, Scene, Section, SectionPlane, mirroring_about,
 };
 
 /// Smallest length (m) a gesture counts as: below it a click means nothing.
@@ -206,6 +206,16 @@ enum State {
         shown: Option<Slice>,
         /// The last eye, to size the grips the same on screen.
         eye: Option<Point3>,
+    },
+    /// Places the section plane, and slides it by the handle on its point.
+    Section {
+        /// The side being slid: the plane to go back to on Esc.
+        holding: Option<SectionPlane>,
+        /// Esc let go of the placed plane: the next click places another.
+        again: bool,
+        /// The placed plane, as the scene had it last.
+        shown: Option<SectionPlane>,
+        lines: Vec<(Point3, Point3)>,
     },
     Select {
         selected: Option<Target>,
@@ -1068,6 +1078,113 @@ fn pull_side(scene: &mut Scene, ray: PickRay, aperture: Aperture, grip: Grip) ->
     hit
 }
 
+/// `from` slid `d` meters along its normal.
+fn moved(from: SectionPlane, d: f64) -> SectionPlane {
+    SectionPlane {
+        point: std::array::from_fn(|k| from.point[k] + from.normal[k] * d),
+        ..from
+    }
+}
+
+/// Slides the held plane to the cursor: to the distance of a point it snaps to,
+/// else to where the ray passes the normal through the handle.
+fn slide(
+    scene: &mut Scene,
+    ray: PickRay,
+    aperture: Aperture,
+    before: SectionPlane,
+) -> Result<Option<Hit>, EditError> {
+    let [x, y, z] = before.point;
+    let [i, j, k] = before.normal;
+    let (at, along) = (Point3::new(x, y, z), Vec3::new(i, j, k));
+    let hit = scene.snap_whole(&query(ray, aperture)).filter(point_snap);
+    let d = match &hit {
+        Some(h) => Some((h.snap.position - at).dot(along)),
+        None => along_line(&ray, at, along),
+    };
+    if let Some(d) = d {
+        scene.set_section(Some(moved(before, d)))?;
+    }
+    Ok(hit)
+}
+
+/// The plane a click would place: parallel to the face under the cursor, through
+/// the point there, else level through what is on the ground. It removes the
+/// side that faces the user.
+fn plane_at(
+    scene: &mut Scene,
+    ray: PickRay,
+    aperture: Aperture,
+) -> (Option<SectionPlane>, Option<Hit>) {
+    let Ok(dir) = ray.direction.normalized() else {
+        return (None, None);
+    };
+    let hit = scene.snap(&query(ray, aperture));
+    let face = scene.pick_face(&ray);
+    let on_face = face.and_then(|f| {
+        let p = ray.origin + dir * f.depth;
+        Some((p, scene.face_normal(&f, p)?))
+    });
+    let corner = hit
+        .as_ref()
+        .filter(|h| point_snap(h))
+        .map(|h| h.snap.position);
+    let found = match on_face {
+        Some((p, n)) => Some((
+            corner
+                .filter(|c| (*c - p).dot(n).abs() <= 1e-6)
+                .unwrap_or(p),
+            n,
+        )),
+        None => corner
+            .or_else(|| ray_on_plane(&ray, &ground()))
+            .map(|p| (p, Vec3::new(0.0, 0.0, 1.0))),
+    };
+    let plane = found.map(|(p, n)| {
+        let n = if n.dot(dir) > 0.0 { -n } else { n };
+        SectionPlane {
+            point: [p.x, p.y, p.z],
+            normal: [n.x, n.y, n.z],
+            active: true,
+        }
+    });
+    (plane, hit)
+}
+
+/// The plane as drawn: a square as wide as the model, and the handle.
+fn plane_lines(scene: &mut Scene, s: SectionPlane, aperture: Aperture) -> Vec<(Point3, Point3)> {
+    let [x, y, z] = s.point;
+    let [i, j, k] = s.normal;
+    let (at, n) = (Point3::new(x, y, z), Vec3::new(i, j, k));
+    let (lo, hi) = scene
+        .model_bounds()
+        .unwrap_or(([x - 5.0, y - 5.0, z - 5.0], [x + 5.0, y + 5.0, z + 5.0]));
+    let mid = Point3::new(
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    );
+    let mid = mid - n * (mid - at).dot(n);
+    let diag = (hi[0] - lo[0]).hypot(hi[1] - lo[1]).hypot(hi[2] - lo[2]);
+    let half = (diag / 2.0).max(1.0);
+    let aux = if n.z.abs() < 0.9 {
+        Vec3::new(0.0, 0.0, 1.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let u = aux
+        .cross(n)
+        .normalized()
+        .unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+    let v = n.cross(u);
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(a, b)| mid + u * (a * half) + v * (b * half));
+    let mut lines: Vec<_> = (0..4).map(|c| (corners[c], corners[(c + 1) % 4])).collect();
+    let r = aperture.at(diag.max(1.0)) * 0.8;
+    lines.extend([u, v, n].map(|a| (at - a * r, at + a * r)));
+    lines
+}
+
 /// A corner of the box in plan: where a snap landed, or where the ray meets the
 /// level `z`.
 fn corner_at(ray: &PickRay, hit: Option<&Hit>, z: f64) -> Option<Point3> {
@@ -1675,6 +1792,18 @@ impl Tool {
         )
     }
 
+    pub fn section(aperture: impl Into<Aperture>) -> Self {
+        Self::with(
+            State::Section {
+                holding: None,
+                again: false,
+                shown: None,
+                lines: Vec::new(),
+            },
+            aperture,
+        )
+    }
+
     pub fn push_pull(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::PushPull {
@@ -2075,6 +2204,15 @@ impl Tool {
             } => t("tool.hint.cloud_slice_hold"),
             State::CloudSlice { shown: Some(_), .. } => t("tool.hint.cloud_slice_shown"),
             State::CloudSlice { .. } => t("tool.hint.cloud_slice_first"),
+            State::Section {
+                holding: Some(_), ..
+            } => t("tool.hint.section_hold"),
+            State::Section {
+                shown: Some(_),
+                again: false,
+                ..
+            } => t("tool.hint.section_placed"),
+            State::Section { .. } => t("tool.hint.section_place"),
             State::PushPull {
                 armed: None,
                 keep: true,
@@ -2188,6 +2326,12 @@ impl Tool {
         match &self.state {
             State::CloudMove { moving, .. } => moving.is_some(),
             State::CloudSlice { first, holding, .. } => first.is_some() || holding.is_some(),
+            State::Section {
+                holding,
+                again,
+                shown,
+                ..
+            } => holding.is_some() || (shown.is_some() && !again),
             State::Select {
                 selected,
                 nodes,
@@ -2232,6 +2376,7 @@ impl Tool {
         *self = match self.state {
             State::CloudMove { .. } => Self::cloud_move(aperture),
             State::CloudSlice { .. } => Self::cloud_slice(aperture),
+            State::Section { .. } => Self::section(aperture),
             State::Select { .. } => Self::select(aperture),
             State::Line { .. } => Self::line(aperture),
             State::Rectangle { .. } => Self::rectangle(aperture),
@@ -2448,6 +2593,23 @@ impl Tool {
                 scene.clouds.set_offset(m.id, m.from);
                 scene.clouds.moving = None;
             }
+            if let State::Section {
+                holding,
+                again,
+                lines,
+                ..
+            } = &mut self.state
+            {
+                // Put a slid plane back; else let go of the placed one.
+                match holding.take() {
+                    Some(before) => scene.set_section(Some(before))?,
+                    None => *again = true,
+                }
+                lines.clear();
+                self.preview.snap = None;
+                self.refresh_lines();
+                return Ok(());
+            }
             self.reset();
             return Ok(());
         }
@@ -2456,6 +2618,7 @@ impl Tool {
         let done = match &self.state {
             State::CloudMove { .. } => self.handle_cloud_move(scene, input),
             State::CloudSlice { .. } => self.handle_cloud_slice(scene, input),
+            State::Section { .. } => self.handle_section(scene, input),
             State::Select { .. } => self.handle_select(scene, input),
             State::Line { .. } => self.handle_line(scene, input),
             State::Rectangle { .. } => self.handle_rectangle(scene, input),
@@ -4203,6 +4366,69 @@ impl Tool {
         Ok(())
     }
 
+    fn handle_section(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let unit = self.unit;
+        let State::Section {
+            holding,
+            again,
+            shown,
+            lines,
+        } = &mut self.state
+        else {
+            unreachable!("dispatched on state")
+        };
+        let placed = scene.project().section().filter(|s| s.active);
+        let mut preview = None;
+        match input {
+            Input::Hover(ray) => {
+                self.preview.snap = None;
+                if let Some(before) = *holding {
+                    self.preview.snap = slide(scene, ray, aperture, before)?;
+                } else if placed.is_none() || *again {
+                    (preview, self.preview.snap) = plane_at(scene, ray, aperture);
+                }
+            }
+            Input::Click(ray) | Input::ClickAdd(ray) => {
+                if let Some(before) = holding.take() {
+                    slide(scene, ray, aperture, before)?;
+                } else if placed.is_none() || *again {
+                    if let Some(plane) = plane_at(scene, ray, aperture).0 {
+                        scene.set_section(Some(plane))?;
+                        *again = false;
+                    }
+                } else if let Some(s) = placed
+                    && let Ok(dir) = ray.direction.normalized()
+                {
+                    let [x, y, z] = s.point;
+                    let reach = Aperture {
+                        size: aperture.size * 2.0,
+                        ..aperture
+                    };
+                    if reach.off(ray.origin, dir, Point3::new(x, y, z)).is_some() {
+                        *holding = Some(s);
+                    }
+                }
+            }
+            Input::Typed(text) => {
+                let Some(from) = holding.or(placed.filter(|_| !*again)) else {
+                    return Err(needs("error.section_place_first"));
+                };
+                let Some(Vcb::One(d)) = vcb::parse_in(&text, unit) else {
+                    return Err(needs("error.section_distance"));
+                };
+                scene.set_section(Some(moved(from, d)))?;
+                *holding = None;
+            }
+            Input::LockAxis(_) | Input::LockNormal | Input::Cancel | Input::ToggleCopy => {}
+        }
+        *shown = scene.project().section().filter(|s| s.active);
+        // A candidate, else the placed plane with its handle.
+        let drawn = preview.or(shown.filter(|_| !*again || holding.is_some()));
+        *lines = drawn.map_or_else(Vec::new, |s| plane_lines(scene, s, aperture));
+        Ok(())
+    }
+
     fn handle_push_pull(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
         let aperture = self.aperture;
         let State::PushPull {
@@ -4421,6 +4647,7 @@ impl Tool {
                 lines
             }
             State::CloudSlice { .. } => Vec::new(),
+            State::Section { lines, .. } => lines.clone(),
             State::Select { outline, .. } => outline.clone(),
             State::Line { chain } => chain
                 .iter()

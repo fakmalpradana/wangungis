@@ -678,5 +678,14 @@
   "layer.remove_tip": "Só do projeto. O arquivo de pegadas não é apagado.",
   "layer.missing": "Não lido: {0}",
   "layer.added": "Camada de pegadas: {0} polígonos, {1} ignorados.",
-  "layer.failed": "Não é possível ler a camada {0}: {1}"
+  "layer.failed": "Não é possível ler a camada {0}: {1}",
+  "toolbar.section": "Corte",
+  "view.section_active": "Corte ativo",
+  "view.section_flip": "Inverter corte",
+  "view.section_delete": "Excluir corte",
+  "tool.hint.section_place": "Clique em uma face para um plano de corte paralelo, ou no chão vazio para um horizontal.",
+  "tool.hint.section_hold": "Mova o plano e clique, ou digite uma distância. Esc cancela.",
+  "tool.hint.section_placed": "Clique na alça para deslizar o plano, ou digite uma distância. Esc solta; o próximo clique coloca um novo.",
+  "error.section_place_first": "coloque primeiro um plano de corte",
+  "error.section_distance": "digite uma única distância"
 }
