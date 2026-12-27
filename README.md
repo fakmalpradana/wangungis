@@ -22,7 +22,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 - Line, Rectangle, Circle, Polygon, Arc
 - Push/Pull (including several objects at once, snapping to existing heights, and a "new solid" mode), Offset, Move, Rotate, Scale, Mirror (flip or mirrored copy across a red, green or blue plane), Eraser, Follow Me
 - Copy while moving or rotating, with typed copy counts (`x5`, `/5`)
-- Guide lines from the tape tool
+- Guide lines from the tape tool and the protractor (angles in degrees or as a slope)
 
 **Groups, components, tags, outliner, paint**
 - Groups and components (copies of a component share geometry), editable in place

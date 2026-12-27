@@ -124,6 +124,7 @@ pub enum Icon {
     Parts,
     Boolean,
     Tape,
+    Protractor,
     Move,
     Rotate,
     Scale,
@@ -154,7 +155,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 40] = [
+    pub const ALL: [Icon; 41] = [
         Icon::Select,
         Icon::Line,
         Icon::Rectangle,
@@ -171,6 +172,7 @@ impl Icon {
         Icon::Parts,
         Icon::Boolean,
         Icon::Tape,
+        Icon::Protractor,
         Icon::Move,
         Icon::Rotate,
         Icon::Scale,
@@ -352,6 +354,16 @@ impl Icon {
                     &[
                         path("M4 7v10M20 7v10"),
                         path("M5 12h14M8 9.5 5.5 12 8 14.5M16 9.5 18.5 12 16 14.5").accent(),
+                    ]
+                }
+            }
+            Icon::Protractor => {
+                const {
+                    &[
+                        path("M3 18a9 9 0 0 1 18 0Z"),
+                        circle(12.0, 18.0, 1.6).solid(),
+                        path("M12 18 18.5 8.5").accent(),
+                        path("M12 9v2M5.6 11.6 7 13").op(0.5),
                     ]
                 }
             }

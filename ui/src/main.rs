@@ -123,7 +123,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 25] = [
+const TOOLS: [(&str, Icon, ToolMaker); 26] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -136,6 +136,7 @@ const TOOLS: [(&str, Icon, ToolMaker); 25] = [
     ("toolbar.roof", Icon::Roof, Tool::roof),
     ("toolbar.boolean", Icon::Boolean, Tool::boolean),
     ("toolbar.tape", Icon::Tape, Tool::tape),
+    ("toolbar.protractor", Icon::Protractor, Tool::protractor),
     ("toolbar.move", Icon::Move, Tool::move_tool),
     ("toolbar.rotate", Icon::Rotate, Tool::rotate),
     ("toolbar.scale", Icon::Scale, Tool::scale),
@@ -2375,6 +2376,7 @@ impl App {
             K::A if self.typed.is_empty() => self.switch_tool(Tool::arc),
             K::F if self.typed.is_empty() => self.switch_tool(Tool::offset),
             K::T if self.typed.is_empty() => self.switch_tool(Tool::tape),
+            K::D if self.typed.is_empty() => self.switch_tool(Tool::protractor),
             _ => {}
         }
     }
@@ -2667,7 +2669,7 @@ fn snap_label(kind: SnapKind) -> &'static str {
 fn typed_accepts(typed: &str, ch: char) -> bool {
     match ch {
         '0'..='9' | '.' | ',' | ';' | '-' | '+' | 'x' | 'X' | '*' | '/' => true,
-        'm' | 'M' | 'c' | 'C' | 'f' | 'F' | 't' | 'T' | 's' | 'S' | 'd' | 'D' | '°' | ' ' => {
+        'm' | 'M' | 'c' | 'C' | 'f' | 'F' | 't' | 'T' | 's' | 'S' | 'd' | 'D' | '°' | ':' | ' ' => {
             !typed.is_empty()
         }
         _ => false,
@@ -3201,6 +3203,10 @@ impl App {
                 ui.separator();
                 if let Some(m) = self.tool.measure() {
                     ui.label(tf("status.distance", &[&self.unit.format(m)]));
+                    ui.separator();
+                }
+                if let Some(a) = self.tool.angle() {
+                    ui.label(tf("status.angle", &[&format!("{a:.2}")]));
                     ui.separator();
                 }
                 if self.tool.copying() {
@@ -4466,6 +4472,7 @@ mod tests {
         assert!(typed_accepts("5", 'x') && typed_accepts("250", 'c') && typed_accepts("5", ' '));
         assert!(!typed_accepts("5", 'l') && !typed_accepts("", 'p'));
         assert!(typed_accepts("10", 'f') && typed_accepts("10f", 't'));
+        assert!(typed_accepts("1", ':') && !typed_accepts("", ':'));
         assert!(!typed_accepts("", 'f') && !typed_accepts("", 't'));
     }
 
