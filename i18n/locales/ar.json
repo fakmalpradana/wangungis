@@ -61,7 +61,7 @@
   "error.object_missing": "الكائن مفقود",
   "error.tag_empty": "اسم الوسم فارغ",
   "error.object_no_contents": "الكائن العادي لا يحتوي على محتويات",
-  "error.draw_across_group": "الرسم على مستوى يحمل رسماً على الجانب الآخر من حدود مجموعة",
+  "error.erase_across_group": "محو حافة مجسم على مستوى يحمل رسماً على الجانب الآخر من حدود مجموعة",
   "error.empty_drawing": "الرسم فارغ",
   "error.follow_face_only": "Follow Me على أي شيء غير الوجه",
   "error.not_group_or_component": "العنصر المحدد ليس مجموعة ولا مكوّناً",

@@ -61,7 +61,7 @@
   "error.object_missing": "缺少对象",
   "error.tag_empty": "标签名称为空",
   "error.object_no_contents": "普通对象没有内容",
-  "error.draw_across_group": "在跨组边界的平面上绘制，而该平面另一侧已有图形",
+  "error.erase_across_group": "在跨组边界另一侧已有图形的平面上删除实体的边",
   "error.empty_drawing": "图形为空",
   "error.follow_face_only": "对非面对象使用 Follow Me",
   "error.not_group_or_component": "所选内容不是组或组件",

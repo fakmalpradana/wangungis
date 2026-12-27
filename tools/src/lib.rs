@@ -338,6 +338,71 @@ fn planes_coincide(p: &Plane, q: &Plane) -> bool {
         && q.signed_distance(anchor).abs() <= kernel::tol::PLANE_DIST
 }
 
+/// The smallest region of `sk` holding `at`.
+fn smallest_region(
+    sk: &kernel::Sketch,
+    at: Point3,
+) -> Result<Option<SketchRegionId>, kernel::SketchError> {
+    let mut best = None;
+    for (id, r) in sk.regions().iter() {
+        if !r.faceless && sk.region_contains_point(id, at)? {
+            let area = sk.region_area(id)?;
+            if best.is_none_or(|(_, b)| area < b) {
+                best = Some((id, area));
+            }
+        }
+    }
+    Ok(best.map(|(id, _)| id))
+}
+
+/// The smallest solid face on `plane` holding `at`: its area, and its rings
+/// drawn aside with the region of them that is the face. A hole is not the face.
+fn face_at(
+    doc: &Document,
+    plane: Plane,
+    at: Point3,
+) -> Result<Option<(f64, kernel::Sketch, SketchRegionId)>, kernel::SketchError> {
+    let mut best: Option<(f64, kernel::Sketch, SketchRegionId)> = None;
+    for object in drawable(doc, plane)
+        .into_iter()
+        .filter_map(|o| doc.object(o))
+    {
+        'faces: for face in object.faces().values() {
+            if !planes_coincide(&plane, &face.plane) {
+                continue;
+            }
+            let ring = |l| -> Result<kernel::Sketch, kernel::SketchError> {
+                let p: Vec<Point3> = object.loop_positions(l).collect();
+                let mut sk = kernel::Sketch::on_plane(plane);
+                for k in 0..p.len() {
+                    sk.add_segment(p[k], p[(k + 1) % p.len()])?;
+                }
+                Ok(sk)
+            };
+            for &hole in &face.inner_loops {
+                if smallest_region(&ring(hole)?, at)?.is_some() {
+                    continue 'faces;
+                }
+            }
+            let mut sk = ring(face.outer_loop)?;
+            for &hole in &face.inner_loops {
+                let p: Vec<Point3> = object.loop_positions(hole).collect();
+                for k in 0..p.len() {
+                    sk.add_segment(p[k], p[(k + 1) % p.len()])?;
+                }
+            }
+            let Some(region) = smallest_region(&sk, at)? else {
+                continue;
+            };
+            let area = sk.region_area(region)?;
+            if best.as_ref().is_none_or(|b| area < b.0) {
+                best = Some((area, sk, region));
+            }
+        }
+    }
+    Ok(best)
+}
+
 /// The tile-local ends of the edge `snap` names. `at`, on that edge, tells the
 /// placements of a component apart.
 fn edge_ends(doc: &Document, snap: &Snap, at: Point3) -> Option<(Point3, Point3)> {
@@ -370,6 +435,18 @@ fn on_segment(p: Point3, a: Point3, b: Point3) -> bool {
     let (u, v) = (b - a, p - a);
     let t = (v.dot(u) / u.dot(u)).clamp(0.0, 1.0);
     (v - u * t).length() <= IN_PLANE
+}
+
+/// Two segments of `plane` share a point: an end of one lies on the other, or
+/// they cross.
+// ponytail: plain floats for the crossing; near-parallel is caught by the ends.
+fn segments_touch(plane: Plane, (a, b): (Point3, Point3), (c, d): (Point3, Point3)) -> bool {
+    let side = |p: Point3, q: Point3, r: Point3| (q - p).cross(r - p).dot(plane.normal());
+    on_segment(a, c, d)
+        || on_segment(b, c, d)
+        || on_segment(c, a, b)
+        || on_segment(d, a, b)
+        || (side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0)
 }
 
 /// Refuses tile-local points of `key` past the tile or project bound.
@@ -2471,30 +2548,74 @@ impl Scene {
             } else if doc.session_stack().is_empty() {
                 doc.sketch_owner_group(sketch).is_none()
             } else {
+                // Not a group's inside the open one: that is across a boundary too.
                 self.open_sketches.contains(&sketch)
+                    && doc
+                        .sketch_owner_group(sketch)
+                        .is_none_or(|g| doc.group_session_group() == Some(g))
             }
         })
     }
 
-    /// Hew's drafting merges every sketch on a plane into one, a group's own among
-    /// them, and closing a session folds in only sketches it created. So a drawing
-    /// on a plane that holds one out of scope would land on the wrong side of the
-    /// group, and could change it. Refused.
-    // ponytail: a separate sketch on that plane, if this gets in the way.
-    fn check_open_plane(&self, key: TileKey, plane: Plane) -> Result<(), EditError> {
+    /// Whether Hew's drafting on `plane` would take in drawing of another scope.
+    /// It merges every sketch on a plane into one, a group's own among them, and
+    /// closing a session folds in only sketches it created, so such a draft could
+    /// change the other side. Editing there goes through one drawing alone.
+    fn mixed(&self, key: TileKey, plane: Plane) -> bool {
         let Some(doc) = self.project.tiles.get(&key) else {
-            return Ok(());
+            return false;
         };
-        let taken = doc.visible_sketch_ids().into_iter().any(|id| {
+        doc.sketch_ids().into_iter().any(|id| {
             !self.sketch_editable(key, id)
+                && doc.sketch_owner_object(id).is_none()
+                && doc.draft_scope_holds_sketch(id)
                 && doc
                     .sketch(id)
-                    .is_some_and(|sk| planes_coincide(&plane, &sk.plane()))
+                    .is_some_and(|sk| !sk.detached() && planes_coincide(&plane, &sk.plane()))
+        })
+    }
+
+    /// The open scope's separate (Hew "detached") drawings on `plane`. Found in
+    /// the document each time, so it follows undo, delete and grouping.
+    fn separate_on(&self, key: TileKey, plane: Plane) -> Vec<SketchId> {
+        let Some(doc) = self.project.tiles.get(&key) else {
+            return Vec::new();
+        };
+        let mut out = doc.visible_sketch_ids();
+        out.retain(|&id| {
+            self.sketch_editable(key, id)
+                && doc
+                    .sketch(id)
+                    .is_some_and(|sk| sk.detached() && planes_coincide(&plane, &sk.plane()))
         });
-        if taken {
-            return Err(EditError::Unsupported("error.draw_across_group"));
+        out
+    }
+
+    /// Edits the drawing `sketch` alone: no other drawing or solid on its plane
+    /// takes part. `false` when nothing changed, and then Hew records no step.
+    fn edit_sketch(
+        doc: &mut Document,
+        sketch: SketchId,
+        edit: impl FnOnce(&mut kernel::Sketch) -> Result<(), kernel::SketchError>,
+    ) -> Result<bool, kernel::DocumentError> {
+        doc.begin_sketch_gesture(sketch)?;
+        let done = doc
+            .sketch_mut(sketch)
+            .ok_or(kernel::DocumentError::UnknownSketch)
+            .and_then(|sk| {
+                // All or nothing: a refused edit must not leave half of itself.
+                let mut work = sk.clone();
+                edit(&mut work).map_err(kernel::DocumentError::Sketch)?;
+                *sk = work;
+                Ok(())
+            });
+        match done {
+            Ok(()) => Ok(!doc.end_sketch_gesture(sketch)?.sketches_touched.is_empty()),
+            Err(e) => {
+                doc.cancel_sketch_gesture();
+                Err(e)
+            }
         }
-        Ok(())
     }
 
     fn check_sketch(&self, key: TileKey, sketch: SketchId) -> Result<(), EditError> {
@@ -2683,7 +2804,7 @@ impl Scene {
             local.push((offset(*a, c), offset(*b, c)));
         }
         let plane = shifted_plane(plane, c).map_err(kernel_err)?;
-        self.run_draft(key, plane, "draw", |sk| {
+        self.run_draft(key, plane, "draw", &local, |sk| {
             let mut closed = false;
             for (a, b) in &local {
                 closed |= !sk.add_segment(*a, *b)?.regions_created.is_empty();
@@ -2693,24 +2814,43 @@ impl Scene {
     }
 
     /// One draft on tile `key` as one undo step. `plane` is tile-local; `edit`
-    /// answers whether a region closed.
+    /// answers whether a region closed. `lines` are what it draws. Where
+    /// the plane also holds another scope's drawing ([`Scene::mixed`]), or the
+    /// new lines meet a separate drawing, the draft is that drawing alone.
     fn run_draft(
         &mut self,
         key: TileKey,
         plane: Plane,
         label: &str,
+        lines: &[(Point3, Point3)],
         edit: impl FnOnce(&mut kernel::Sketch) -> Result<bool, kernel::SketchError>,
     ) -> Result<Drawn, EditError> {
         let existed = self.project.tiles.contains_key(&key);
         self.check_tile(key)?;
-        self.check_open_plane(key, plane)?;
+        let mixed = self.mixed(key, plane);
+        let separate = self.separate_on(key, plane);
+        let met = separate.iter().copied().find(|&id| {
+            let sk = self.project.tiles[&key].sketch(id).expect("just listed");
+            sk.edges().values().any(|e| {
+                let (a, b) = (sk.vertices()[e.from].position, sk.vertices()[e.to].position);
+                lines.iter().any(|&l| segments_touch(plane, l, (a, b)))
+            })
+        });
+        let own = met.or_else(|| separate.first().copied().filter(|_| mixed));
         let doc = self.project.tile_mut(key)?;
-        let objects = drawable(doc, plane);
         let mut closed = false;
-        let drafted = doc.draft(plane, None, &objects, label, |sk| {
+        let run = |sk: &mut kernel::Sketch| {
             closed = edit(sk)?;
             Ok(())
-        });
+        };
+        let drafted = match own {
+            Some(id) => doc.draft_detached(id, label, run),
+            None if mixed => doc.draft_detached_new(plane, None, label, run),
+            None => {
+                let objects = drawable(doc, plane);
+                doc.draft(plane, None, &objects, label, run)
+            }
+        };
         let report = match drafted {
             Ok((report, _)) => report,
             Err(e) => {
@@ -2764,11 +2904,12 @@ impl Scene {
             center: offset(center, c),
             radius,
         };
-        self.run_draft(tile, plane, "curve", |sk| {
+        let n = local.len();
+        let spans = if closed { n } else { n.saturating_sub(1) };
+        let chords: Vec<_> = (0..spans).map(|k| (local[k], local[(k + 1) % n])).collect();
+        self.run_draft(tile, plane, "curve", &chords, |sk| {
             sk.begin_curve_with_kind(geom, kind)?;
             let mut made = false;
-            let n = local.len();
-            let spans = if closed { n } else { n.saturating_sub(1) };
             let mut result = Ok(());
             for k in 0..spans {
                 match sk.add_segment(local[k], local[(k + 1) % n]) {
@@ -2798,17 +2939,81 @@ impl Scene {
         let plane = shifted_plane(plane, c).map_err(kernel_err)?;
         let at = offset(at, c);
         let at = at - plane.normal() * plane.signed_distance(at);
-        self.run_draft(tile, plane, "offset", |sk| {
-            let mut best = None;
-            for (id, r) in sk.regions().iter() {
-                if !r.faceless && sk.region_contains_point(id, at)? {
-                    let area = sk.region_area(id)?;
-                    if best.is_none_or(|(_, b)| area < b) {
-                        best = Some((id, area));
-                    }
+        self.check_tile(tile)?;
+        let separate = self.separate_on(tile, plane);
+        let mixed = self.mixed(tile, plane);
+        // Without a drawing of its own to mind, the plane draft below does it.
+        if let Some(doc) = self
+            .project
+            .tiles
+            .get(&tile)
+            .filter(|_| mixed || !separate.is_empty())
+        {
+            // The smallest shape holding `at` is offset, whichever drawing or
+            // solid face it belongs to.
+            let mut own = doc.visible_sketch_ids();
+            own.retain(|&id| self.sketch_editable(tile, id));
+            let mut drawn: Option<(f64, SketchId)> = None;
+            for id in own {
+                let Some(sk) = doc.sketch(id) else { continue };
+                if !planes_coincide(&plane, &sk.plane()) {
+                    continue;
+                }
+                let Some(region) = smallest_region(sk, at).map_err(kernel_err)? else {
+                    continue;
+                };
+                let area = sk.region_area(region).map_err(kernel_err)?;
+                if drawn.is_none_or(|(best, _)| area < best) {
+                    drawn = Some((area, id));
                 }
             }
-            let (region, _) = best.ok_or(kernel::SketchError::UnknownRegion)?;
+            let face = face_at(doc, plane, at).map_err(kernel_err)?;
+            let drawn = drawn.filter(|d| face.as_ref().is_none_or(|f| d.0 <= f.0));
+            // Alone when a plane draft would not take that drawing in, or would
+            // take another scope's in too.
+            if let Some((_, id)) = drawn.filter(|d| mixed || separate.contains(&d.1)) {
+                let doc = self.project.tile_mut(tile)?;
+                let changed = Self::edit_sketch(doc, id, |sk| {
+                    let region =
+                        smallest_region(sk, at)?.ok_or(kernel::SketchError::UnknownRegion)?;
+                    sk.offset_region(region, distance).map(|_| ())
+                })
+                .map_err(kernel_err)?;
+                if changed {
+                    self.record(tile);
+                }
+                return Ok(Drawn {
+                    tile,
+                    sketch: Some(id),
+                    closed: true,
+                });
+            }
+            if mixed {
+                // A solid's face: the ring is worked out aside and drawn apart.
+                let (_, mut aside, region) = face
+                    .ok_or(kernel::SketchError::UnknownRegion)
+                    .map_err(kernel_err)?;
+                let added = aside.offset_region(region, distance).map_err(kernel_err)?;
+                let ring: Vec<(Point3, Point3)> = added
+                    .new_edges
+                    .iter()
+                    .filter_map(|&e| aside.edges().get(e))
+                    .map(|e| {
+                        let v = aside.vertices();
+                        (v[e.from].position, v[e.to].position)
+                    })
+                    .collect();
+                return self.run_draft(tile, plane, "offset", &ring, |sk| {
+                    let mut made = false;
+                    for (a, b) in &ring {
+                        made |= !sk.add_segment(*a, *b)?.regions_created.is_empty();
+                    }
+                    Ok(made)
+                });
+            }
+        }
+        self.run_draft(tile, plane, "offset", &[], |sk| {
+            let region = smallest_region(sk, at)?.ok_or(kernel::SketchError::UnknownRegion)?;
             sk.offset_region(region, distance)?;
             Ok(true)
         })
@@ -3041,33 +3246,80 @@ impl Scene {
             }
             Erasable::Line { tile, plane, a, b } => {
                 self.check_tile(*tile)?;
-                self.check_open_plane(*tile, *plane)?;
-                let doc = self.project.tile_mut(*tile)?;
-                let objects = drawable(doc, *plane);
-                let (report, _) = doc
-                    .draft(*plane, None, &objects, "erase", |sk| {
-                        // Drafting may have split it where other drawing meets it.
-                        let on = |p: Point3| on_segment(p, *a, *b);
-                        let pieces: Vec<_> = sk
-                            .edges()
-                            .iter()
-                            .filter(|(_, e)| {
-                                let (p, q) =
-                                    (sk.vertices()[e.from].position, sk.vertices()[e.to].position);
-                                on(p) && on(q)
-                            })
-                            .map(|(id, _)| id)
-                            .collect();
-                        for piece in pieces {
-                            sk.remove_edge(piece)?;
-                        }
-                        Ok(())
-                    })
-                    .map_err(kernel_err)?;
-                if !report.objects.is_empty() || !report.sketches.is_empty() {
-                    self.record(*tile);
+                self.erase_line(*tile, *plane, *a, *b)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn erase_line(
+        &mut self,
+        tile: TileKey,
+        plane: Plane,
+        a: Point3,
+        b: Point3,
+    ) -> Result<(), EditError> {
+        // Drafting may have split it where other drawing meets it.
+        let pieces = |sk: &kernel::Sketch| -> Vec<kernel::SketchEdgeId> {
+            let on = |p: Point3| on_segment(p, a, b);
+            sk.edges()
+                .iter()
+                .filter(|(_, e)| {
+                    let (p, q) = (sk.vertices()[e.from].position, sk.vertices()[e.to].position);
+                    on(p) && on(q)
+                })
+                .map(|(id, _)| id)
+                .collect()
+        };
+        let remove = |sk: &mut kernel::Sketch| {
+            for piece in pieces(sk) {
+                sk.remove_edge(piece)?;
+            }
+            Ok(())
+        };
+        let mixed = self.mixed(tile, plane);
+        let separate = self.separate_on(tile, plane);
+        let Some(doc) = self.project.tiles.get(&tile) else {
+            return Ok(());
+        };
+        let mut holding = doc.visible_sketch_ids();
+        holding.retain(|&id| {
+            self.sketch_editable(tile, id)
+                && doc.sketch(id).is_some_and(|sk| {
+                    planes_coincide(&plane, &sk.plane()) && !pieces(sk).is_empty()
+                })
+        });
+        if mixed || holding.iter().any(|id| separate.contains(id)) {
+            if holding.is_empty() {
+                // A solid's own edge: only a draft of the whole plane removes
+                // it, and that would rewrite the other scope's drawing.
+                return Err(EditError::Unsupported("error.erase_across_group"));
+            }
+            let doc = self.project.tile_mut(tile)?;
+            let mut made = 0;
+            let mut done = Ok(());
+            for id in holding {
+                match Self::edit_sketch(doc, id, remove) {
+                    Ok(changed) => made += u32::from(changed),
+                    // Recorded all the same: undo must know the ones before it.
+                    Err(e) => {
+                        done = Err(kernel_err(e));
+                        break;
+                    }
                 }
             }
+            if made > 0 {
+                self.record_steps(tile, made);
+            }
+            return done;
+        }
+        let doc = self.project.tile_mut(tile)?;
+        let objects = drawable(doc, plane);
+        let (report, _) = doc
+            .draft(plane, None, &objects, "erase", remove)
+            .map_err(kernel_err)?;
+        if !report.objects.is_empty() || !report.sketches.is_empty() {
+            self.record(tile);
         }
         Ok(())
     }
@@ -3306,7 +3558,7 @@ impl Scene {
                 };
                 if stays {
                     // One draft: the copies join the drawing and undo together.
-                    self.run_draft(key, plane, "copy", |sk| {
+                    let add = |sk: &mut kernel::Sketch| {
                         let mut placed = segments.clone();
                         for _ in 0..count.get() {
                             for (a, b) in &mut placed {
@@ -3315,8 +3567,17 @@ impl Scene {
                                 sk.add_segment(*a, *b)?;
                             }
                         }
-                        Ok(false)
-                    })?;
+                        Ok(())
+                    };
+                    let alone = doc.sketch(*sketch).is_some_and(|sk| sk.detached());
+                    if alone || self.mixed(key, plane) {
+                        let doc = self.project.tile_mut(key)?;
+                        if Self::edit_sketch(doc, *sketch, add).map_err(kernel_err)? {
+                            self.record(key);
+                        }
+                    } else {
+                        self.run_draft(key, plane, "copy", &[], |sk| add(sk).map(|()| false))?;
+                    }
                 } else {
                     // Hew takes one step per copy: the project counts them as one.
                     let mut t = Transform::IDENTITY;

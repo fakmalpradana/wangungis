@@ -3016,39 +3016,33 @@ fn a_drawing_made_inside_stays_inside() {
     };
     assert_eq!(inside(&s), 1, "the line joined the group");
 
-    // Closed again, it is out of reach. Hew would pull a new line on that plane
-    // into the group's drawing, so that is refused.
+    // Closed again, it is out of reach, and a new line on that plane stays apart.
     click(&mut m, &mut s, [92.5, 11.5, 0.0]);
     assert!(!m.busy(), "out of reach");
     m.handle(&mut s, Input::Cancel).unwrap();
     let mut l = Tool::line(APERTURE);
     click(&mut l, &mut s, [90.0, 30.0, 0.0]);
-    let refused = l.handle(&mut s, Input::Click(ray([95.0, 33.0, 0.0])));
-    assert!(
-        matches!(refused, Err(EditError::Unsupported(_))),
-        "{refused:?}"
-    );
+    click(&mut l, &mut s, [95.0, 33.0, 0.0]);
     assert_eq!(inside(&s), 1);
+    assert_eq!(edges(&s), 2);
 }
 
-/// Hew would merge a line drawn inside into a drawing outside on the same plane,
-/// so it is refused, and that drawing stays as it was.
+/// A line drawn inside does not merge into a drawing outside on the same plane,
+/// and that drawing stays as it was.
 #[test]
-fn a_plane_with_drawing_outside_is_not_drawn_on_inside() {
+fn drawing_inside_leaves_the_drawing_outside_alone() {
     let mut s = scene();
     let (key, group) = group_and_a_box(&mut s);
     typed_rectangle_at(&mut s, [70.0, 10.0, 0.0]);
+    let outside = s.project().tiles[&key].sketch_ids()[0];
+    let before = s.project().tiles[&key].sketch(outside).unwrap().clone();
     s.enter(key, group).unwrap();
-    let saved = s.project().save();
 
     let mut l = Tool::line(APERTURE);
-    click(&mut l, &mut s, [90.0, 10.0, 0.0]);
-    let refused = l.handle(&mut s, Input::Click(ray([95.0, 13.0, 0.0])));
-    assert!(
-        matches!(refused, Err(EditError::Unsupported(_))),
-        "{refused:?}"
-    );
-    assert_eq!(s.project().save(), saved);
+    click(&mut l, &mut s, [72.0, 8.0, 0.0]);
+    click(&mut l, &mut s, [72.0, 16.0, 0.0]);
+    assert_eq!(s.project().tiles[&key].sketch(outside), Some(&before));
+    assert_eq!(edges(&s), 5);
 
     let mut m = Tool::move_tool(APERTURE);
     click(&mut m, &mut s, [70.0, 12.0, 0.0]);

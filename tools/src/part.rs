@@ -616,7 +616,7 @@ impl Scene {
                 .move_sketch_vertex(id, v, to)
                 .map_err(shape_err)?;
         } else {
-            return self.redraw(p.tile, plane, &old, &new);
+            return self.redraw(p.tile, id, plane, &old, &new);
         }
         self.record(p.tile);
         Ok(())
@@ -626,13 +626,21 @@ impl Scene {
     fn redraw(
         &mut self,
         key: TileKey,
+        id: SketchId,
         plane: kernel::Plane,
         old: &[(Point3, Point3)],
         new: &[(Point3, Point3)],
     ) -> Result<(), EditError> {
         // The draft also holds the edges of solids on the plane. Those are not
-        // the drawing's to remove.
-        let doc = self.project.tiles.get(&key);
+        // the drawing's to remove. A drawing redrawn alone holds none.
+        let alone = self.mixed(key, plane)
+            || self
+                .project
+                .tiles
+                .get(&key)
+                .and_then(|d| d.sketch(id))
+                .is_some_and(|sk| sk.detached());
+        let doc = self.project.tiles.get(&key).filter(|_| !alone);
         let solid: Vec<(Point3, Point3)> = doc.map_or_else(Vec::new, |doc| {
             drawable(doc, plane)
                 .into_iter()
@@ -642,7 +650,7 @@ impl Scene {
         });
         // ponytail: a curve among the redrawn lines comes back as plain lines;
         // only a whole island keeps its curves. Redraw per chain if it matters.
-        self.run_draft(key, plane, "move", |sk| {
+        let edit = |sk: &mut kernel::Sketch| {
             let lies = |of: &[(Point3, Point3)], a, b| {
                 of.iter()
                     .any(|(c, d)| on_segment(a, *c, *d) && on_segment(b, *c, *d))
@@ -663,8 +671,16 @@ impl Scene {
             for (a, b) in new {
                 sk.add_segment(*a, *b)?;
             }
-            Ok(false)
-        })?;
+            Ok(())
+        };
+        if alone {
+            let doc = self.project.tile_mut(key)?;
+            if Scene::edit_sketch(doc, id, edit).map_err(shape_err)? {
+                self.record(key);
+            }
+        } else {
+            self.run_draft(key, plane, "move", &[], |sk| edit(sk).map(|()| false))?;
+        }
         Ok(())
     }
 }
