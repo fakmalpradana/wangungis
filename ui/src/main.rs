@@ -51,7 +51,8 @@ use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
 use wangungis_tools::vcb::Unit;
 use wangungis_tools::{
-    Aperture, OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Scene, SectionPlane,
+    Aperture, OpeningKind, OpeningRef, OpeningSpec, OutlineRow, Paint, Pull, PullPreview, Scene,
+    SectionPlane,
 };
 
 /// egui-wgpu 0.37 `register_native_texture` requires Rgba8Unorm; the golden
@@ -382,6 +383,8 @@ struct App {
     unsaved: bool,
     split_on_open: bool,
     overlay_shown: Option<Preview>,
+    /// The solid preview of the Push/Pull under way, and the pull it last worked out.
+    pull: Option<(PullPreview, Pull)>,
     last_pointer: Option<egui::Pos2>,
     moved_since_click: bool,
     /// Where the box selection being dragged started, on screen.
@@ -559,6 +562,7 @@ impl App {
             unsaved: false,
             split_on_open: false,
             overlay_shown: None,
+            pull: None,
             last_pointer: None,
             moved_since_click: false,
             boxing: None,
@@ -605,6 +609,7 @@ impl App {
     /// Starts over on `scene`: every tile uploaded, tool and typing cleared.
     fn adopt(&mut self, scene: Scene) {
         self.scene = scene;
+        self.drop_pull();
         self.scene.set_face_policy(face_policy(self.face_style));
         self.validation.clear(self.scene.project());
         self.renderer.clear_tiles();
@@ -1401,6 +1406,8 @@ impl App {
         }
         let dirty = self.scene.take_dirty();
         if !dirty.is_empty() {
+            // It was a copy of the tile before.
+            self.drop_pull();
             self.refresh_lists();
             self.validation.changed(self.scene.project());
             self.unsaved = true;
@@ -2479,6 +2486,49 @@ impl App {
         }
     }
 
+    fn drop_pull(&mut self) {
+        self.pull = None;
+        self.renderer.clear_preview();
+    }
+
+    /// Shows what the Push/Pull under way would make, as a solid: once a frame at
+    /// most, and only when the pull changed. Where it cannot, the overlay's lines
+    /// are all there is.
+    fn refresh_pull(&mut self) {
+        let Some(pull) = self.tool.pull() else {
+            self.drop_pull();
+            return;
+        };
+        if self.pull.as_ref().is_some_and(|(_, last)| *last == pull) {
+            return;
+        }
+        // One copy of the tile for as long as the same things are held.
+        let held = self.pull.take();
+        let preview = match held.filter(|(_, last)| last.targets == pull.targets) {
+            Some((preview, _)) => Some(preview),
+            None => pull
+                .targets
+                .first()
+                .and_then(|t| PullPreview::new(&self.scene, t.tile())),
+        };
+        let Some(mut preview) = preview else {
+            self.renderer.clear_preview();
+            return;
+        };
+        let origin = preview.tile().center();
+        let (rs, renderer) = (&self.rs, &mut self.renderer);
+        let shown = preview.run(&pull, |doc, changed| {
+            let (objects, sketches) = (&changed.objects, &changed.sketches);
+            let mesh = TileMesh::from_parts(doc, objects, sketches).ok()?;
+            renderer.set_preview(&rs.device, &rs.queue, origin, &mesh, objects, sketches);
+            Some(())
+        });
+        if shown.flatten().is_none() {
+            self.renderer.clear_preview();
+        }
+        self.pull = Some((preview, pull));
+    }
+
     /// Pushes the tool's preview and the snap marker to the renderer, when
     /// they changed.
     fn refresh_overlay(&mut self, viewport_h: f32) {
@@ -3424,6 +3474,7 @@ impl App {
                     self.overlay_shown = None;
                 }
                 self.refresh_overlay(size.y);
+                self.refresh_pull();
                 self.render();
                 if self.scene.clouds.busy() || self.layers.iter().any(|l| l.loading()) {
                     ui.ctx().request_repaint();

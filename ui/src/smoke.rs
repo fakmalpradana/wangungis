@@ -1240,6 +1240,51 @@ fn two_boxes(d: &mut Driver) {
     d.frame(vec![]);
 }
 
+/// While a face is pulled the result shows as a solid, and it is gone after the
+/// click, after Esc and with the tool.
+#[test]
+fn push_pull_shows_a_solid_preview_until_it_ends() {
+    use egui::Key as K;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    two_boxes(&mut d);
+    let shown = |d: &Driver| d.app.renderer.has_preview();
+    // A pull armed on the lower top, and dragged to the height of the higher one.
+    let pull = |d: &mut Driver| {
+        d.click([4.5, 4.0, 3.0]);
+        assert!(!shown(d), "nothing pulled yet");
+        d.hover([12.0, 2.0, 6.0]);
+        if let Some((preview, _)) = &mut d.app.pull {
+            preview.limit = std::time::Duration::MAX;
+        }
+    };
+    pull(&mut d);
+    assert!(shown(&d));
+    let before = d.app.scene.project().save();
+    d.hover([4.5, 4.0, 6.0]);
+    assert_eq!(
+        d.app.scene.project().save(),
+        before,
+        "the project is not touched"
+    );
+    d.key(K::Escape);
+    d.frame(vec![]);
+    assert!(!shown(&d), "Esc");
+
+    pull(&mut d);
+    assert!(shown(&d));
+    d.letter(K::Space, " ");
+    assert!(!shown(&d), "another tool");
+
+    d.letter(K::P, "p");
+    pull(&mut d);
+    assert!(shown(&d));
+    d.click([12.0, 2.0, 6.0]);
+    assert!(!shown(&d), "applied");
+    assert_eq!(d.app.error, None);
+    assert!(d.app.scene.project().save() != before);
+}
+
 /// Pick two solids, press P, pull one top: both go up in one undo. Then the same
 /// with Shift+click in the tool.
 #[test]
