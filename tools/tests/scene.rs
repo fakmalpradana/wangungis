@@ -1724,3 +1724,53 @@ fn a_face_is_picked_from_any_distance_behind() {
         assert!((hit.depth - depth).abs() < 1e-6, "{far}: {}", hit.depth);
     }
 }
+
+/// Another copy of the open component is a reference only: snapped to, never selected
+/// or edited, and it follows each edit, undo and redo.
+#[test]
+fn a_copy_of_the_open_component_snaps_but_is_not_selected() {
+    let mut s = scene();
+    let key = add_box(&mut s, 0.0, 0.0, 4.0, 3.0, 2.0);
+    let first = s.project().tiles[&key].top_level_nodes();
+    let open = s.make_component(key, &first).unwrap();
+    let m = Movable::Node {
+        tile: key,
+        node: open,
+    };
+    let by = Transform::translation(Vec3::new(10.0, 0.0, 0.0));
+    s.copy(&m, &by, NonZeroU32::MIN).unwrap();
+    s.enter(key, open).unwrap();
+
+    let down = |x: f64| PickRay {
+        origin: Point3::new(x, 1.5, 50.0),
+        direction: Vec3::new(0.0, 0.0, -1.0),
+    };
+    // The copy's top corner, at the height the open box has now.
+    let check = |s: &mut Scene, h: f64| {
+        let hit = s
+            .snap(&query([20.0, -20.0, 25.0], [14.0, 0.0, h]))
+            .expect("a snap on the copy");
+        assert_eq!(hit.snap.kind, SnapKind::Endpoint);
+        assert!((hit.snap.position.z - h).abs() <= MM, "{h}");
+        let copy = hit.snap.source.expect("source").instance.expect("the copy");
+        assert!(!s.node_in_scope(key, kernel::NodeId::Instance(copy)));
+        assert_eq!(s.movable_at(&hit), None);
+        assert_eq!(s.erasable_at(&hit), None);
+        let face = s.pick_face(&down(12.0)).expect("the copy's top");
+        assert!((face.depth - (50.0 - h)).abs() <= MM, "{h}");
+        assert!(s.editable_face(&down(12.0)).is_none());
+        assert!(matches!(
+            s.push_pull(face.tile, face.source, 1.0),
+            Err(EditError::OutOfScope)
+        ));
+        assert!(s.editable_face(&down(2.0)).is_some());
+    };
+    check(&mut s, 2.0);
+    let face = s.editable_face(&down(2.0)).unwrap();
+    s.push_pull(face.tile, face.source, 1.0).unwrap();
+    check(&mut s, 3.0);
+    s.undo().unwrap();
+    check(&mut s, 2.0);
+    s.redo().unwrap();
+    check(&mut s, 3.0);
+}

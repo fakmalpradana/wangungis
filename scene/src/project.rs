@@ -11,12 +11,12 @@
 //! [`MANIFEST`] plus `tiles/<i>_<j>.hew`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 
 use kernel::{
-    AttrTarget, AttrValue, ComponentId, Document, EntityRef, InsertOptions, NodeId, Point3,
-    SectionPlaneState, Transform, Vec3,
+    AttrTarget, AttrValue, ComponentId, Document, EntityRef, GroupId, InsertOptions, NodeId,
+    ObjectId, Point3, SectionPlaneState, Transform, Vec3,
 };
 use serde::{Deserialize, Serialize};
 
@@ -182,28 +182,37 @@ pub fn def_placements_shown(doc: &Document, def: ComponentId) -> Vec<bool> {
     let mut shown = doc.expanded_def_placements_shown(def);
     let mut gone = Vec::new();
     parts_gone(doc, def, false, &mut gone);
-    // Not lined up: a definition open for editing, whose parts Hew keeps out.
-    if gone.len() == shown.len() {
-        for (shown, gone) in shown.iter_mut().zip(gone) {
+    let members = doc.expanded_def_placements(def);
+    if members.iter().map(|m| m.0).eq(gone.iter().map(|g| g.0)) {
+        for (shown, (_, gone)) in shown.iter_mut().zip(gone) {
             *shown &= !gone;
+        }
+    } else {
+        // A definition open for editing: Hew lists what it lent out in another order.
+        // An object goes when every one of its placements is under such a part.
+        let kept: BTreeSet<_> = gone.iter().filter(|g| !g.1).map(|g| g.0).collect();
+        let lost: BTreeSet<_> = gone.iter().filter(|g| g.1).map(|g| g.0).collect();
+        for (shown, (member, _)) in shown.iter_mut().zip(members) {
+            *shown &= kept.contains(&member) || !lost.contains(&member);
         }
     }
     shown
 }
 
-/// For each placement, in Hew's order, whether it is under such a part.
-fn parts_gone(doc: &Document, def: ComponentId, gone: bool, out: &mut Vec<bool>) {
+/// For each placement, in the order of the definition, its object and whether it is under
+/// such a part.
+fn parts_gone(doc: &Document, def: ComponentId, gone: bool, out: &mut Vec<(ObjectId, bool)>) {
     let mut stack = doc.def_member_nodes(def).unwrap_or_default();
     stack.reverse();
     while let Some(node) = stack.pop() {
         match node {
             NodeId::Object(o) => {
                 if doc.object(o).is_some() {
-                    out.push(gone);
+                    out.push((o, gone));
                 }
             }
             NodeId::Group(g) => {
-                stack.extend(doc.group_members(g).unwrap_or_default().into_iter().rev());
+                stack.extend(members_of(doc, g).unwrap_or_default().into_iter().rev());
             }
             // Hew bounds the depth of definitions.
             NodeId::Instance(i) => {
@@ -255,6 +264,17 @@ fn hidden(doc: &Document, node: NodeId) -> bool {
     doc.node_user_hidden(node) || doc.node_tags(node).iter().any(|t| doc.tag_hidden(t))
 }
 
+/// [`Document::group_members`], also of the group that is open: Hew hides it, and its
+/// members are those of the session.
+// ponytail: only the innermost open group; Hew does not give the members of one around it.
+fn members_of(doc: &Document, group: GroupId) -> Option<Vec<NodeId>> {
+    doc.group_members(group).or_else(|| {
+        (doc.group_session_group() == Some(group))
+            .then(|| doc.session_direct_members())
+            .flatten()
+    })
+}
+
 /// A part (`wangungis.part`) of a building whose highest LOD is hidden: the
 /// parts belong to that one. Read, not stored, so that a part the user hid
 /// stays hidden and the others come back with the highest LOD.
@@ -275,7 +295,7 @@ fn part_of_hidden_lod(doc: &Document, node: NodeId) -> bool {
             if matches!(doc.attr_get(&on), Ok(Some(d))
                 if d.get(NS).and_then(|ns| ns.get("building")) == Some(&AttrValue::Int(1)))
             {
-                return doc.group_members(g);
+                return members_of(doc, g);
             }
             top = NodeId::Group(g);
         }

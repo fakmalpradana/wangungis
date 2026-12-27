@@ -128,7 +128,6 @@ cargo build --release -p wangungis --locked
 - Roofs: the mansard roof works on rectangular boxes only, with fixed proportions. A solid that already has a roof, a stepped top or a sloped side is refused by the Roof tool. Boolean results must be one closed solid, and both solids must be outside groups and in the same tile.
 - 3D Tiles: heights are ellipsoidal with no geoid correction, and there are no textures, feature attributes or levels of detail yet.
 - Sign-in needs an internet connection; after 7 days offline the app locks modelling until you are online again.
-- While a component is open for editing, its other copies are hidden.
 - You cannot draw on a plane that has geometry on the other side of a group boundary.
 - Paint is solid color only (no textures or transparency). Tags have no colors.
 - User documentation is Indonesian only.
