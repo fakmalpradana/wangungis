@@ -403,9 +403,15 @@ impl App {
 
     fn toolbar_group(&mut self, ui: &mut egui::Ui, g: Group) {
         let ctx = ui.ctx().clone();
+        // A button of a menu command, which shows its key.
+        let keys = self.shortcuts.clone();
+        let named = |ui: &mut egui::Ui, icon, action, key: &str| {
+            icon_button(ui, icon, &keys.label(action, key), false, true)
+        };
         for i in tools_of(g) {
-            let (key, icon, make) = TOOLS[i];
-            if icon_button(ui, icon, t(key), self.tool.same_kind(&make(0.0)), true).clicked() {
+            let (key, icon, make, _) = TOOLS[i];
+            let label = self.shortcuts.label(Action::Tool(i), key);
+            if icon_button(ui, icon, &label, self.tool.same_kind(&make(0.0)), true).clicked() {
                 self.apply(&ctx, Action::Tool(i));
             }
         }
@@ -454,13 +460,20 @@ impl App {
                 }
             }
             Group::Group => {
-                if icon_button(ui, Icon::Group, t("toolbar.group"), false, true).clicked() {
+                if named(ui, Icon::Group, Action::Group, "toolbar.group").clicked() {
                     self.group_picked(wangungis_tools::Scene::group);
                 }
-                if icon_button(ui, Icon::Component, t("toolbar.component"), false, true).clicked() {
+                if named(
+                    ui,
+                    Icon::Component,
+                    Action::MakeComponent,
+                    "toolbar.component",
+                )
+                .clicked()
+                {
                     self.group_picked(wangungis_tools::Scene::make_component);
                 }
-                if icon_button(ui, Icon::Dissolve, t("toolbar.dissolve"), false, true).clicked() {
+                if named(ui, Icon::Dissolve, Action::Dissolve, "toolbar.dissolve").clicked() {
                     self.dissolve_picked();
                 }
                 if icon_button(
@@ -481,12 +494,11 @@ impl App {
                 }
             }
             Group::View => {
-                if icon_button(
+                if named(
                     ui,
                     Icon::ZoomExtents,
-                    t("toolbar.zoom_extents"),
-                    false,
-                    true,
+                    Action::ZoomExtents,
+                    "toolbar.zoom_extents",
                 )
                 .clicked()
                 {
@@ -494,7 +506,7 @@ impl App {
                 }
                 for (i, (key, ..)) in camera::VIEWS.into_iter().enumerate() {
                     let icon = Icon::view(key).expect("every view has an icon");
-                    if icon_button(ui, icon, t(key), false, true).clicked() {
+                    if named(ui, icon, Action::View(i), key).clicked() {
                         self.apply(&ctx, Action::View(i));
                     }
                 }

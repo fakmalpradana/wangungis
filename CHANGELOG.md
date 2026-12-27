@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- **Help > Shortcuts**: change the key of any tool or menu command (a letter, Space or F1 to F12, alone or with Shift, Cmd/Ctrl or both). A taken key is offered for replacement, a row can be cleared or set back, and only the differences from the defaults are kept in `~/.wangungis/shortcuts.json`. Menus and toolbar buttons show the key in use.
 - **Protractor** tool (D, Tools menu and toolbar): click the center, the start direction and the end direction to leave a guide line at that angle. The plane is the face under the first click, else the ground, and the arrow keys stand it square to red, green or blue. The status bar reads the angle from 0 to 180°; type degrees (`30`) or a slope as rise:run (`1:12`), which turns toward the cursor, and a negative value to the other side.
 - **Mirror** tool (X, Tools menu and toolbar): flip the selection, or with C make a mirrored copy, across a plane square to the red, green or blue axis (arrow keys) through the point under the cursor; Enter uses the middle of the selection. It works on solids, groups, components and drawings. A building cannot be mirrored along the blue axis.
 - **View menu > Theme**: follow the system (default), light or dark, remembered per user. The 3D view, axes, guides, markers and status texts have colours for both; material colours do not change. In the light theme the green axis, the orange preview and some snap markers are a shade darker, and status and error texts are easier to read.

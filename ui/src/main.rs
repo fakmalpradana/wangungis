@@ -17,6 +17,7 @@ mod icons;
 mod layers;
 mod menu;
 mod roof;
+mod shortcuts;
 #[cfg(test)]
 mod smoke;
 mod texture;
@@ -36,6 +37,7 @@ use icons::Icon;
 use inference::{ApertureMode, Axis, FacePolicy, PickRay, SnapKind};
 use kernel::{NodeId, Point3, Vec3};
 use menu::Action;
+use shortcuts::{Chord, Shortcuts};
 use wangungis_geo::Crs;
 use wangungis_i18n::{Lang, t, tf};
 use wangungis_pointcloud::{
@@ -88,7 +90,12 @@ fn main() -> eframe::Result {
         wangungis_i18n::set(read_lang(&p));
     }
     // Before the event loop: Windows needs the menu in the message hook (ADR-013).
-    let bar = menu::Bar::build();
+    let bar = menu::Bar::build(
+        &user_file("shortcuts.json").map_or_else(Shortcuts::default, |p| {
+            // `App::new` reads it again, and reports a broken file.
+            Shortcuts::read(&p).0
+        }),
+    );
     #[allow(unused_mut)]
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -120,36 +127,112 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The tools, in toolbar and menu order: label key, icon, constructor.
+/// The tools, in toolbar and menu order: label key, icon, constructor, default key.
+/// A tool's stable name in `shortcuts.json` is its label key's last part.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 26] = [
-    ("toolbar.select", Icon::Select, Tool::select),
-    ("toolbar.line", Icon::Line, Tool::line),
-    ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
-    ("toolbar.circle", Icon::Circle, Tool::circle),
-    ("toolbar.polygon", Icon::Polygon, Tool::polygon),
-    ("toolbar.arc", Icon::Arc, Tool::arc),
-    ("toolbar.push_pull", Icon::PushPull, Tool::push_pull),
-    ("toolbar.offset", Icon::Offset, Tool::offset),
-    ("toolbar.follow_me", Icon::FollowMe, Tool::follow_me),
-    ("toolbar.roof", Icon::Roof, Tool::roof),
-    ("toolbar.boolean", Icon::Boolean, Tool::boolean),
-    ("toolbar.tape", Icon::Tape, Tool::tape),
-    ("toolbar.protractor", Icon::Protractor, Tool::protractor),
-    ("toolbar.move", Icon::Move, Tool::move_tool),
-    ("toolbar.rotate", Icon::Rotate, Tool::rotate),
-    ("toolbar.scale", Icon::Scale, Tool::scale),
-    ("toolbar.mirror", Icon::Mirror, Tool::mirror),
-    ("toolbar.paint", Icon::Paint, Tool::paint),
-    ("toolbar.cloud_slice", Icon::CloudSlice, Tool::cloud_slice),
-    ("toolbar.cloud_move", Icon::CloudMove, Tool::cloud_move),
-    ("toolbar.section", Icon::Section, Tool::section),
-    ("toolbar.erase", Icon::Eraser, Tool::eraser),
-    ("toolbar.window", Icon::Window, Tool::window),
-    ("toolbar.door", Icon::Door, Tool::door),
-    ("toolbar.facade", Icon::Facade, facade::facade_tool),
-    ("toolbar.parts", Icon::Parts, facade::parts_tool),
+const TOOLS: [(&str, Icon, ToolMaker, Option<egui::Key>); 26] = [
+    (
+        "toolbar.select",
+        Icon::Select,
+        Tool::select,
+        Some(egui::Key::Space),
+    ),
+    ("toolbar.line", Icon::Line, Tool::line, Some(egui::Key::L)),
+    (
+        "toolbar.rectangle",
+        Icon::Rectangle,
+        Tool::rectangle,
+        Some(egui::Key::R),
+    ),
+    (
+        "toolbar.circle",
+        Icon::Circle,
+        Tool::circle,
+        Some(egui::Key::C),
+    ),
+    (
+        "toolbar.polygon",
+        Icon::Polygon,
+        Tool::polygon,
+        Some(egui::Key::G),
+    ),
+    ("toolbar.arc", Icon::Arc, Tool::arc, Some(egui::Key::A)),
+    (
+        "toolbar.push_pull",
+        Icon::PushPull,
+        Tool::push_pull,
+        Some(egui::Key::P),
+    ),
+    (
+        "toolbar.offset",
+        Icon::Offset,
+        Tool::offset,
+        Some(egui::Key::F),
+    ),
+    ("toolbar.follow_me", Icon::FollowMe, Tool::follow_me, None),
+    ("toolbar.roof", Icon::Roof, Tool::roof, None),
+    ("toolbar.boolean", Icon::Boolean, Tool::boolean, None),
+    ("toolbar.tape", Icon::Tape, Tool::tape, Some(egui::Key::T)),
+    (
+        "toolbar.protractor",
+        Icon::Protractor,
+        Tool::protractor,
+        Some(egui::Key::D),
+    ),
+    (
+        "toolbar.move",
+        Icon::Move,
+        Tool::move_tool,
+        Some(egui::Key::M),
+    ),
+    (
+        "toolbar.rotate",
+        Icon::Rotate,
+        Tool::rotate,
+        Some(egui::Key::Q),
+    ),
+    (
+        "toolbar.scale",
+        Icon::Scale,
+        Tool::scale,
+        Some(egui::Key::S),
+    ),
+    (
+        "toolbar.mirror",
+        Icon::Mirror,
+        Tool::mirror,
+        Some(egui::Key::X),
+    ),
+    (
+        "toolbar.paint",
+        Icon::Paint,
+        Tool::paint,
+        Some(egui::Key::B),
+    ),
+    (
+        "toolbar.cloud_slice",
+        Icon::CloudSlice,
+        Tool::cloud_slice,
+        Some(egui::Key::K),
+    ),
+    (
+        "toolbar.cloud_move",
+        Icon::CloudMove,
+        Tool::cloud_move,
+        Some(egui::Key::J),
+    ),
+    ("toolbar.section", Icon::Section, Tool::section, None),
+    (
+        "toolbar.erase",
+        Icon::Eraser,
+        Tool::eraser,
+        Some(egui::Key::E),
+    ),
+    ("toolbar.window", Icon::Window, Tool::window, None),
+    ("toolbar.door", Icon::Door, Tool::door, None),
+    ("toolbar.facade", Icon::Facade, facade::facade_tool, None),
+    ("toolbar.parts", Icon::Parts, facade::parts_tool, None),
 ];
 
 /// Window, taskbar and Dock icon (ADR-011). The PNG is embedded and tested.
@@ -271,6 +354,10 @@ struct App {
     toolbar: toolbar::Layout,
     /// Same for the toolbar.
     toolbar_file: Option<PathBuf>,
+    /// The keys in force, where they are kept, and their window while open.
+    shortcuts: Shortcuts,
+    shortcuts_file: Option<PathBuf>,
+    shortcuts_window: Option<shortcuts::Window>,
     /// Where the theme choice is kept.
     theme_file: Option<PathBuf>,
     /// The theme the viewport was last drawn in.
@@ -404,6 +491,7 @@ impl App {
             .map(theme::read)
             .unwrap_or_default();
         theme::install(&cc.egui_ctx, choice);
+        app.shortcuts_file = user_file("shortcuts.json");
         app.toolbar_file = user_file("toolbar");
         if let Some(p) = &app.toolbar_file {
             app.toolbar = toolbar::read(p);
@@ -412,7 +500,25 @@ impl App {
         if let Some(path) = path {
             app.open_path(Path::new(&path));
         }
+        // After the project, as opening one clears the message. Its own error,
+        // if it has one, is the one to show.
+        let failed = app.error.take();
+        app.read_shortcuts();
+        app.error = failed.or(app.error.take());
         app
+    }
+
+    /// The user's keys. A file that cannot be read leaves the defaults, said
+    /// once, and stays as it is until a key is changed.
+    fn read_shortcuts(&mut self) {
+        let Some(path) = &self.shortcuts_file else {
+            return;
+        };
+        let (keys, broken) = Shortcuts::read(path);
+        self.shortcuts = keys;
+        if broken {
+            self.error = Some(tf("error.shortcuts_broken", &[&path.display()]));
+        }
     }
 
     fn with_render_state(rs: egui_wgpu::RenderState) -> Self {
@@ -433,6 +539,9 @@ impl App {
             unit_file: None,
             toolbar: Default::default(),
             toolbar_file: None,
+            shortcuts: Default::default(),
+            shortcuts_file: None,
+            shortcuts_window: None,
             theme_file: None,
             theme: egui::Theme::Light,
             face_style: FaceStyle::default(),
@@ -1587,6 +1696,9 @@ impl App {
     }
 
     fn outline_panel(&mut self, ui: &mut egui::Ui) {
+        let zoom = self
+            .shortcuts
+            .label(crate::menu::Action::ZoomSelection, "menu.zoom_selection");
         enum Action {
             Toggle(TileKey, NodeId),
             Pick(TileKey, NodeId),
@@ -1632,7 +1744,7 @@ impl App {
                                 };
                                 let line = ui.selectable_label(held, text);
                                 line.context_menu(|ui| {
-                                    if ui.button(t("menu.zoom_selection")).clicked() {
+                                    if ui.button(&zoom).clicked() {
                                         action = Some(Action::Zoom(Some((row.tile, row.top))));
                                         ui.close();
                                     }
@@ -1657,10 +1769,7 @@ impl App {
                     }
                 });
                 if ui
-                    .add_enabled(
-                        self.has_selection(),
-                        egui::Button::new(t("menu.zoom_selection")),
-                    )
+                    .add_enabled(self.has_selection(), egui::Button::new(&zoom))
                     .clicked()
                 {
                     action = Some(Action::Zoom(None));
@@ -1902,10 +2011,11 @@ impl App {
             }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
+            // Cmd+G, or whatever key deletes, is not for the model while a text box
+            // has the keyboard.
+            Action::Delete | Action::Group | Action::MakeComponent | Action::Dissolve
+                if ctx.text_edit_focused() => {}
             Action::Delete => self.delete_picked(),
-            // Cmd+G is not for the model while a text box has the keyboard.
-            Action::Group | Action::MakeComponent | Action::Dissolve if ctx.text_edit_focused() => {
-            }
             Action::Group => self.group_picked(Scene::group),
             Action::MakeComponent => self.group_picked(Scene::make_component),
             Action::Dissolve => self.dissolve_picked(),
@@ -1916,6 +2026,9 @@ impl App {
             Action::ZoomSelection => self.zoom_selection(),
             Action::ShowLod(lod) => self.show_lod_all((lod > 0).then_some(lod)),
             Action::ResetToolbar => self.set_toolbar(Default::default()),
+            Action::Shortcuts => {
+                self.shortcuts_window.get_or_insert_default();
+            }
             Action::View(i) => {
                 let (_, yaw, pitch) = camera::VIEWS[i];
                 self.orbit.yaw = yaw;
@@ -2215,7 +2328,7 @@ impl App {
                         .collect()
                 });
                 for (key, m) in keys {
-                    if let Some(action) = Self::shortcut_action(key, m)
+                    if let Some(action) = self.shortcut_action(key, m)
                         && !action.is_text_edit()
                     {
                         ctx.input_mut(|i| i.consume_key(m, key));
@@ -2263,9 +2376,15 @@ impl App {
     }
 
     /// The menu action of a Cmd/Ctrl chord. Ctrl+Alt+key is not one.
-    fn shortcut_action(key: egui::Key, m: egui::Modifiers) -> Option<Action> {
+    fn shortcut_action(&self, key: egui::Key, m: egui::Modifiers) -> Option<Action> {
         (m.command && !m.alt)
-            .then(|| menu::shortcut(key, m.shift))
+            .then(|| {
+                self.shortcuts.action(Chord {
+                    command: true,
+                    shift: m.shift,
+                    key,
+                })
+            })
             .flatten()
     }
 
@@ -2278,14 +2397,14 @@ impl App {
     ) {
         use egui::Key as K;
         // Holding a key may repeat undo and backspace, nothing that ends a gesture.
-        if repeat && !matches!(key, K::Z | K::Backspace) {
+        if repeat && !(key == K::Backspace || (key == K::Z && m.command)) {
             return;
         }
         if m.command {
             // With a native menu, the OS hands these keys to the menu, which runs
             // the same action: running them here too would do it twice.
             if !self.bar.native()
-                && let Some(action) = Self::shortcut_action(key, m)
+                && let Some(action) = self.shortcut_action(key, m)
             {
                 self.apply(ctx, action);
             }
@@ -2323,9 +2442,6 @@ impl App {
             K::ArrowLeft => self.feed(Input::LockAxis(Axis::Y)),
             K::ArrowUp => self.feed(Input::LockAxis(Axis::Z)),
             K::ArrowDown => self.feed(Input::LockNormal),
-            K::Z if m.shift_only() && self.typed.is_empty() => {
-                self.apply(ctx, Action::ZoomSelection)
-            }
             // The Roof tool reads these letters as the roof kind.
             K::F | K::S | K::G | K::H | K::M
                 if self.typed.is_empty() && self.tool.roof_kind().is_some() =>
@@ -2348,35 +2464,17 @@ impl App {
                 };
                 self.feed(Input::Typed(op.into()));
             }
-            // Letters that are units only count as tools with nothing typed.
-            K::Space if self.typed.is_empty() => self.switch_tool(Tool::select),
-            K::L if self.typed.is_empty() => self.switch_tool(Tool::line),
-            K::R if self.typed.is_empty() => self.switch_tool(Tool::rectangle),
-            K::P if self.typed.is_empty() => self.switch_tool(Tool::push_pull),
-            K::M if self.typed.is_empty() => self.switch_tool(Tool::move_tool),
-            K::E if self.typed.is_empty() => self.switch_tool(Tool::eraser),
-            K::B if self.typed.is_empty() => self.switch_tool(Tool::paint),
-            K::K if self.typed.is_empty() => self.switch_tool(Tool::cloud_slice),
-            K::J if self.typed.is_empty() => self.switch_tool(Tool::cloud_move),
-            K::Q if self.typed.is_empty() => self.switch_tool(Tool::rotate),
-            K::S if self.typed.is_empty() => self.switch_tool(Tool::scale),
+            // C copies in the tools that can, whatever C is the shortcut of.
+            K::C if self.typed.is_empty() && self.tool.can_copy() => self.feed(Input::ToggleCopy),
             // After a copy, x starts a count: the text event follows this one.
-            K::X if self.typed.is_empty() && !self.tool.takes_array() => {
-                self.switch_tool(Tool::mirror)
-            }
-            // C copies in the tools that can; everywhere else it is Circle.
-            K::C if self.typed.is_empty() => {
-                if self.tool.can_copy() {
-                    self.feed(Input::ToggleCopy);
-                } else {
-                    self.switch_tool(Tool::circle);
+            K::X if self.typed.is_empty() && self.tool.takes_array() => {}
+            // Letters that are units only count as shortcuts with nothing typed.
+            // Alt or Ctrl with a key is the system's, or nobody's.
+            _ if self.typed.is_empty() && !m.alt && !m.ctrl => {
+                if let Some(action) = self.shortcuts.letter(key, m.shift_only()) {
+                    self.apply(ctx, action);
                 }
             }
-            K::G if self.typed.is_empty() => self.switch_tool(Tool::polygon),
-            K::A if self.typed.is_empty() => self.switch_tool(Tool::arc),
-            K::F if self.typed.is_empty() => self.switch_tool(Tool::offset),
-            K::T if self.typed.is_empty() => self.switch_tool(Tool::tape),
-            K::D if self.typed.is_empty() => self.switch_tool(Tool::protractor),
             _ => {}
         }
     }
@@ -3060,7 +3158,8 @@ impl eframe::App for App {
         self.shell(ui);
         // After the frame, so that what it changed (Undo became possible) shows now.
         let on = self.menu_state(&ctx);
-        self.bar.sync(on);
+        let capturing = self.capturing_shortcut();
+        self.bar.sync(on, &self.shortcuts, capturing);
     }
 }
 
@@ -3125,6 +3224,8 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(AUTOSAVE_S));
         }
+        // Before the windows: a row waiting for its key takes the keys first.
+        self.capture_shortcut(ui.ctx());
         self.dialogs(ui.ctx());
         if self.modal() {
             // Keys and clicks answer the dialog, not the tool.
@@ -3137,7 +3238,7 @@ impl App {
                 .show(ui, |ui| {
                     egui::MenuBar::new()
                         .ui(ui, |ui| {
-                            let picked = menu::show(ui, on);
+                            let picked = menu::show(ui, on, &self.shortcuts);
                             ui.label(format!(
                                 "{}{}",
                                 self.project_name(),
@@ -4098,6 +4199,7 @@ impl App {
             self.outline_pick(tile, node);
         }
         self.about_window(ctx);
+        self.shortcuts_window(ctx);
         self.crs_window(ctx);
         self.footprint_window(ctx);
         self.dem_window(ctx);
