@@ -61,7 +61,7 @@
   "error.object_missing": "l'objet est introuvable",
   "error.tag_empty": "le nom de l'étiquette est vide",
   "error.object_no_contents": "un objet simple n'a pas de contenu",
-  "error.draw_across_group": "dessiner sur un plan qui contient un dessin de l'autre côté de la limite d'un groupe",
+  "error.erase_across_group": "effacer une arête de solide sur un plan qui contient un dessin de l'autre côté de la limite d'un groupe",
   "error.empty_drawing": "le dessin est vide",
   "error.follow_face_only": "Follow Me sur autre chose qu'une face",
   "error.not_group_or_component": "la sélection n'est ni un groupe ni un composant",

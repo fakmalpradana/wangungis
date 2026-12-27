@@ -61,7 +61,7 @@
   "error.object_missing": "falta el objeto",
   "error.tag_empty": "el nombre de la etiqueta está vacío",
   "error.object_no_contents": "un objeto simple no tiene contenido",
-  "error.draw_across_group": "dibujar en un plano que contiene un dibujo al otro lado del límite de un grupo",
+  "error.erase_across_group": "borrar una arista de un sólido en un plano que contiene un dibujo al otro lado del límite de un grupo",
   "error.empty_drawing": "el dibujo está vacío",
   "error.follow_face_only": "Follow Me sobre algo que no sea una cara",
   "error.not_group_or_component": "lo seleccionado no es un grupo ni un componente",

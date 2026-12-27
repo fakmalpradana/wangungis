@@ -61,7 +61,7 @@
   "error.object_missing": "ऑब्जेक्ट नहीं मिला",
   "error.tag_empty": "टैग का नाम खाली है",
   "error.object_no_contents": "सामान्य ऑब्जेक्ट में कोई सामग्री नहीं होती",
-  "error.draw_across_group": "ऐसे तल पर चित्र बनाना जिसमें समूह की सीमा के दूसरी ओर भी चित्र है",
+  "error.erase_across_group": "ऐसे तल पर ठोस का किनारा मिटाना जिसमें समूह की सीमा के दूसरी ओर भी चित्र है",
   "error.empty_drawing": "चित्र खाली है",
   "error.follow_face_only": "फलक के अलावा कुछ और पर Follow Me",
   "error.not_group_or_component": "चुना हुआ समूह या घटक नहीं है",

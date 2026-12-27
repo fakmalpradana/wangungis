@@ -61,7 +61,7 @@
   "error.object_missing": "object is missing",
   "error.tag_empty": "the tag name is empty",
   "error.object_no_contents": "a plain object has no contents",
-  "error.draw_across_group": "drawing on a plane that holds a drawing on the other side of a group boundary",
+  "error.erase_across_group": "erasing a solid's edge on a plane that holds a drawing on the other side of a group boundary",
   "error.empty_drawing": "the drawing is empty",
   "error.follow_face_only": "Follow Me on anything but a face",
   "error.not_group_or_component": "what is selected is not a group or component",

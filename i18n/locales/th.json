@@ -61,7 +61,7 @@
   "error.object_missing": "ไม่พบวัตถุ",
   "error.tag_empty": "ชื่อแท็กว่างเปล่า",
   "error.object_no_contents": "วัตถุธรรมดาไม่มีเนื้อหาข้างใน",
-  "error.draw_across_group": "การวาดบนระนาบที่มีงานวาดอยู่อีกฝั่งของขอบเขตกลุ่ม",
+  "error.erase_across_group": "การลบขอบของของแข็งบนระนาบที่มีงานวาดอยู่อีกฝั่งของขอบเขตกลุ่ม",
   "error.empty_drawing": "งานวาดว่างเปล่า",
   "error.follow_face_only": "การใช้ Follow Me กับสิ่งที่ไม่ใช่หน้า",
   "error.not_group_or_component": "สิ่งที่เลือกไม่ใช่กลุ่มหรือคอมโพเนนต์",

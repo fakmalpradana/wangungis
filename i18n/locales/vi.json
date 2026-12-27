@@ -61,7 +61,7 @@
   "error.object_missing": "thiếu đối tượng",
   "error.tag_empty": "tên thẻ trống",
   "error.object_no_contents": "đối tượng thường không có nội dung bên trong",
-  "error.draw_across_group": "vẽ trên mặt phẳng có nét vẽ ở phía bên kia ranh giới nhóm",
+  "error.erase_across_group": "xóa cạnh của khối đặc trên mặt phẳng có nét vẽ ở phía bên kia ranh giới nhóm",
   "error.empty_drawing": "bản vẽ trống",
   "error.follow_face_only": "dùng Follow Me trên đối tượng không phải mặt",
   "error.not_group_or_component": "mục đã chọn không phải nhóm hay thành phần",

@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - While a component is open for editing, its other copies stay on screen, dimmed, and change with every edit. They can be snapped to but not selected.
 - STL, glTF and 3MF export now also leaves out hidden members of a component, also in a component inside a component. A component with something hidden inside is written solid by solid, under the names of its solids.
+- Drawing is no longer refused on a plane that holds a drawing on the other side of a group boundary (inside or outside the open group or component). The new lines are kept apart from that drawing and never change it, and can still be closed into regions and pulled into solids. On such a plane, lines on a solid's face do not split it, and a solid's own dividing edge cannot be erased there.
+- Drawing outside a group, or in a group with a group inside it, no longer merges into the inner group's drawing when both are on the same plane.
 - Snapping now finds where two lines cross (edge and edge, construction line and edge or line, drawing axis and edge) also when the two lie in different parts of a large project.
 
 ## [0.4.0] - 2026-12-24

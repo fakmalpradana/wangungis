@@ -61,7 +61,7 @@
   "error.object_missing": "objek hilang",
   "error.tag_empty": "nama tag kosong",
   "error.object_no_contents": "objek biasa tidak punya isi",
-  "error.draw_across_group": "menggambar pada bidang yang berisi gambar di sisi lain batas grup",
+  "error.erase_across_group": "menghapus tepi solid pada bidang yang berisi gambar di sisi lain batas grup",
   "error.empty_drawing": "gambar kosong",
   "error.follow_face_only": "follow me selain pada face",
   "error.not_group_or_component": "yang dipilih bukan grup atau komponen",

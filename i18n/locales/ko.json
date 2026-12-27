@@ -61,7 +61,7 @@
   "error.object_missing": "개체가 없습니다",
   "error.tag_empty": "태그 이름이 비어 있습니다",
   "error.object_no_contents": "일반 개체에는 내용이 없습니다",
-  "error.draw_across_group": "그룹 경계 반대편에 이미 그림이 있는 평면에 그리기",
+  "error.erase_across_group": "그룹 경계 반대편에 그림이 있는 평면에서 솔리드의 모서리 지우기",
   "error.empty_drawing": "그림이 비어 있습니다",
   "error.follow_face_only": "면이 아닌 대상에 Follow Me",
   "error.not_group_or_component": "선택한 것이 그룹 또는 컴포넌트가 아닙니다",

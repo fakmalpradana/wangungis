@@ -61,7 +61,7 @@
   "error.object_missing": "缺少物件",
   "error.tag_empty": "標籤名稱為空",
   "error.object_no_contents": "一般物件沒有內容",
-  "error.draw_across_group": "在跨群組邊界的平面上繪製，而該平面另一側已有圖形",
+  "error.erase_across_group": "在跨群組邊界另一側已有圖形的平面上刪除實體的邊",
   "error.empty_drawing": "圖形為空",
   "error.follow_face_only": "對非面物件使用 Follow Me",
   "error.not_group_or_component": "所選內容不是群組或元件",

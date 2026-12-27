@@ -61,7 +61,7 @@
   "error.object_missing": "das Objekt fehlt",
   "error.tag_empty": "der Tag-Name ist leer",
   "error.object_no_contents": "ein einfaches Objekt hat keinen Inhalt",
-  "error.draw_across_group": "Zeichnen auf einer Ebene, die auf der anderen Seite einer Gruppengrenze eine Zeichnung enthält",
+  "error.erase_across_group": "Löschen einer Volumenkörperkante auf einer Ebene, die auf der anderen Seite einer Gruppengrenze eine Zeichnung enthält",
   "error.empty_drawing": "die Zeichnung ist leer",
   "error.follow_face_only": "Follow Me auf etwas anderem als einer Fläche",
   "error.not_group_or_component": "die Auswahl ist weder eine Gruppe noch eine Komponente",

@@ -61,7 +61,7 @@
   "error.object_missing": "オブジェクトがありません",
   "error.tag_empty": "タグ名が空です",
   "error.object_no_contents": "通常のオブジェクトには内容がありません",
-  "error.draw_across_group": "グループの境界をまたいで反対側にも図形がある平面への描画",
+  "error.erase_across_group": "グループの境界をまたいで反対側にも図形がある平面でのソリッドのエッジの消去",
   "error.empty_drawing": "図形が空です",
   "error.follow_face_only": "面以外への Follow Me",
   "error.not_group_or_component": "選択中のものはグループでもコンポーネントでもありません",
