@@ -5303,7 +5303,7 @@ fn a_narrow_window_scrolls_the_toolbar() {
         for _ in 0..10 {
             d.frame(vec![]);
         }
-        let first = d.button(t("toolbar.select"));
+        let first = d.button(&with_key(tool_action("toolbar.select"), "toolbar.select"));
         let last = d.button(t("view.iso"));
         assert!(
             last.min.x >= screen.x,
@@ -5450,7 +5450,7 @@ fn a_toolbar_group_moves_to_a_new_row() {
     drop_at(&mut d, egui::pos2(600.0, 500.0));
 
     // The grips are not mistaken for the controls named like their groups.
-    d.button(t("toolbar.group"));
+    d.button(&with_key(Action::Group, "toolbar.group"));
     d.button(t("menu.view"));
 
     // Into the second row, after what is there.
@@ -5714,7 +5714,7 @@ fn box_select_group_and_move() {
     // The outliner of the undone group is still on record.
     d.buttons.clear();
     d.frame(vec![]);
-    d.click_at(d.button(t("toolbar.group")).center());
+    d.click_at(d.button(&with_key(Action::Group, "toolbar.group")).center());
     d.screen = narrow;
     d.frame(vec![]);
     assert!(matches!(picked(&d)[..], [N::Group(_)]), "{:?}", picked(&d));
@@ -5972,9 +5972,12 @@ fn grouping_a_drawing_says_why() {
     assert!(!d.app.menu_state(&ctx).delete);
 
     let why = Some(t("error.group_drawing").to_owned());
-    for label in ["toolbar.group", "toolbar.component"] {
+    for (action, label) in [
+        (Action::Group, "toolbar.group"),
+        (Action::MakeComponent, "toolbar.component"),
+    ] {
         d.app.error = None;
-        d.click_at(d.button(t(label)).center());
+        d.click_at(d.button(&with_key(action, label)).center());
         assert_eq!(d.app.error, why, "{label}");
     }
     d.app.error = None;
@@ -6886,7 +6889,9 @@ fn zoom_to_selection_and_toward_the_cursor() {
     assert!(!d.app.menu_state(&ctx).zoom_selection);
     d.key_with(K::Z, egui::Modifiers::SHIFT);
     assert_eq!(d.app.orbit, overview);
-    let below_list = d.button(t("menu.zoom_selection")).center();
+    let below_list = d
+        .button(&with_key(Action::ZoomSelection, "menu.zoom_selection"))
+        .center();
     d.click_at(below_list);
     assert_eq!(d.app.orbit, overview);
 
@@ -6929,7 +6934,9 @@ fn zoom_to_selection_and_toward_the_cursor() {
     // The same from the button under the Outliner and from a row's own menu.
     d.app.orbit = overview;
     d.frame(vec![]);
-    let below_list = d.button(t("menu.zoom_selection")).center();
+    let below_list = d
+        .button(&with_key(Action::ZoomSelection, "menu.zoom_selection"))
+        .center();
     d.click_at(below_list);
     d.frame(vec![]);
     framed(&d);
@@ -6958,7 +6965,7 @@ fn zoom_to_selection_and_toward_the_cursor() {
     let item = d
         .buttons
         .values()
-        .filter(|x| x.0 == t("menu.zoom_selection"))
+        .filter(|x| x.0 == with_key(Action::ZoomSelection, "menu.zoom_selection"))
         .map(|x| x.2.center())
         .find(|p| p.distance(below_list) > 1.0)
         .expect("the row menu has the item");
@@ -7749,4 +7756,250 @@ fn a_section_plane_placed_and_managed_from_the_menu() {
     d.frame(vec![]);
     assert_eq!(d.app.scene.project().section(), None);
     assert_eq!(d.app.menu_state(&ctx).section, None);
+}
+
+/// A button's name as the default keys label it.
+fn with_key(action: Action, key: &str) -> String {
+    Shortcuts::default().label(action, key)
+}
+
+fn tool_action(label: &str) -> Action {
+    Action::Tool(TOOLS.iter().position(|t| t.0 == label).unwrap())
+}
+
+/// Opens the shortcut window with only the rows that match `search`.
+fn shortcut_rows(d: &mut Driver, search: &str) {
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::Shortcuts);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    ctx.memory_mut(|m| m.request_focus(shortcuts::search_id()));
+    d.frame(vec![]);
+    d.key_with(egui::Key::A, COMMAND);
+    d.frame(vec![egui::Event::Text(search.into())]);
+    ctx.memory_mut(|m| m.surrender_focus(shortcuts::search_id()));
+    // Buttons that the search took away are not asked about again.
+    d.buttons.clear();
+    d.frame(vec![]);
+    d.frame(vec![]);
+}
+
+/// Clicks the button announced as `name`.
+fn press_button(d: &mut Driver, name: &str) {
+    // Rows move as messages come and go: only what is there now counts.
+    d.buttons.clear();
+    d.frame(vec![]);
+    let at = d.button(name).center();
+    d.click_at(at);
+    d.frame(vec![]);
+}
+
+#[test]
+fn a_shortcut_changed_in_the_window_works_and_is_kept() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    use egui::Key as K;
+    let file = temp_dir("shortcuts").join("data").join("shortcuts.json");
+    d.app.shortcuts_file = Some(file.clone());
+    let (line, circle) = (tool_action("toolbar.line"), tool_action("toolbar.circle"));
+    let line_row = format!("{}: ", t("toolbar.line"));
+
+    shortcut_rows(&mut d, t("toolbar.line"));
+    assert!(d.text.contains(t("shortcut.title")), "{}", d.text);
+    assert!(!d.text.contains(t("toolbar.circle")), "the search filters");
+
+    // Waiting for a key, the letter is for the row and no tool hears it.
+    press_button(&mut d, &format!("{line_row}L"));
+    assert!(
+        d.text
+            .contains(&tf("shortcut.press", &[&t("toolbar.line")]))
+    );
+    d.letter(K::W, "w");
+    assert!(d.app.tool.same_kind(&Tool::select(0.0)));
+    assert!(d.app.typed.is_empty());
+    assert_eq!(d.app.shortcuts.chord(line), Some(Chord::plain(K::W)));
+    // Saved at once, only the difference.
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        Shortcuts::parse(&saved, false),
+        Some(d.app.shortcuts.clone())
+    );
+    assert!(saved.contains("tool/line") && !saved.contains("tool/circle"));
+    d.letter(K::W, "w");
+    assert!(d.app.tool.same_kind(&Tool::line(0.0)), "the new key");
+    d.key(K::Space);
+    d.letter(K::L, "l");
+    assert!(
+        d.app.tool.same_kind(&Tool::select(0.0)),
+        "the old one is free"
+    );
+
+    // With Alt or a Ctrl that is not the command key it is no shortcut of ours.
+    for held in [egui::Modifiers::ALT, egui::Modifiers::CTRL] {
+        d.frame(vec![egui::Event::Key {
+            key: K::W,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: held,
+        }]);
+        d.frame(vec![egui::Event::Key {
+            key: K::W,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: held,
+        }]);
+        assert!(d.app.tool.same_kind(&Tool::select(0.0)), "{held:?}");
+    }
+
+    // A fixed key is refused, the row keeps waiting, and Esc gives up.
+    d.buttons.clear();
+    d.frame(vec![]);
+    press_button(&mut d, &format!("{line_row}W"));
+    d.key(K::Num1);
+    assert!(
+        d.text.contains(&tf("shortcut.fixed", &[&"1"])),
+        "{}",
+        d.text
+    );
+    // egui makes a Copy of Cmd+C.
+    d.frame(vec![egui::Event::Copy]);
+    d.frame(vec![]);
+    let copy = Chord::cmd(K::C).text();
+    assert!(
+        d.text.contains(&tf("shortcut.fixed", &[&copy])),
+        "{}",
+        d.text
+    );
+    d.key(K::Escape);
+    d.frame(vec![]);
+    assert!(
+        !d.text
+            .contains(&tf("shortcut.press", &[&t("toolbar.line")]))
+    );
+    assert_eq!(d.app.shortcuts.chord(line), Some(Chord::plain(K::W)));
+
+    // A taken key: Cancel leaves both as they are, Replace moves it.
+    press_button(&mut d, &format!("{line_row}W"));
+    d.letter(K::C, "c");
+    let conflict = tf("shortcut.conflict", &[&"C", &t("toolbar.circle")]);
+    assert!(d.text.contains(&conflict), "{}", d.text);
+    press_button(&mut d, t("shortcut.cancel"));
+    assert!(!d.text.contains(&conflict));
+    assert_eq!(d.app.shortcuts.chord(line), Some(Chord::plain(K::W)));
+    assert_eq!(d.app.shortcuts.chord(circle), Some(Chord::plain(K::C)));
+    press_button(&mut d, &format!("{line_row}W"));
+    d.letter(K::C, "c");
+    press_button(&mut d, t("shortcut.replace"));
+    assert_eq!(d.app.shortcuts.chord(line), Some(Chord::plain(K::C)));
+    assert_eq!(d.app.shortcuts.chord(circle), None);
+    // Under the row: what C means inside a tool.
+    assert!(d.text.contains(t("shortcut.note_copy")), "{}", d.text);
+
+    // Empty, default, and all the defaults.
+    press_button(
+        &mut d,
+        &format!("{}: {}", t("shortcut.clear"), t("toolbar.line")),
+    );
+    assert_eq!(d.app.shortcuts.chord(line), None);
+    let reset = format!("{}: {}", t("shortcut.reset"), t("toolbar.line"));
+    press_button(&mut d, &reset);
+    assert_eq!(d.app.shortcuts.chord(line), Some(Chord::plain(K::L)));
+    assert_eq!(d.app.shortcuts.chord(circle), None);
+    press_button(&mut d, t("shortcut.reset_all"));
+    assert_eq!(d.app.shortcuts, Shortcuts::default());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+}
+
+#[test]
+fn a_changed_key_shows_in_the_toolbar_and_menu_and_runs_once() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    use egui::Key as K;
+    d.app
+        .shortcuts
+        .set(Action::Parallel(true), Some(Chord::cmd(K::L)));
+    d.app.shortcuts.set(Action::About, Some(Chord::plain(K::W)));
+    d.frame(vec![]);
+    // Without a native menu the Cmd chord reaches the app, once.
+    d.key_with(K::L, COMMAND);
+    assert!(d.app.orbit.parallel);
+    assert!(d.app.tool.same_kind(&Tool::select(0.0)), "Cmd+L is not L");
+    let line = tool_action("toolbar.line");
+    d.app.shortcuts.set(line, Some(Chord::shift(K::W)));
+    d.buttons.clear();
+    d.frame(vec![]);
+    d.button(&format!("{} (Shift+W)", t("toolbar.line")));
+
+    // In a text box no single key runs anything.
+    ctx_focus(&mut d, tag_name_id());
+    d.letter(K::W, "w");
+    d.key_with(K::W, egui::Modifiers::SHIFT);
+    d.letter(K::R, "r");
+    assert_eq!(d.app.tag_name, "wr");
+    assert!(!d.app.about_open);
+    assert!(d.app.tool.same_kind(&Tool::select(0.0)));
+    d.ctx.memory_mut(|m| m.surrender_focus(tag_name_id()));
+    d.frame(vec![]);
+    d.letter(K::W, "w");
+    assert!(d.app.about_open);
+    // Nor with a value being typed.
+    d.app.about_open = false;
+    // Nor does a Cmd key delete from the model while a box has the keyboard.
+    d.app.orbit.parallel = false;
+    d.frame(vec![]);
+    draw_a_box(&mut d);
+    d.key(K::Space);
+    d.click([5.0, 5.0, 3.0]);
+    d.app.shortcuts.set(Action::Delete, Some(Chord::cmd(K::D)));
+    let before = d.counts();
+    ctx_focus(&mut d, tag_name_id());
+    d.key_with(K::D, COMMAND);
+    assert_eq!(d.counts(), before);
+    d.ctx.memory_mut(|m| m.surrender_focus(tag_name_id()));
+    d.frame(vec![]);
+    d.frame(vec![egui::Event::Text("5".into())]);
+    d.letter(K::W, "w");
+    assert!(!d.app.about_open);
+}
+
+fn ctx_focus(d: &mut Driver, id: egui::Id) {
+    d.ctx.memory_mut(|m| m.request_focus(id));
+    d.frame(vec![]);
+    assert!(d.ctx.text_edit_focused());
+}
+
+#[test]
+fn a_broken_shortcut_file_is_told_and_kept() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let file = temp_dir("shortcuts-broken").join("shortcuts.json");
+    std::fs::write(&file, "{ not json").unwrap();
+    d.app.shortcuts_file = Some(file.clone());
+    d.app.read_shortcuts();
+    assert_eq!(d.app.shortcuts, Shortcuts::default());
+    assert_eq!(
+        d.app.error,
+        Some(tf("error.shortcuts_broken", &[&file.display()]))
+    );
+    d.frame(vec![]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+    // The first change writes over it.
+    shortcut_rows(&mut d, t("toolbar.line"));
+    press_button(
+        &mut d,
+        &format!("{}: {}", t("shortcut.clear"), t("toolbar.line")),
+    );
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        Shortcuts::parse(&saved, false),
+        Some(d.app.shortcuts.clone())
+    );
+
+    // No file at all is not a broken one.
+    d.app.error = None;
+    d.app.shortcuts_file = Some(file.with_file_name("none.json"));
+    d.app.read_shortcuts();
+    assert_eq!(d.app.error, None);
 }

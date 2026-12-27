@@ -1,11 +1,13 @@
 //! The menu bar (ADR-013). One table, `tree`, describes it. macOS and Windows build
 //! a native menu from it with `muda`; Linux draws the same table with egui.
-//! Every click and every Cmd/Ctrl shortcut becomes an `Action`, and `App::apply`
-//! runs it.
+//! Every click and every shortcut becomes an `Action`, and `App::apply` runs it.
+//! The keys are in `shortcuts`.
 
 use eframe::egui;
 use wangungis_i18n::{Lang, t};
 use wangungis_render::FaceStyle;
+
+use crate::shortcuts::{Chord, Shortcuts};
 
 /// Fixed text in both languages, so that anyone can find it.
 pub const LANG_MENU: &str = "Bahasa / Language";
@@ -54,6 +56,8 @@ pub enum Action {
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
     ResetToolbar,
+    /// The window that changes the keys.
+    Shortcuts,
     SetTheme(egui::ThemePreference),
     SetLang(Lang),
     Account,
@@ -74,7 +78,7 @@ impl Action {
     }
 
     /// Every action there can be.
-    fn all() -> Vec<Action> {
+    pub(crate) fn all() -> Vec<Action> {
         use Action::*;
         [
             New,
@@ -102,6 +106,7 @@ impl Action {
             ZoomExtents,
             ZoomSelection,
             ResetToolbar,
+            Shortcuts,
             Account,
             About,
             Quit,
@@ -135,23 +140,6 @@ impl Action {
     }
 }
 
-/// Cmd (Ctrl off macOS) plus a key, and Shift if `shift`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Accel {
-    pub key: egui::Key,
-    pub shift: bool,
-}
-
-impl Accel {
-    pub fn modifiers(self) -> egui::Modifiers {
-        if self.shift {
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
-        } else {
-            egui::Modifiers::COMMAND
-        }
-    }
-}
-
 /// The View menu's face style group, with each entry's catalog key.
 const STYLES: [(FaceStyle, &str); 4] = [
     (FaceStyle::Shaded, "view.style_shaded"),
@@ -172,7 +160,6 @@ pub struct Item {
     /// Catalog keys of the label and of the hover text (egui menu only).
     pub label: &'static str,
     pub tip: Option<&'static str>,
-    pub accel: Option<Accel>,
 }
 
 impl Item {
@@ -181,22 +168,11 @@ impl Item {
             action,
             label,
             tip: None,
-            accel: None,
         }
     }
 
     fn tip(mut self, tip: &'static str) -> Self {
         self.tip = Some(tip);
-        self
-    }
-
-    fn cmd(mut self, key: egui::Key) -> Self {
-        self.accel = Some(Accel { key, shift: false });
-        self
-    }
-
-    fn cmd_shift(mut self, key: egui::Key) -> Self {
-        self.accel = Some(Accel { key, shift: true });
         self
     }
 }
@@ -220,22 +196,13 @@ pub struct Menu {
 /// macOS users look for them.
 pub fn tree(mac: bool) -> Vec<Menu> {
     use Entry::{HideGroup, Item as I, Language, Sep};
-    use egui::Key as K;
-    let quit = || I(Item::new(Action::Quit, "menu.quit").cmd(K::Q));
+    let quit = || I(Item::new(Action::Quit, "menu.quit"));
     let about = || I(Item::new(Action::About, "menu.about"));
     let mut file = vec![
-        I(Item::new(Action::New, "menu.new")
-            .tip("menu.new_tip")
-            .cmd(K::N)),
-        I(Item::new(Action::Open, "menu.open")
-            .tip("menu.open_tip")
-            .cmd(K::O)),
-        I(Item::new(Action::Save, "menu.save")
-            .tip("menu.save_tip")
-            .cmd(K::S)),
-        I(Item::new(Action::SaveAs, "menu.save_as")
-            .tip("menu.save_as_tip")
-            .cmd_shift(K::S)),
+        I(Item::new(Action::New, "menu.new").tip("menu.new_tip")),
+        I(Item::new(Action::Open, "menu.open").tip("menu.open_tip")),
+        I(Item::new(Action::Save, "menu.save").tip("menu.save_tip")),
+        I(Item::new(Action::SaveAs, "menu.save_as").tip("menu.save_as_tip")),
         I(Item::new(Action::Export, "menu.export").tip("menu.export_tip")),
         I(Item::new(Action::Export3dTiles, "menu.export_3dtiles").tip("menu.export_3dtiles_tip")),
         I(Item::new(Action::Validate, "menu.validate").tip("menu.validate_tip")),
@@ -246,19 +213,19 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         I(Item::new(Action::ProjectCrs, "menu.project_crs").tip("menu.project_crs_tip")),
     ];
     let edit = vec![
-        I(Item::new(Action::Undo, "menu.undo").cmd(K::Z)),
-        I(Item::new(Action::Redo, "menu.redo").cmd_shift(K::Z)),
+        I(Item::new(Action::Undo, "menu.undo")),
+        I(Item::new(Action::Redo, "menu.redo")),
         Sep,
-        I(Item::new(Action::Cut, "menu.cut").cmd(K::X)),
-        I(Item::new(Action::Copy, "menu.copy").cmd(K::C)),
-        I(Item::new(Action::Paste, "menu.paste").cmd(K::V)),
-        I(Item::new(Action::SelectAll, "menu.select_all").cmd(K::A)),
+        I(Item::new(Action::Cut, "menu.cut")),
+        I(Item::new(Action::Copy, "menu.copy")),
+        I(Item::new(Action::Paste, "menu.paste")),
+        I(Item::new(Action::SelectAll, "menu.select_all")),
         Sep,
         I(Item::new(Action::Delete, "menu.delete")),
         Sep,
-        I(Item::new(Action::Group, "toolbar.group").cmd(K::G)),
+        I(Item::new(Action::Group, "toolbar.group")),
         I(Item::new(Action::MakeComponent, "toolbar.component")),
-        I(Item::new(Action::Dissolve, "toolbar.dissolve").cmd_shift(K::G)),
+        I(Item::new(Action::Dissolve, "toolbar.dissolve")),
     ];
     let mut view = vec![
         I(Item::new(Action::ZoomExtents, "toolbar.zoom_extents")),
@@ -294,8 +261,6 @@ pub fn tree(mac: bool) -> Vec<Menu> {
     view.push(Sep);
     view.extend(THEMES.map(|(choice, key)| I(Item::new(Action::SetTheme(choice), key))));
     view.extend([Sep, I(Item::new(Action::ResetToolbar, "toolbar.reset"))]);
-    // A single letter is a tool key: it stays in the label, not on a native
-    // accelerator, which would take the letter from the text boxes.
     let tools = crate::TOOLS
         .iter()
         .enumerate()
@@ -303,6 +268,7 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         .collect();
     let mut help = vec![
         I(Item::new(Action::Formats, "menu.formats").tip("menu.formats_tip")),
+        I(Item::new(Action::Shortcuts, "menu.shortcuts")),
         I(Item::new(Action::Account, "menu.account")),
     ];
     let mut menus = Vec::new();
@@ -338,22 +304,6 @@ pub fn tree(mac: bool) -> Vec<Menu> {
         },
     ]);
     menus
-}
-
-/// The action a Cmd/Ctrl shortcut stands for. egui's key handling uses it where
-/// the OS does not deliver shortcuts to a native menu.
-pub fn shortcut(key: egui::Key, shift: bool) -> Option<Action> {
-    tree(false)
-        .into_iter()
-        .flat_map(|m| m.entries)
-        .find_map(|e| match e {
-            Entry::Item(Item {
-                action,
-                accel: Some(a),
-                ..
-            }) if a.key == key && a.shift == shift => Some(action),
-            _ => None,
-        })
 }
 
 /// What the menu can do now; disabled entries are grayed.
@@ -416,7 +366,7 @@ fn lang_label(lang: Lang) -> String {
 /// box they would act on, and egui handles those keys itself.
 // ponytail: compiled everywhere so that the tests keep it honest, drawn only
 // where `Bar::native` is false: Linux, and tests.
-pub fn show(ui: &mut egui::Ui, on: Enabled) -> Option<Action> {
+pub fn show(ui: &mut egui::Ui, on: Enabled, keys: &Shortcuts) -> Option<Action> {
     let mut picked = None;
     for menu in tree(false) {
         ui.menu_button(title(&menu), |ui| {
@@ -432,7 +382,7 @@ pub fn show(ui: &mut egui::Ui, on: Enabled) -> Option<Action> {
                         continue;
                     }
                     Entry::Item(it) if it.action.is_clipboard() => continue,
-                    Entry::Item(it) => picked = picked.or(item(ui, it, on)),
+                    Entry::Item(it) => picked = picked.or(item(ui, it, on, keys)),
                     Entry::Language => picked = picked.or(language(ui)),
                     Entry::HideGroup => {}
                 }
@@ -443,53 +393,37 @@ pub fn show(ui: &mut egui::Ui, on: Enabled) -> Option<Action> {
     picked
 }
 
-fn item(ui: &mut egui::Ui, it: &Item, on: Enabled) -> Option<Action> {
-    if let Action::SetTheme(choice) = it.action {
-        let clicked = ui.radio(on.theme == choice, t(it.label)).clicked();
-        return clicked.then(|| {
-            ui.close();
-            it.action
-        });
-    }
-    if let Action::Style(style) = it.action {
-        let clicked = ui.radio(on.face_style == style, t(it.label)).clicked();
-        return clicked.then(|| {
-            ui.close();
-            it.action
-        });
-    }
-    if it.action == Action::SectionActive {
+fn item(ui: &mut egui::Ui, it: &Item, on: Enabled, keys: &Shortcuts) -> Option<Action> {
+    // Check and radio entries have no room for a key at the side.
+    let labelled = || keys.label(it.action, it.label);
+    let clicked = if let Action::SetTheme(choice) = it.action {
+        ui.radio(on.theme == choice, labelled())
+    } else if let Action::Style(style) = it.action {
+        ui.radio(on.face_style == style, labelled())
+    } else if it.action == Action::SectionActive {
         let mut checked = on.section == Some(true);
-        let box_ = egui::Checkbox::new(&mut checked, t(it.label));
-        return ui
-            .add_enabled(on.allows(it.action), box_)
-            .clicked()
-            .then(|| {
-                ui.close();
-                it.action
-            });
-    }
-    if let Action::Parallel(parallel) = it.action {
-        return ui
-            .radio(on.parallel == parallel, t(it.label))
-            .clicked()
-            .then(|| {
-                ui.close();
-                it.action
-            });
-    }
-    let mut button = egui::Button::new(t(it.label));
-    if let Some(a) = it.accel {
-        button = button.shortcut_text(
-            ui.ctx()
-                .format_shortcut(&egui::KeyboardShortcut::new(a.modifiers(), a.key)),
-        );
-    }
-    let mut resp = ui.add_enabled(on.allows(it.action), button);
-    if let Some(tip) = it.tip {
-        resp = resp.on_hover_text(t(tip));
-    }
-    resp.clicked().then(|| {
+        let box_ = egui::Checkbox::new(&mut checked, labelled());
+        ui.add_enabled(on.allows(it.action), box_)
+    } else if let Action::Parallel(parallel) = it.action {
+        ui.radio(on.parallel == parallel, labelled())
+    } else {
+        let mut button = egui::Button::new(t(it.label));
+        if let Some(c) = keys.chord(it.action) {
+            let shown = if c.command {
+                ui.ctx()
+                    .format_shortcut(&egui::KeyboardShortcut::new(c.modifiers(), c.key))
+            } else {
+                c.text()
+            };
+            button = button.shortcut_text(shown);
+        }
+        let mut resp = ui.add_enabled(on.allows(it.action), button);
+        if let Some(tip) = it.tip {
+            resp = resp.on_hover_text(t(tip));
+        }
+        resp
+    };
+    clicked.clicked().then(|| {
         ui.close();
         it.action
     })
@@ -518,7 +452,37 @@ fn language(ui: &mut egui::Ui) -> Option<Action> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn muda_code(key: egui::Key) -> Option<muda::accelerator::Code> {
-    format!("Key{}", key.name()).parse().ok()
+    // Letters are `KeyA`; Space and F1 go by their own names.
+    let name = key.name();
+    if name.len() == 1 {
+        format!("Key{name}").parse().ok()
+    } else {
+        name.parse().ok()
+    }
+}
+
+/// The text of a native entry and the chord it takes as accelerator: only a
+/// Cmd/Ctrl chord is one. A single key is written beside the text and `App` runs
+/// it, so that it stays with the text boxes and never runs twice. While a new key
+/// is being typed only Quit keeps its accelerator, so that the window sees the
+/// chord.
+#[cfg_attr(
+    not(any(test, target_os = "macos", target_os = "windows")),
+    allow(dead_code)
+)]
+fn native_entry(
+    action: Action,
+    key: &str,
+    keys: &Shortcuts,
+    capturing: bool,
+) -> (String, Option<Chord>) {
+    let chord = keys.chord(action);
+    let text = match chord {
+        Some(c) if !c.command => keys.label(action, key),
+        _ => t(key).to_owned(),
+    };
+    let accel = chord.filter(|c| c.command && (!capturing || action == Action::Quit));
+    (text, accel)
 }
 
 /// The native menu bar. A stand-in with the same calls where there is none: Linux,
@@ -529,7 +493,7 @@ pub struct Bar;
 
 #[cfg(not(all(any(target_os = "macos", target_os = "windows"), not(test))))]
 impl Bar {
-    pub fn build() -> Self {
+    pub fn build(_keys: &Shortcuts) -> Self {
         Bar
     }
     pub fn attach(&self, _cc: &eframe::CreationContext<'_>) {}
@@ -537,7 +501,7 @@ impl Bar {
     pub fn native(&self) -> bool {
         false
     }
-    pub fn sync(&mut self, _on: Enabled) {}
+    pub fn sync(&mut self, _on: Enabled, _keys: &Shortcuts, _capturing: bool) {}
     #[cfg_attr(test, allow(dead_code))]
     pub fn suspend(&mut self) {}
     #[cfg_attr(test, allow(dead_code))]
@@ -562,29 +526,70 @@ mod native {
 
     use super::*;
 
-    /// Something whose text follows the language.
+    /// An entry whose text and key can change.
     enum Text {
         Item(MenuItem),
         Check(CheckMenuItem),
-        Sub(Submenu),
     }
 
     impl Text {
-        fn set(&self, text: &str) {
+        fn set(&self, text: &str, accel: Option<Accelerator>) {
+            // An accelerator the OS refuses leaves the entry without one.
             match self {
-                Text::Item(i) => i.set_text(text),
-                Text::Check(c) => c.set_text(text),
-                Text::Sub(s) => s.set_text(text),
+                Text::Item(i) => {
+                    i.set_text(text);
+                    let _ = i.set_accelerator(accel);
+                }
+                Text::Check(c) => {
+                    c.set_text(text);
+                    let _ = c.set_accelerator(accel);
+                }
+            }
+        }
+
+        fn set_enabled(&self, on: bool) {
+            match self {
+                Text::Item(i) => i.set_enabled(on),
+                Text::Check(c) => c.set_enabled(on),
             }
         }
     }
 
+    fn accelerator(c: Chord) -> Accelerator {
+        let mut mods = if cfg!(target_os = "macos") {
+            Modifiers::META
+        } else {
+            Modifiers::CONTROL
+        };
+        if c.shift {
+            mods |= Modifiers::SHIFT;
+        }
+        Accelerator::new(
+            mods,
+            muda_code(c.key).expect("every accelerator key has a code"),
+        )
+    }
+
+    fn shown(
+        action: Action,
+        key: &str,
+        keys: &Shortcuts,
+        capturing: bool,
+    ) -> (String, Option<Accelerator>) {
+        let (text, chord) = native_entry(action, key, keys, capturing);
+        (text, chord.map(accelerator))
+    }
+
     struct Built {
         menu: Rc<Menu>,
-        texts: Vec<(Text, &'static str)>,
+        /// The submenus, by title key.
+        titles: Vec<(Submenu, &'static str)>,
+        /// Every entry that can have a key, with its label key.
+        entries: Vec<(Action, Text, &'static str)>,
         gated: Vec<(Action, MenuItem)>,
-        /// Every item with a Cmd/Ctrl accelerator.
-        accelerated: Vec<MenuItem>,
+        /// The keys the entries show now, and whether a new one is being typed.
+        keys: Shortcuts,
+        capturing: bool,
         /// The main window, once `attach` knows it; the Windows hook reads it.
         #[cfg(target_os = "windows")]
         hwnd: Arc<AtomicIsize>,
@@ -606,13 +611,15 @@ mod native {
 
     impl Bar {
         /// Builds the menu. Call on the main thread, before `run_native`.
-        pub fn build() -> Self {
+        pub fn build(keys: &Shortcuts) -> Self {
             let menu = Menu::new();
             let mut b = Built {
                 menu: Rc::new(menu),
-                texts: Vec::new(),
+                titles: Vec::new(),
+                entries: Vec::new(),
                 gated: Vec::new(),
-                accelerated: Vec::new(),
+                keys: keys.clone(),
+                capturing: false,
                 #[cfg(target_os = "windows")]
                 hwnd: Arc::default(),
                 langs: Vec::new(),
@@ -629,92 +636,54 @@ mod native {
                 for entry in &m.entries {
                     let appended = match entry {
                         Entry::Sep => sub.append(&PredefinedMenuItem::separator()),
-                        Entry::Item(Item {
-                            action: action @ Action::SetTheme(choice),
-                            label,
-                            ..
-                        }) => {
-                            // `sync` puts the mark.
-                            let c =
-                                CheckMenuItem::with_id(action.id(), t(label), true, false, None);
-                            let appended = sub.append(&c);
-                            b.themes.push((*choice, c));
-                            appended
-                        }
-                        Entry::Item(Item {
-                            action: action @ Action::Style(style),
-                            label,
-                            ..
-                        }) => {
-                            let c =
-                                CheckMenuItem::with_id(action.id(), t(label), true, false, None);
-                            let appended = sub.append(&c);
-                            b.styles.push((*style, c.clone()));
-                            b.texts.push((Text::Check(c), label));
-                            appended
-                        }
-                        Entry::Item(it) if it.action == Action::SectionActive => {
-                            let c = CheckMenuItem::with_id(
-                                it.action.id(),
-                                t(it.label),
-                                false,
-                                false,
-                                None,
-                            );
-                            let appended = sub.append(&c);
-                            b.section = Some(c.clone());
-                            b.texts.push((Text::Check(c), it.label));
-                            appended
-                        }
-                        Entry::Item(it) if matches!(it.action, Action::Parallel(_)) => {
-                            let parallel = it.action == Action::Parallel(true);
-                            let c = CheckMenuItem::with_id(
-                                it.action.id(),
-                                t(it.label),
-                                true,
-                                !parallel,
-                                None,
-                            );
-                            let appended = sub.append(&c);
-                            b.projections.push((parallel, c.clone()));
-                            b.texts.push((Text::Check(c), it.label));
-                            appended
-                        }
                         Entry::Item(it) => {
-                            let accel = it.accel.map(|a| {
-                                let mut mods = if cfg!(target_os = "macos") {
-                                    Modifiers::META
-                                } else {
-                                    Modifiers::CONTROL
-                                };
-                                if a.shift {
-                                    mods |= Modifiers::SHIFT;
+                            let (text, accel) = shown(it.action, it.label, keys, false);
+                            let id = it.action.id();
+                            // `sync` puts the marks.
+                            let check = |on: bool, mark: bool| {
+                                CheckMenuItem::with_id(&id, &text, on, mark, accel)
+                            };
+                            let (made, appended) = match it.action {
+                                Action::SetTheme(choice) => {
+                                    let c = check(true, false);
+                                    b.themes.push((choice, c.clone()));
+                                    (Text::Check(c.clone()), sub.append(&c))
                                 }
-                                Accelerator::new(
-                                    mods,
-                                    muda_code(a.key).expect("every accelerator key has a code"),
-                                )
-                            });
-                            let mi = MenuItem::with_id(it.action.id(), t(it.label), true, accel);
-                            if it.accel.is_some() {
-                                b.accelerated.push(mi.clone());
-                            }
-                            if matches!(
-                                it.action,
-                                Action::Save
-                                    | Action::Undo
-                                    | Action::Redo
-                                    | Action::Delete
-                                    | Action::Group
-                                    | Action::MakeComponent
-                                    | Action::Dissolve
-                                    | Action::SectionFlip
-                                    | Action::SectionDelete
-                            ) {
-                                b.gated.push((it.action, mi.clone()));
-                            }
-                            let appended = sub.append(&mi);
-                            b.texts.push((Text::Item(mi), it.label));
+                                Action::Style(style) => {
+                                    let c = check(true, false);
+                                    b.styles.push((style, c.clone()));
+                                    (Text::Check(c.clone()), sub.append(&c))
+                                }
+                                Action::SectionActive => {
+                                    let c = check(false, false);
+                                    b.section = Some(c.clone());
+                                    (Text::Check(c.clone()), sub.append(&c))
+                                }
+                                Action::Parallel(parallel) => {
+                                    let c = check(true, !parallel);
+                                    b.projections.push((parallel, c.clone()));
+                                    (Text::Check(c.clone()), sub.append(&c))
+                                }
+                                action => {
+                                    let mi = MenuItem::with_id(&id, &text, true, accel);
+                                    if matches!(
+                                        action,
+                                        Action::Save
+                                            | Action::Undo
+                                            | Action::Redo
+                                            | Action::Delete
+                                            | Action::Group
+                                            | Action::MakeComponent
+                                            | Action::Dissolve
+                                            | Action::SectionFlip
+                                            | Action::SectionDelete
+                                    ) {
+                                        b.gated.push((action, mi.clone()));
+                                    }
+                                    (Text::Item(mi.clone()), sub.append(&mi))
+                                }
+                            };
+                            b.entries.push((it.action, made, it.label));
                             appended
                         }
                         Entry::Language => {
@@ -742,7 +711,7 @@ mod native {
                 }
                 b.menu.append(&sub).expect("a submenu can be appended");
                 if !m.title.is_empty() {
-                    b.texts.push((Text::Sub(sub), m.title));
+                    b.titles.push((sub, m.title));
                 }
             }
             Bar(Some(b))
@@ -803,7 +772,7 @@ mod native {
         }
 
         /// Grays and relabels what changed; the OS menu is touched only then.
-        pub fn sync(&mut self, on: Enabled) {
+        pub fn sync(&mut self, on: Enabled, keys: &Shortcuts, capturing: bool) {
             let Some(b) = &mut self.0 else { return };
             if b.on != Some(on) {
                 for (action, item) in &b.gated {
@@ -812,16 +781,17 @@ mod native {
                 b.on = Some(on);
             }
             let lang = wangungis_i18n::current();
-            if b.shown != lang {
-                for (text, key) in &b.texts {
-                    text.set(t(key));
+            if b.shown != lang || b.keys != *keys || b.capturing != capturing {
+                for (sub, key) in &b.titles {
+                    sub.set_text(t(key));
                 }
-                for (choice, c) in &b.themes {
-                    if let Some((_, key)) = THEMES.iter().find(|(t, _)| t == choice) {
-                        c.set_text(t(key));
-                    }
+                for (action, made, key) in &b.entries {
+                    let (text, accel) = shown(*action, key, keys, capturing);
+                    made.set(&text, accel);
                 }
                 b.shown = lang;
+                b.keys = keys.clone();
+                b.capturing = capturing;
             }
             // A click on a checked item unchecks it: put the marks right every time.
             for (choice, c) in &b.themes {
@@ -857,8 +827,10 @@ mod native {
         // is checked by hand in the native-window test (docs/user/uji-asap.md).
         pub fn suspend(&mut self) {
             if let Some(b) = &self.0 {
-                for item in &b.accelerated {
-                    item.set_enabled(false);
+                for (action, item, _) in &b.entries {
+                    if b.keys.chord(*action).is_some_and(|c| c.command) {
+                        item.set_enabled(false);
+                    }
                 }
             }
         }
@@ -867,8 +839,10 @@ mod native {
         /// and anything clicked or typed meanwhile is dropped.
         pub fn resume(&mut self) {
             if let Some(b) = &mut self.0 {
-                for item in &b.accelerated {
-                    item.set_enabled(true);
+                for (action, item, _) in &b.entries {
+                    if b.keys.chord(*action).is_some_and(|c| c.command) {
+                        item.set_enabled(true);
+                    }
                 }
                 b.on = None;
                 b.queue.lock().expect("menu queue").clear();
@@ -942,6 +916,7 @@ mod tests {
 
     #[test]
     fn labels_exist_and_no_accelerator_twice() {
+        let keys = Shortcuts::default();
         for mac in [false, true] {
             let mut accels = Vec::new();
             for m in tree(mac) {
@@ -953,7 +928,7 @@ mod tests {
                     if let Some(tip) = i.tip {
                         assert_ne!(t(tip), tip, "{tip}");
                     }
-                    if let Some(a) = i.accel {
+                    if let Some(a) = keys.chord(i.action) {
                         assert!(!accels.contains(&a), "{a:?} on two entries");
                         accels.push(a);
                     }
@@ -964,9 +939,14 @@ mod tests {
 
     #[test]
     fn single_letter_tools_have_no_accelerator() {
+        let keys = Shortcuts::default();
         for i in items(false) {
             if matches!(i.action, Action::Tool(_) | Action::View(_)) {
-                assert!(i.accel.is_none(), "{:?}", i.action);
+                assert!(
+                    keys.chord(i.action).is_none_or(|c| !c.command),
+                    "{:?}",
+                    i.action
+                );
             }
         }
         assert_eq!(
@@ -981,29 +961,61 @@ mod tests {
     #[test]
     fn shortcuts_find_their_actions() {
         use egui::Key as K;
-        assert_eq!(shortcut(K::Z, false), Some(Action::Undo));
-        assert_eq!(shortcut(K::Z, true), Some(Action::Redo));
-        assert_eq!(shortcut(K::S, true), Some(Action::SaveAs));
-        assert_eq!(shortcut(K::G, false), Some(Action::Group));
-        assert_eq!(shortcut(K::G, true), Some(Action::Dissolve));
-        assert_eq!(shortcut(K::L, false), None);
+        let keys = Shortcuts::default();
+        assert_eq!(keys.action(Chord::cmd(K::Z)), Some(Action::Undo));
+        assert_eq!(keys.action(Chord::cmd_shift(K::Z)), Some(Action::Redo));
+        assert_eq!(keys.action(Chord::cmd_shift(K::S)), Some(Action::SaveAs));
+        assert_eq!(keys.action(Chord::cmd(K::G)), Some(Action::Group));
+        assert_eq!(keys.action(Chord::cmd_shift(K::G)), Some(Action::Dissolve));
+        assert_eq!(keys.action(Chord::cmd(K::L)), None);
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn every_accelerator_has_a_native_key_code() {
-        for i in items(true) {
-            if let Some(a) = i.accel {
-                assert!(muda_code(a.key).is_some(), "{:?}", a.key);
+        // Every key a command may be given, not just the defaults.
+        for key in egui::Key::ALL {
+            if Chord::plain(*key).bindable(false) {
+                assert!(muda_code(*key).is_some(), "{key:?}");
             }
         }
+    }
+
+    /// A native accelerator runs from the OS; a single key runs from `App`. Never
+    /// both for one command.
+    #[test]
+    fn only_cmd_chords_are_native_accelerators() {
+        use egui::Key as K;
+        let mut keys = Shortcuts::default();
+        let line = Action::Tool(1);
+        let label = crate::TOOLS[1].0;
+        assert_eq!(
+            native_entry(line, label, &keys, false),
+            (format!("{} (L)", t(label)), None)
+        );
+        keys.set(line, Some(Chord::cmd(K::L)));
+        assert_eq!(
+            native_entry(line, label, &keys, false),
+            (t(label).to_owned(), Some(Chord::cmd(K::L)))
+        );
+        // A new key is being typed: the OS must not take the chord.
+        assert_eq!(native_entry(line, label, &keys, true).1, None);
+        assert_eq!(
+            native_entry(Action::Quit, "menu.quit", &keys, true).1,
+            Some(Chord::cmd(K::Q))
+        );
+        keys.set(line, None);
+        assert_eq!(
+            native_entry(line, label, &keys, false),
+            (t(label).to_owned(), None)
+        );
     }
 
     #[test]
     fn the_egui_menu_lists_its_titles() {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(ui, Enabled::default());
+            show(ui, Enabled::default(), &Shortcuts::default());
         });
         out.textures_delta.clear();
         let text: String = out

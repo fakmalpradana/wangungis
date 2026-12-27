@@ -32,6 +32,7 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
+proptest.workspace = true
 las.workspace = true
 tiff.workspace = true
 # Test licences signed with a known key.
