@@ -2418,7 +2418,8 @@ impl Scene {
 
     /// Opens a group or component for editing in place, as one undo step. Its
     /// members become editable and everything else does not, until
-    /// [`Scene::leave`]. Hew hides the other instances of a component meanwhile.
+    /// [`Scene::leave`]. The other instances of a component stay and follow each edit;
+    /// like the rest outside, they are snapped to but not selected or edited.
     pub fn enter(&mut self, tile: TileKey, node: NodeId) -> Result<(), EditError> {
         self.check_tile(tile)?;
         let doc = self.project.tile_mut(tile)?;

@@ -2362,4 +2362,203 @@ mod tests {
         let depth = c[2] / c[3];
         assert!((0.0..1.0).contains(&depth), "outside depth range: {depth}");
     }
+
+    /// Triangles as sorted corners on a 0.1 mm grid, with whether they are faded.
+    fn triangles(m: &TileMesh) -> Vec<([[i64; 3]; 3], bool)> {
+        let mut out: Vec<_> = m
+            .indices
+            .chunks(3)
+            .map(|t| {
+                let at = |k: usize| m.verts[t[k] as usize].pos;
+                let mut c: [[i64; 3]; 3] =
+                    std::array::from_fn(|k| at(k).map(|v| (f64::from(v) * 1e4).round() as i64));
+                c.sort_unstable();
+                (c, m.verts[t[0] as usize].color[3] == FADED)
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// While a component is open its other copies stay, faded, and show each edit,
+    /// undo and redo as the closed tile would: also a copy in a group and one inside
+    /// another component, rotated and mirrored.
+    #[test]
+    fn copies_follow_the_open_component() {
+        use inference::{Axis, PickRay};
+        use kernel::{NodeId, Point3, Transform, Vec3};
+        use std::num::NonZeroU32;
+        use wangungis_scene::project::{Project, TileKey};
+        use wangungis_tools::{Movable, Scene};
+
+        let key = TileKey::ORIGIN;
+        let ground =
+            kernel::Plane::from_point_normal(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let add = |s: &mut Scene, x: f64, y: f64| {
+            let p = |a: f64, b: f64| Point3::new(x + a, y + b, 0.0);
+            let r = [p(0.0, 0.0), p(4.0, 0.0), p(4.0, 3.0), p(0.0, 3.0)];
+            let segs: Vec<_> = (0..4).map(|k| (r[k], r[(k + 1) % 4])).collect();
+            let drawn = s.draw(None, ground, &segs).unwrap();
+            let sk = drawn.sketch.unwrap();
+            let region = s.project().tiles[&key].extrudable_regions(sk).unwrap()[0];
+            s.extrude(key, sk, region, 2.0).unwrap();
+        };
+        let mut s = Scene::new(Project::new(None).unwrap());
+        add(&mut s, 0.0, 0.0);
+        let first = s.project().tiles[&key].top_level_nodes();
+        let open = s.make_component(key, &first).unwrap();
+        let copy = |s: &mut Scene, dy: f64| {
+            let before = s.project().tiles[&key].instance_ids();
+            let m = Movable::Node {
+                tile: key,
+                node: open,
+            };
+            let step = Transform::translation(Vec3::new(0.0, dy, 0.0));
+            s.copy(&m, &step, NonZeroU32::MIN).unwrap();
+            let after = s.project().tiles[&key].instance_ids();
+            NodeId::Instance(*after.iter().find(|i| !before.contains(i)).unwrap())
+        };
+        // A plain copy, a turned one, a mirrored one, one in a group, one in a component.
+        copy(&mut s, 10.0);
+        let turned = copy(&mut s, 20.0);
+        let turn = Transform::rotation(Vec3::new(0.0, 0.0, 1.0), 0.7).unwrap();
+        s.transform_nodes(key, &[turned], &turn).unwrap();
+        let mirrored = copy(&mut s, 30.0);
+        let m = Movable::Node {
+            tile: key,
+            node: mirrored,
+        };
+        s.mirror(&m, Axis::X).unwrap();
+        let grouped = copy(&mut s, 40.0);
+        s.group(key, &[grouped]).unwrap();
+        let nested = copy(&mut s, 50.0);
+        s.make_component(key, &[nested]).unwrap();
+
+        let copies = 6;
+        s.enter(key, open).unwrap();
+        // The open one is drawn solid, the other five faded, and all are what closing
+        // would leave.
+        let check = |s: &Scene, per_copy: usize, when: &str| {
+            let doc = &s.project().tiles[&key];
+            let live = triangles(&TileMesh::from_document(doc).unwrap());
+            let closed = TileMesh::from_document(&doc.session_closed()).unwrap();
+            let shape = |t: &[([[i64; 3]; 3], bool)]| t.iter().map(|t| t.0).collect::<Vec<_>>();
+            assert_eq!(shape(&live), shape(&triangles(&closed)), "{when}");
+            assert_eq!(live.len(), per_copy * copies, "{when}");
+            let faded = live.iter().filter(|t| t.1).count();
+            assert_eq!(faded, per_copy * (copies - 1), "{when}");
+            assert_eq!(
+                TileMesh::from_document(doc).unwrap().edges.len(),
+                closed.edges.len(),
+                "{when}"
+            );
+            live
+        };
+        let start = check(&s, 12, "opened");
+
+        // Push the top of the open box, move it, then add a second box.
+        let top = |s: &mut Scene| {
+            let ray = PickRay {
+                origin: Point3::new(2.0, 1.5, 50.0),
+                direction: Vec3::new(0.0, 0.0, -1.0),
+            };
+            s.editable_face(&ray).expect("the open box")
+        };
+        let face = top(&mut s);
+        s.push_pull(face.tile, face.source, 1.0).unwrap();
+        let pushed = check(&s, 12, "push");
+        assert_ne!(pushed, start);
+        let member = s.project().tiles[&key].session_direct_members().unwrap()[0];
+        let by = Transform::translation(Vec3::new(1.0, 0.0, 0.0));
+        s.transform_nodes(key, &[member], &by).unwrap();
+        let moved = check(&s, 12, "move");
+        assert_ne!(moved, pushed);
+        add(&mut s, 0.0, 5.0);
+        let added = check(&s, 24, "add");
+
+        // Drawing and pulling are two steps.
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(check(&s, 12, "undo add"), moved);
+        s.undo().unwrap();
+        assert_eq!(check(&s, 12, "undo move"), pushed);
+        s.undo().unwrap();
+        assert_eq!(check(&s, 12, "undo push"), start);
+        for want in [&pushed, &moved] {
+            s.redo().unwrap();
+            assert_eq!(&check(&s, 12, "redo"), want);
+        }
+        s.redo().unwrap();
+        s.redo().unwrap();
+        assert_eq!(check(&s, 24, "redo add"), added);
+        s.leave().unwrap();
+        let closed = triangles(&TileMesh::from_document(&s.project().tiles[&key]).unwrap());
+        let shape = |t: &[([[i64; 3]; 3], bool)]| t.iter().map(|t| t.0).collect::<Vec<_>>();
+        assert_eq!(shape(&closed), shape(&added));
+        assert!(closed.iter().all(|t| !t.1));
+    }
+
+    /// A building inside an open component: its other copies show the level of detail on
+    /// screen, though Hew then lists the definition in another order.
+    #[test]
+    fn copies_of_a_building_keep_the_level_of_detail() {
+        use kernel::{NodeId, Point3, Transform, Vec3};
+        use std::num::NonZeroU32;
+        use wangungis_scene::project::{Project, TileKey};
+        use wangungis_tools::{Movable, Part, PartPlace, Prism, Scene};
+
+        let key = TileKey::ORIGIN;
+        for (lod, deeper) in [(1, false), (2, false), (3, false), (1, true), (3, true)] {
+            let mut s = Scene::new(Project::new(None).unwrap());
+            s.add_footprints(&[Prism {
+                outer: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+                holes: vec![],
+                height: 6.0,
+                attrs: vec![],
+            }])
+            .unwrap();
+            let o = s.project().tiles[&key].visible_object_ids()[0];
+            let balcony = Part::Balcony {
+                width: 2.4,
+                depth: 1.2,
+                slab: 0.15,
+                parapet_height: 1.0,
+                parapet_thickness: 0.1,
+            };
+            let place = PartPlace {
+                tile: key,
+                object: Some(o),
+                at: Point3::new(5.0, 0.0, 3.0),
+                outward: Vec3::new(0.0, -1.0, 0.0),
+            };
+            s.add_part(&place, &balcony).unwrap();
+            s.make_lower_lods(key, NodeId::Object(o)).unwrap();
+            let group = NodeId::Group(
+                s.project().tiles[&key]
+                    .node_parent(NodeId::Object(o))
+                    .unwrap(),
+            );
+            s.show_lod(key, group, lod).unwrap();
+            let open = s.make_component(key, &[group]).unwrap();
+            let copy = Movable::Node {
+                tile: key,
+                node: open,
+            };
+            let by = Transform::translation(Vec3::new(30.0, 0.0, 0.0));
+            s.copy(&copy, &by, NonZeroU32::MIN).unwrap();
+            // The copy lies east of x = 25.
+            let copy_triangles = |s: &Scene| {
+                let mut t = triangles(&TileMesh::from_document(&s.project().tiles[&key]).unwrap());
+                t.retain(|t| t.0[0][0] > 250_000);
+                t.into_iter().map(|t| t.0).collect::<Vec<_>>()
+            };
+            let closed = copy_triangles(&s);
+            s.enter(key, open).unwrap();
+            if deeper {
+                let inner = s.project().tiles[&key].session_direct_members().unwrap()[0];
+                s.enter(key, inner).unwrap();
+            }
+            assert_eq!(copy_triangles(&s), closed, "lod {lod} deeper {deeper}");
+        }
+    }
 }

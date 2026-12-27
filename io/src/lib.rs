@@ -30,9 +30,10 @@ pub use footprint::{
 };
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write;
 
-use kernel::{Document, InsertOptions, NodeId, Transform, Vec3};
+use kernel::{Document, InsertOptions, NodeId, Occurrence, RenderRoot, Transform, Vec3};
 use tessellate::{RenderMesh, TessellateError, tessellate};
 use wangungis_scene::project::{Project, def_placements_shown, node_visible};
 
@@ -73,42 +74,87 @@ pub fn export(project: &Project, format: &str) -> Result<Vec<u8>, ExportError> {
             // Hew's writers take one Document: several tiles are merged into a scratch one,
             // each moved to its place.
             let doc = match project.single() {
-                Some(d) => shown(d)?,
+                Some(d) => d.session_closed(),
                 None => Cow::Owned(merge_tiles(project)?),
             };
-            // A group may be left with nothing in it.
-            let empty =
-                |n| doc.leaf_objects_under(n).is_empty() && doc.leaf_instances_under(n).is_empty();
-            if doc.top_level_nodes().into_iter().all(empty) {
+            let roots = seen_roots(&doc)?;
+            if roots.is_empty() {
                 return Err(ExportError::NothingToExport);
             }
-            mesh_export::export(&doc, &format, SEGMENTS_PER_TURN, false, false)
-                .map_err(ExportError::Hew)
+            mesh_export::export_occurrences(&doc, &roots, &format, SEGMENTS_PER_TURN, false, false)
+                .map_err(|e| match e {
+                    // A component with nothing in it is still a root.
+                    mesh_export::ExportError::NothingToExport => ExportError::NothingToExport,
+                    e => ExportError::Hew(e),
+                })
         }
         _ => Err(ExportError::UnknownFormat),
     }
 }
 
-/// `doc` without what cannot be seen, open groups closed. Hew's writers take hidden solids
-/// too, so the lower levels of a building would come out inside the highest one.
-// ponytail: hidden members of a component stay in; ceiling = they are rare, upgrade = also
-// walk the definitions, as `tile_meshes` does.
-fn shown(doc: &Document) -> Result<Cow<'_, Document>, ExportError> {
+/// Every node of `doc` with the ones inside component definitions, hidden ones too.
+fn rows(doc: &Document) -> Result<Vec<Occurrence>, ExportError> {
+    // The only error without a root list is Hew's occurrence limit.
+    doc.occurrences(None, true)
+        .map_err(|_| ExportError::Hew(mesh_export::ExportError::TooManyOccurrences))
+}
+
+/// Neither `row` nor a member instance it is inside is hidden. Hew hides by member node,
+/// and [`node_visible`] does not look past the definition it is in.
+fn seen(doc: &Document, row: &Occurrence) -> bool {
+    node_visible(doc, row.node)
+        && row
+            .path
+            .iter()
+            .all(|&i| node_visible(doc, NodeId::Instance(i)))
+}
+
+/// What Hew's writers are given: they take hidden solids too, so the lower levels of a
+/// building would come out inside the highest one. A component placed whole stays one
+/// root (its name is kept); one with something hidden inside is given solid by solid.
+fn seen_roots(doc: &Document) -> Result<Vec<RenderRoot>, ExportError> {
+    let rows = rows(doc)?;
+    let partial: HashSet<_> = rows
+        .iter()
+        .filter(|r| !seen(doc, r))
+        .filter_map(|r| r.path.first().copied())
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter(|r| match (r.node, r.path.first()) {
+            (NodeId::Instance(i), None) => !partial.contains(&i),
+            (NodeId::Object(_), None) => true,
+            (NodeId::Object(_), Some(i)) => partial.contains(i),
+            _ => false,
+        } && seen(doc, r))
+        .map(RenderRoot::Occurrence)
+        .collect())
+}
+
+/// `doc`, open groups closed, with what cannot be seen marked hidden by the user and no tag
+/// left hidden: a merge has one set of tags, and tiles need not agree on which are hidden.
+fn flat_hidden(doc: &Document) -> Result<Cow<'_, Document>, ExportError> {
     let mut closed = doc.session_closed();
-    let mut hidden = Vec::new();
-    let mut left = closed.top_level_nodes();
-    while let Some(node) = left.pop() {
-        if !node_visible(&closed, node) {
-            hidden.push(node);
-        } else if let NodeId::Group(g) = node {
-            left.extend(closed.group_members(g).unwrap_or_default());
-        }
+    let unseen: Vec<NodeId> = rows(&closed)?
+        .iter()
+        .filter(|r| !node_visible(&closed, r.node))
+        .map(|r| r.node)
+        .collect();
+    // Also tags nothing unseen here is on: a merge takes them to the other tiles.
+    let tags: Vec<_> = closed
+        .tag_meta()
+        .filter(|(_, hidden)| *hidden)
+        .map(|(path, _)| path.to_vec())
+        .collect();
+    if unseen.is_empty() && tags.is_empty() {
+        return Ok(closed);
     }
-    if !hidden.is_empty() {
-        closed
-            .to_mut()
-            .delete_selection(&hidden, &[], &[])
-            .map_err(|e| ExportError::Merge(e.to_string()))?;
+    let copy = closed.to_mut();
+    for node in unseen {
+        copy.set_node_user_hidden(node, true);
+    }
+    for tag in tags {
+        copy.set_tag_hidden(tag, false);
     }
     Ok(closed)
 }
@@ -132,7 +178,7 @@ fn merge_tiles(project: &Project) -> Result<Document, ExportError> {
             hidden_objects: Default::default(),
         };
         merged
-            .insert_document(&*shown(doc)?, &options)
+            .insert_document(&*flat_hidden(doc)?, &options)
             .map_err(|e| ExportError::Merge(e.to_string()))?;
     }
     Ok(merged)
