@@ -3,12 +3,14 @@
 
 use std::num::NonZeroU32;
 
-use inference::{ApertureMode, PickRay, SnapKind, SnapQuery, SnapWeights};
+use inference::{ApertureMode, Axis, PickRay, SnapKind, SnapQuery, SnapWeights};
 use kernel::{NodeId, Plane, Point3, SketchId, Transform, Vec3};
 use proptest::prelude::*;
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
-use wangungis_tools::{EditError, Erasable, Movable, PartKind, PartOwner, PartRef, Prism, Scene};
+use wangungis_tools::{
+    EditError, Erasable, Movable, PartKind, PartOwner, PartRef, Prism, Scene, Selection,
+};
 
 fn scene() -> Scene {
     let origin = ProjectOrigin {
@@ -197,6 +199,15 @@ fn editing_stays_on_its_side() {
     s.copy(&island, &step, NonZeroU32::new(2).unwrap()).unwrap();
     unchanged(&s, key, &before);
     assert!(edge_count(&s, key, mine) > 8);
+
+    for copy in [false, true] {
+        let what = Selection::One(movable(&s, key, mine, 0));
+        s.mirror(&what, Point3::new(56.0, 56.0, 0.0), Axis::X, copy)
+            .unwrap();
+        unchanged(&s, key, &before);
+        s.undo().unwrap();
+        unchanged(&s, key, &before);
+    }
 
     let part = |kind, points| PartRef {
         tile: key,
