@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use std::num::NonZeroU32;
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_scene::{KERNEL_FRAME_BOUND_M, ProjectOrigin};
-use wangungis_tools::{EditError, Erasable, Movable, Scene};
+use wangungis_tools::{EditError, Erasable, Movable, Scene, Selection};
 
 const MM: f64 = 1e-3;
 const UTM49S: ProjectOrigin = ProjectOrigin {
@@ -1526,7 +1526,7 @@ fn reflects_only(before: &Transform, after: &Transform, axis: Axis) -> bool {
 }
 
 #[test]
-fn mirror_refuses_objects_groups_and_sketches() {
+fn mirror_takes_objects_groups_and_sketches() {
     let mut s = scene();
     let key = add_box(&mut s, 10.0, 10.0, 4.0, 3.0, 2.0);
     let plain = s.project().tiles[&key].top_level_nodes()[0];
@@ -1557,22 +1557,24 @@ fn mirror_refuses_objects_groups_and_sketches() {
             .find(|n| matches!(n, kernel::NodeId::Group(_)))
             .unwrap(),
     };
-    let saved = s.project().save();
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         for m in [&object, &island, &group] {
-            assert!(matches!(
-                s.mirror(m, axis),
-                Err(EditError::Unsupported("error.mirror_instances_only"))
-            ));
+            let shape = extent(&s, m);
+            mirror_in_place(&mut s, m, axis).unwrap();
+            if !matches!(m, Movable::Island { .. }) {
+                assert!(same_bounds(extent(&s, m), shape), "{axis:?}");
+            }
+            // One step, whatever it was.
+            s.undo().unwrap();
+            assert!(same_bounds(extent(&s, m), shape), "{axis:?}: undone");
         }
     }
-    assert_eq!(s.project().save(), saved, "project unchanged");
-    s.undo().unwrap();
-    assert_eq!(
-        s.project().tiles[&key].top_level_nodes(),
-        vec![plain, nodes[0]],
-        "the last undo step is the group, not a mirror"
-    );
+}
+
+/// Mirrors `m` about its own middle.
+fn mirror_in_place(s: &mut Scene, m: &Movable, axis: Axis) -> Result<(), EditError> {
+    let at = s.movable_center(m).expect("it has a middle");
+    s.mirror(&Selection::One(m.clone()), at, axis, false)
 }
 
 #[test]
@@ -1582,7 +1584,7 @@ fn mirror_an_instance_on_each_axis_undoes_and_redoes() {
         let m = instance_box(&mut s, 10.0, 20.0, 4.0, 3.0, 2.0);
         let (shape, pose) = (extent(&s, &m), pose_of(&s, &m));
         assert!(pose.determinant() > 0.0);
-        s.mirror(&m, axis).unwrap();
+        mirror_in_place(&mut s, &m, axis).unwrap();
         assert!(same_bounds(extent(&s, &m), shape), "{axis:?}: bounds");
         let mirrored = pose_of(&s, &m);
         assert!(mirrored.determinant() < 0.0, "{axis:?}: determinant");
@@ -1590,7 +1592,7 @@ fn mirror_an_instance_on_each_axis_undoes_and_redoes() {
             reflects_only(&pose, &mirrored, axis),
             "{axis:?}: reflected axis"
         );
-        s.mirror(&m, axis).unwrap();
+        mirror_in_place(&mut s, &m, axis).unwrap();
         assert!(
             same_pose(&pose_of(&s, &m), &pose),
             "{axis:?}: twice is a no-op"
@@ -1609,7 +1611,7 @@ fn mirror_an_instance_on_each_axis_undoes_and_redoes() {
 fn mirrored_pose_survives_save_and_open() {
     let mut s = scene();
     let m = instance_box(&mut s, 10.0, 20.0, 4.0, 3.0, 2.0);
-    s.mirror(&m, Axis::Y).unwrap();
+    mirror_in_place(&mut s, &m, Axis::Y).unwrap();
     let Movable::Node { tile, .. } = &m else {
         unreachable!()
     };
@@ -1641,7 +1643,7 @@ proptest! {
         let shape = extent(&s, &m);
         let before = pose_of(&s, &m);
         let axis = [Axis::X, Axis::Y, Axis::Z][axis];
-        prop_assert!(s.mirror(&m, axis).is_ok());
+        prop_assert!(mirror_in_place(&mut s, &m, axis).is_ok());
         prop_assert!(reflects_only(&before, &pose_of(&s, &m), axis));
         prop_assert!(same_bounds(extent(&s, &m), shape));
         prop_assert!(pose_of(&s, &m).determinant() < 0.0);

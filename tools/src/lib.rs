@@ -1130,6 +1130,14 @@ impl Movable {
     }
 }
 
+/// What [`Scene::mirror`] reflects: what Move would pick up, or what Select had
+/// picked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Selection {
+    One(Movable),
+    Nodes(TileKey, Vec<NodeId>),
+}
+
 /// What the Eraser would remove at a snap.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Erasable {
@@ -2909,25 +2917,8 @@ impl Scene {
 
     /// The center of `m`'s bounds, project-local: the pivot for scaling.
     pub fn movable_center(&self, m: &Movable) -> Option<Point3> {
-        let doc = self.project.tiles.get(&m.tile())?;
-        let points: Vec<Point3> = match m {
-            Movable::Node { node, .. } => node_points(doc, *node),
-            Movable::Island { segments, .. } => {
-                segments.iter().flat_map(|(a, b)| [*a, *b]).collect()
-            }
-        };
-        let (first, rest) = points.split_first()?;
-        let (mut lo, mut hi) = (*first, *first);
-        for p in rest {
-            lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-            hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-        }
-        let mid = Point3::new(
-            (lo.x + hi.x) / 2.0,
-            (lo.y + hi.y) / 2.0,
-            (lo.z + hi.z) / 2.0,
-        );
-        Some(onset(mid, m.tile().center()))
+        let (lo, hi) = self.selection_bounds(&Selection::One(m.clone()))?;
+        Some(lo + (hi - lo) * 0.5)
     }
 
     /// The edges of `m`, project-local, for the preview.
@@ -3214,21 +3205,61 @@ impl Scene {
         Ok(())
     }
 
-    /// Reflects a component instance across the plane through its center,
-    /// perpendicular to `axis`. One undo step. Objects, groups and sketches are
-    /// refused for now: Hew cannot undo a reflection baked into them.
-    pub fn mirror(&mut self, m: &Movable, axis: Axis) -> Result<(), EditError> {
-        let Movable::Node {
-            node: NodeId::Instance(_),
-            ..
-        } = m
-        else {
-            return Err(EditError::Unsupported("error.mirror_instances_only"));
+    /// Reflects `what` across the plane through `at` (project-local)
+    /// perpendicular to `axis`, or leaves it and makes a reflected copy. One undo
+    /// step. A building is not turned upside down.
+    pub fn mirror(
+        &mut self,
+        what: &Selection,
+        at: Point3,
+        axis: Axis,
+        copy: bool,
+    ) -> Result<(), EditError> {
+        let t = mirroring_about(at, axis);
+        let one;
+        let (tile, nodes) = match what {
+            Selection::Nodes(tile, nodes) => (*tile, nodes.as_slice()),
+            Selection::One(Movable::Node { tile, node }) => {
+                one = [*node];
+                (*tile, &one[..])
+            }
+            Selection::One(drawing) if copy => return self.copy(drawing, &t, NonZeroU32::MIN),
+            Selection::One(drawing) => return self.transform(drawing, &t),
         };
-        let center = self
-            .movable_center(m)
-            .ok_or(EditError::Unsupported("error.mirror_instances_only"))?;
-        self.transform(m, &mirroring_about(center, axis))
+        if axis == Axis::Z
+            && let Some(doc) = self.project.tiles.get(&tile)
+            && (lods::session_in_building(doc) || nodes.iter().any(|&n| lods::built(doc, n)))
+        {
+            return Err(EditError::Unsupported("error.mirror_building_z"));
+        }
+        if copy {
+            self.copy_nodes(tile, nodes, &t, NonZeroU32::MIN)
+        } else {
+            self.transform_nodes(tile, nodes, &t)
+        }
+    }
+
+    /// The bounds of `what`, project-local.
+    pub fn selection_bounds(&self, what: &Selection) -> Option<(Point3, Point3)> {
+        let tile = match what {
+            Selection::One(m) => m.tile(),
+            Selection::Nodes(tile, _) => *tile,
+        };
+        let doc = self.project.tiles.get(&tile)?;
+        let points: Vec<Point3> = match what {
+            Selection::One(Movable::Node { node, .. }) => node_points(doc, *node),
+            Selection::One(Movable::Island { segments, .. }) => {
+                segments.iter().flat_map(|(a, b)| [*a, *b]).collect()
+            }
+            Selection::Nodes(_, nodes) => nodes.iter().flat_map(|&n| node_points(doc, n)).collect(),
+        };
+        let (first, rest) = points.split_first()?;
+        let (mut lo, mut hi) = (*first, *first);
+        for p in rest {
+            lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+        Some((onset(lo, tile.center()), onset(hi, tile.center())))
     }
 
     /// Makes `count` copies of `m`, each `step` (project-local) past the last.

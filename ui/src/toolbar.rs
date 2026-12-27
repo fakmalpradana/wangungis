@@ -190,6 +190,7 @@ pub fn tools_of(g: Group) -> Vec<usize> {
             "toolbar.move",
             "toolbar.rotate",
             "toolbar.scale",
+            "toolbar.mirror",
         ],
         Group::Building => &[
             "toolbar.roof",

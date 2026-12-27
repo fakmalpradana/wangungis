@@ -60,6 +60,7 @@ Urutan kolom: id | en | zh-Hans | zh-Hant | ja | ko | ar | es | pt-BR | fr | de 
 | pindah | move | 移动 | 移動 | 移動 | 이동 | نقل | mover | mover | déplacer | Verschieben | перемещение | taşı | di chuyển | ย้าย | स्थानांतरित करें |
 | putar | rotate | 旋转 | 旋轉 | 回転 | 회전 | تدوير | rotar | girar | pivoter | Drehen | поворот | döndür | xoay | หมุน | घुमाएँ |
 | skala | scale | 缩放 | 縮放 | 尺度 | 크기 조정 | تحجيم | escalar | escala | mettre à l'échelle | Skalieren | масштаб | ölçekle | co giãn | ย่อขยาย | स्केल करें |
+| cermin | mirror | 镜像 | 鏡射 | ミラー | 대칭 | انعكاس | reflejar | espelhar | miroir | Spiegeln | отражение | aynala | đối xứng | สะท้อน | दर्पण |
 | hapus | erase | 擦除 | 擦除 | 消去 | 지우기 | مسح | borrar | apagar | effacer | Radieren | ластик | sil | xóa | ลบ | मिटाएँ |
 | solid baru | new solid | 新实体 | 新實體 | 新しいソリッド | 새 솔리드 | مجسم جديد | sólido nuevo | novo sólido | nouveau solide | neuer Volumenkörper | новое тело | yeni katı | khối đặc mới | ของแข็งใหม่ | नया ठोस |
 | tampilan atas / depan / kanan | top / front / right view | 顶 / 前 / 右 | 頂 / 前 / 右 | 上 / 正面 / 右 | 위 / 앞 / 오른쪽 | أعلى / أمام / يمين | superior / frontal / derecha | superior / frontal / direita | dessus / face / droite | Oben / Vorne / Rechts | сверху / спереди / справа | üst / ön / sağ | trên / trước / phải | บน / หน้า / ขวา | ऊपर / सामने / दाएँ |

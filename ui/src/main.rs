@@ -123,7 +123,7 @@ fn main() -> eframe::Result {
 /// The tools, in toolbar and menu order: label key, icon, constructor.
 type ToolMaker = fn(f64) -> Tool;
 
-const TOOLS: [(&str, Icon, ToolMaker); 24] = [
+const TOOLS: [(&str, Icon, ToolMaker); 25] = [
     ("toolbar.select", Icon::Select, Tool::select),
     ("toolbar.line", Icon::Line, Tool::line),
     ("toolbar.rectangle", Icon::Rectangle, Tool::rectangle),
@@ -139,6 +139,7 @@ const TOOLS: [(&str, Icon, ToolMaker); 24] = [
     ("toolbar.move", Icon::Move, Tool::move_tool),
     ("toolbar.rotate", Icon::Rotate, Tool::rotate),
     ("toolbar.scale", Icon::Scale, Tool::scale),
+    ("toolbar.mirror", Icon::Mirror, Tool::mirror),
     ("toolbar.paint", Icon::Paint, Tool::paint),
     ("toolbar.cloud_slice", Icon::CloudSlice, Tool::cloud_slice),
     ("toolbar.cloud_move", Icon::CloudMove, Tool::cloud_move),
@@ -2238,7 +2239,12 @@ impl App {
             match ev {
                 egui::Event::Text(text) => {
                     for ch in text.chars() {
-                        if typed_accepts(&self.typed, ch) {
+                        // A lone x starts an array only when there is a copy to
+                        // repeat; otherwise it is the Mirror key.
+                        let mirror = self.typed.is_empty()
+                            && matches!(ch, 'x' | 'X')
+                            && !self.tool.takes_array();
+                        if typed_accepts(&self.typed, ch) && !mirror {
                             self.typed.push(ch);
                         }
                     }
@@ -2289,6 +2295,10 @@ impl App {
                 let text = std::mem::take(&mut self.typed);
                 self.error = None;
                 self.feed(Input::Typed(text));
+            }
+            K::Enter if self.tool.takes_enter() => {
+                self.error = None;
+                self.feed(Input::Typed(String::new()));
             }
             K::Backspace if !self.typed.is_empty() => {
                 self.typed.pop();
@@ -2349,6 +2359,7 @@ impl App {
             K::J if self.typed.is_empty() => self.switch_tool(Tool::cloud_move),
             K::Q if self.typed.is_empty() => self.switch_tool(Tool::rotate),
             K::S if self.typed.is_empty() => self.switch_tool(Tool::scale),
+            K::X if self.typed.is_empty() => self.switch_tool(Tool::mirror),
             // C copies in the tools that can; everywhere else it is Circle.
             K::C if self.typed.is_empty() => {
                 if self.tool.can_copy() {

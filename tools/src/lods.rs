@@ -10,9 +10,7 @@ use wangungis_lod::{RoofKind, Surface};
 use wangungis_scene::NS;
 use wangungis_scene::project::{TileKey, lod_rep, node_visible};
 
-use crate::building::{
-    attr, building_members, is_building, join_building, part_name, session_in_building,
-};
+use crate::building::{attr, building_members, is_building, join_building, part_name};
 use crate::deform::mesh_from;
 use crate::generalize::{to_lod1, to_lod2};
 use crate::part::{move_scene, paint_like};
@@ -32,6 +30,41 @@ pub struct BuildingLods {
 const NOTHING: EditError = EditError::Unsupported("error.lod_nothing");
 const MISSING: EditError = EditError::Unsupported("error.lod_missing");
 const NOT_SOLID: EditError = EditError::Unsupported("error.lod_open");
+
+pub(crate) use crate::building::session_in_building;
+
+/// Whether anything of `node` belongs to a building: it has a level, a roof or an
+/// opening, or sits in a building group, however deep in groups and components.
+pub(crate) fn built(doc: &Document, node: NodeId) -> bool {
+    let marked = |o: ObjectId| {
+        let on = EntityRef::Object(o);
+        ["lod", "lod_rep", "roof"]
+            .iter()
+            .any(|key| attr(doc, on.clone(), key).is_some())
+            || matches!(attr(doc, on, "class"), Some(AttrValue::Text(c)) if c == "Building")
+            || doc
+                .node_parent(NodeId::Object(o))
+                .is_some_and(|g| is_building(doc, g))
+            // A window or door makes it LOD 3, with nothing else said.
+            || doc.object(o).is_some_and(|solid| {
+                solid.faces().keys().any(|f| {
+                    matches!(
+                        face_label(doc, o, f),
+                        Some(Surface::Window | Surface::Door)
+                    )
+                })
+            })
+    };
+    let placed = doc.leaf_instances_under(node).into_iter().any(|i| {
+        doc.instance_def(i).is_some_and(|def| {
+            doc.expanded_def_placements(def)
+                .into_iter()
+                .any(|(o, _)| marked(o))
+        })
+    });
+    let grouped = matches!(node, NodeId::Group(g) if is_building(doc, g));
+    grouped || placed || doc.leaf_objects_under(node).into_iter().any(marked)
+}
 
 /// The building `node` is or is in: its group, if it has one yet, and its
 /// solids. `None` with a group or component open.
