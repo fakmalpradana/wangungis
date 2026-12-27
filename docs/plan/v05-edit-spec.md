@@ -1,6 +1,6 @@
 # Spec v0.5 tahap 2 — menyunting
 
-Status: **menunggu persetujuan pemilik** (2026-12-25). Rencana: `v05-rencana.md`, tahap 2.
+Status: **disetujui pemilik** 2026-12-27, termasuk tujuh keputusan di bagian akhir. Rencana: `v05-rencana.md`, tahap 2.
 
 ## Tujuan
 Menyunting model menjadi lebih cepat dan lebih mudah ditebak: benda bisa dicerminkan, sudut bisa diukur, bentuk akhir terlihat sebelum klik, dan batas grup serta komponen tidak lagi menghalangi.
@@ -212,7 +212,7 @@ Setiap perbaikan (GH 42, 44, 45, 65) dibuktikan sekali di PR-nya: testnya gagal 
 
 Untuk setiap PR: undo dan redo diuji, test acak memeriksa bahwa tidak ada solid terbuka, terbalik, atau punya face tanpa luas, lalu review Gemini Neon dan gerbang lokal. Setelah semuanya: uji di jendela asli macOS, termasuk menyimpan berkas v0.4 yang belum sempat diuji di PR #136, lalu uji pemilik.
 
-## Yang perlu disetujui
+## Yang disetujui
 
 1. Cermin hanya terhadap bidang tegak lurus sumbu merah, hijau, atau biru; bangunan ber-LOD tidak terhadap sumbu biru.
 2. Tombol bawaan baru: X untuk Cermin, D untuk Busur.
