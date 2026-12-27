@@ -26,7 +26,7 @@ WangunGIS is an open-source desktop 3D modeler for building models at LOD1 to LO
 
 **Groups, components, tags, outliner, paint**
 - Groups and components (copies of a component share geometry), editable in place
-- Tags with visibility toggles
+- Tags with visibility toggles and colours, and a view that colours the model by tag
 - Outliner panel listing every object, group and component
 - Paint bucket with solid colors and PNG or JPEG textures (saved in the project and exported to `.glb`)
 
@@ -129,7 +129,7 @@ cargo build --release -p wangungis --locked
 - 3D Tiles: heights are ellipsoidal with no geoid correction, and there are no textures, feature attributes or levels of detail yet.
 - Sign-in needs an internet connection; after 7 days offline the app locks modelling until you are online again.
 - On a plane that also holds a drawing on the other side of a group boundary, new lines form a drawing of their own: they do not join older loose lines there and do not split the face of a solid, and a solid's own dividing edge cannot be erased.
-- Paint is solid color only (no textures or transparency). Tags have no colors.
+- Paint is solid color only (no textures or transparency).
 - User documentation is Indonesian only.
 
 The full list is in [docs/user/uji-asap.md](docs/user/uji-asap.md) (Indonesian).

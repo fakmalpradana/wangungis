@@ -3402,12 +3402,12 @@ fn tag_visibility_through_the_app() {
     d.app.tag_picked("Bangunan");
     assert_eq!(d.app.error, None);
     assert_eq!(d.counts(), (1, 12));
-    assert_eq!(d.app.tag_rows, vec![("Bangunan".to_string(), false)]);
+    assert_eq!(d.app.tag_rows, vec![("Bangunan".to_string(), false, None)]);
 
     d.app.set_tag_visible("Bangunan", false);
     d.frame(vec![]);
     assert_eq!(d.counts(), (0, 0));
-    assert_eq!(d.app.tag_rows, vec![("Bangunan".to_string(), true)]);
+    assert_eq!(d.app.tag_rows, vec![("Bangunan".to_string(), true, None)]);
     assert!(d.model_pixels() < shown / 10);
 
     d.app.set_tag_visible("Bangunan", true);
@@ -8047,4 +8047,85 @@ fn a_broken_shortcut_file_is_told_and_kept() {
     d.app.shortcuts_file = Some(file.with_file_name("none.json"));
     d.app.read_shortcuts();
     assert_eq!(d.app.error, None);
+}
+
+/// The Tags panel's colour and View > Color by tag, on the screen.
+#[test]
+fn tag_colour_through_the_panel() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.key(egui::Key::Space);
+    d.click([4.5, 4.0, 3.0]);
+    d.app.tag_picked("Bangunan");
+    d.app.tool.reset();
+    let ctx = d.ctx.clone();
+    d.app.apply(&ctx, Action::ColorByTag);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let gray = d.model_pixels();
+    let steps = d.app.scene.can_undo();
+    assert!(steps);
+    let color = |d: &Driver| d.app.tag_rows[0].2;
+    assert_eq!(color(&d), None);
+
+    // The swatch sits left of "Clear color". Drag inside the picker it opens.
+    d.buttons.clear();
+    d.frame(vec![]);
+    let clear = d.button(t("panel.tag_color_clear"));
+    let swatch = egui::pos2(clear.left() - 20.0, clear.center().y);
+    d.click_at(swatch);
+    d.frame(vec![]);
+    let from = swatch + egui::vec2(0.0, 150.0);
+    let to = from + egui::vec2(30.0, -20.0);
+    drag_to(&mut d, from, to);
+    assert_eq!(color(&d), None, "nothing is written during the drag");
+    release(&mut d, to);
+    let picked = color(&d).expect("written when let go");
+    assert_eq!(d.app.scene.tag_colors().values().next(), Some(&picked));
+    d.key(egui::Key::Escape);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.model_pixels() < gray / 2, "the box took the colour");
+
+    d.app.undo();
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert_eq!(color(&d), None, "the whole drag is one step");
+    assert_eq!(d.app.tag_rows[0].0, "Bangunan");
+    assert!(d.model_pixels() > gray / 2);
+    d.app.redo();
+    assert_eq!(color(&d), Some(picked));
+
+    // The Push/Pull preview wears the colour on the screen. The top goes down
+    // to the middle of an upright edge.
+    d.letter(egui::Key::P, "p");
+    d.click([4.5, 4.0, 3.0]);
+    d.hover([2.0, 2.0, 1.5]);
+    // A slow machine must not fall back to the outline.
+    if let Some((preview, _)) = &mut d.app.pull {
+        preview.limit = std::time::Duration::MAX;
+    }
+    d.hover([7.0, 2.0, 1.5]);
+    assert!(d.app.renderer.has_preview());
+    assert!(d.model_pixels() < gray / 2, "a gray preview");
+    d.key(egui::Key::Escape);
+    d.key(egui::Key::Space);
+
+    // Off shows the material again, on the colour; the project is not touched.
+    let saved = d.app.scene.project().save();
+    d.app.apply(&ctx, Action::ColorByTag);
+    d.frame(vec![]);
+    assert!(d.model_pixels() > gray / 2);
+    d.app.apply(&ctx, Action::ColorByTag);
+    d.frame(vec![]);
+    assert!(d.model_pixels() < gray / 2);
+    assert_eq!(d.app.scene.project().save(), saved);
+
+    d.buttons.clear();
+    d.frame(vec![]);
+    press_button(&mut d, t("panel.tag_color_clear"));
+    assert_eq!(color(&d), None);
 }

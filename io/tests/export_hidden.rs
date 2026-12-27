@@ -3,9 +3,9 @@
 mod common;
 
 use common::{add_box, lod_house};
-use kernel::{Document, NodeId, Point3, Transform, Vec3};
+use kernel::{AttrTarget, AttrValue, Document, EntityRef, NodeId, Point3, Transform, Vec3};
 use proptest::prelude::*;
-use wangungis_io::{ExportError, export};
+use wangungis_io::{ExportError, export, sidecars};
 use wangungis_scene::project::{Project, TileKey};
 
 const FORMATS: [&str; 3] = ["stl", "glb", "3mf"];
@@ -281,4 +281,25 @@ fn a_tag_hidden_in_one_tile_hides_nothing_in_another() {
     other.add_node_tag(node, tag).unwrap();
     agree(&p).unwrap();
     assert_eq!(stl(&export(&p, "stl").unwrap()).len(), 24);
+}
+
+/// A tag's colour is for the screen: no export changes with it.
+#[test]
+fn a_coloured_tag_exports_the_same() {
+    let mut doc = Document::new();
+    add_box(&mut doc, 0.0, 0.0, 2.0, 3.0, 1.0);
+    let node = doc.top_level_nodes()[0];
+    let tag = vec!["red".to_owned()];
+    doc.add_node_tag(node, tag.clone()).unwrap();
+    doc.set_tag_hidden(tag.clone(), false);
+    let mut project = Project::from_document(doc).unwrap();
+    // OBJ's materials travel beside it.
+    let formats = ["obj", "stl", "glb", "3mf"];
+    let all = |p: &Project| formats.map(|f| (export(p, f).unwrap(), sidecars(p, f)));
+    let plain = all(&project);
+    let target = AttrTarget::Entity(EntityRef::Tag(tag));
+    let red = AttrValue::Text("#ff0000".into());
+    let tile = project.tiles.get_mut(&TileKey::ORIGIN).unwrap();
+    tile.attr_set(target, "wangungis", "color", red).unwrap();
+    assert!(all(&project) == plain);
 }

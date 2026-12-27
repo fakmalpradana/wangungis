@@ -43,9 +43,9 @@ use inference::{
     SnapLock, SnapQuery, SnapSource, rank_distance_bucket,
 };
 use kernel::{
-    AttrValue, Document, ImportAttrTarget, ImportNode, ImportScene, KernelOp, Material, MeshExtra,
-    MeshRecipe, NO_MATERIAL, NodeId, ObjectId, Plane, Point3, Rgba8, SketchId, SketchIslandId,
-    SketchRegionId, Transform, Vec3,
+    AttrTarget, AttrValue, Document, EntityRef, ImportAttrTarget, ImportNode, ImportScene,
+    KernelOp, Material, MeshExtra, MeshRecipe, NO_MATERIAL, NodeId, ObjectId, Plane, Point3, Rgba8,
+    SketchId, SketchIslandId, SketchRegionId, Transform, Vec3,
 };
 use wangungis_i18n::{t, tf};
 use wangungis_lod::Surface;
@@ -990,6 +990,50 @@ fn add_solid(
     Ok((made, faces))
 }
 
+/// Namespace and key of a tag's colour, as text `#rrggbb`.
+const COLOR_ATTR: (&str, &str) = ("wangungis", "color");
+
+fn tag_target(path: &[String]) -> AttrTarget {
+    AttrTarget::Entity(EntityRef::Tag(path.to_vec()))
+}
+
+/// The stored colour value of `path` in `doc`, readable or not.
+fn tag_attr(doc: &Document, path: &[String]) -> Option<AttrValue> {
+    // `Err` is a tag the tile does not know.
+    let dict = doc.attr_get(&tag_target(path)).ok()??;
+    dict.get(COLOR_ATTR.0)?.get(COLOR_ATTR.1).cloned()
+}
+
+fn decode_color(value: &AttrValue) -> Option<[u8; 3]> {
+    let AttrValue::Text(text) = value else {
+        return None;
+    };
+    let hex = text.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    let [_, r, g, b] = n.to_be_bytes();
+    Some([r, g, b])
+}
+
+/// One Hew step: writes the colour, or removes it, which the tile must have.
+fn put_tag_color(
+    doc: &mut Document,
+    path: &[String],
+    value: Option<AttrValue>,
+) -> Result<kernel::DocChange, kernel::DocumentError> {
+    let (ns, key) = COLOR_ATTR;
+    match value {
+        Some(value) => {
+            // Hew writes only on a tag the document knows. Its visibility stays.
+            doc.set_tag_hidden(path.to_vec(), doc.tag_hidden(path));
+            doc.attr_set(tag_target(path), ns, key, value)
+        }
+        None => doc.attr_delete(tag_target(path), ns, Some(key)),
+    }
+}
+
 /// One entry of the project's undo history.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
@@ -1751,9 +1795,10 @@ impl Scene {
         std::mem::take(&mut self.dirty)
     }
 
-    /// Every tag in the project, sorted by its slash-separated path. Walks every
-    /// node: call it when something changed, not every frame.
-    pub fn tags(&self) -> Vec<(String, bool)> {
+    /// Every tag in the project, sorted by its slash-separated path, with whether
+    /// it is hidden and its colour. Walks every node: call it when something
+    /// changed, not every frame.
+    pub fn tags(&self) -> Vec<(String, bool, Option<[u8; 3]>)> {
         let mut tags = BTreeMap::<Vec<String>, bool>::new();
         for doc in self.project.tiles.values() {
             for (path, hidden) in doc.tag_meta() {
@@ -1788,9 +1833,63 @@ impl Scene {
                 }
             }
         }
+        let colors = self.tag_colors();
         tags.into_iter()
-            .map(|(path, hidden)| (path.join("/"), hidden))
+            .map(|(path, hidden)| {
+                let color = colors.get(&path).copied();
+                (path.join("/"), hidden, color)
+            })
             .collect()
+    }
+
+    /// The colour of each tag that has one. Where tiles differ, as in a file
+    /// from elsewhere, the first tile in key order wins.
+    pub fn tag_colors(&self) -> BTreeMap<Vec<String>, [u8; 3]> {
+        let mut colors = BTreeMap::new();
+        for doc in self.project.tiles.values() {
+            for (path, _) in doc.tag_meta() {
+                if let Some(color) = tag_attr(doc, path).and_then(|v| decode_color(&v)) {
+                    colors.entry(path.to_vec()).or_insert(color);
+                }
+            }
+        }
+        colors
+    }
+
+    /// Gives a tag a colour, or takes it away with `None`, in every tile. One
+    /// project undo step; none when every tile already has that value.
+    pub fn set_tag_color(&mut self, name: &str, color: Option<[u8; 3]>) -> Result<(), EditError> {
+        if self.session().is_some() {
+            return Err(EditError::OutOfScope);
+        }
+        let path = tag_path(name)?;
+        let value = color.map(|[r, g, b]| AttrValue::Text(format!("#{r:02x}{g:02x}{b:02x}")));
+        let mut steps: Vec<(TileKey, u32)> = Vec::new();
+        let tiles: Vec<_> = self.project.tiles.keys().copied().collect();
+        for tile in tiles {
+            let doc = self.project.tiles.get_mut(&tile).expect("listed tile");
+            if tag_attr(doc, &path) == value {
+                continue;
+            }
+            if let Err(e) = put_tag_color(doc, &path, value.clone()) {
+                for (tile, _) in steps.into_iter().rev() {
+                    let doc = self.project.tiles.get_mut(&tile).expect("changed tile");
+                    doc.undo().map_err(kernel_err)?;
+                }
+                self.redo.clear();
+                return Err(kernel_err(e));
+            }
+            steps.push((tile, 1));
+        }
+        if steps.is_empty() {
+            return Ok(());
+        }
+        for &(tile, _) in &steps {
+            self.touch(tile);
+        }
+        self.undo.push(Step::Batch(steps));
+        self.redo.clear();
+        Ok(())
     }
 
     /// Sets tag visibility in every tile. This is view state, not undoable.
@@ -2746,16 +2845,17 @@ impl Scene {
 
     /// Records `steps` Hew steps on `key` as one project undo step.
     fn record_steps(&mut self, key: TileKey, steps: u32) {
-        self.sync_hidden_tags(key);
+        let steps = steps + self.sync_tags(key);
         self.undo.push(Step::Edit(key, steps));
         self.redo.clear();
         self.touch(key);
     }
 
-    /// New geometry in `key` follows the tags hidden elsewhere.
-    fn sync_hidden_tags(&mut self, key: TileKey) {
+    /// New geometry in `key` follows the tags hidden and coloured elsewhere.
+    /// Returns the Hew steps this added to `key`: a colour is undoable.
+    fn sync_tags(&mut self, key: TileKey) -> u32 {
         if self.trial {
-            return;
+            return 0;
         }
         let hidden: Vec<Vec<String>> = self
             .project
@@ -2777,6 +2877,25 @@ impl Scene {
                 }
             }
         }
+        // Not inside an open group: closing it folds Hew's history. `leave`
+        // records again once it is closed.
+        if !self.project.tiles[&key].session_stack().is_empty() {
+            return 0;
+        }
+        let colors = self.tag_colors();
+        let doc = self.project.tiles.get_mut(&key).expect("edited tile");
+        let mut steps = 0;
+        for (path, [r, g, b]) in colors {
+            // A value of the tile's own stays, also one that cannot be read.
+            if tag_attr(doc, &path).is_none() {
+                let value = AttrValue::Text(format!("#{r:02x}{g:02x}{b:02x}"));
+                // Refused only for a tag Hew has frozen: the tile stays without.
+                if put_tag_color(doc, &path, Some(value)).is_ok() {
+                    steps += 1;
+                }
+            }
+        }
+        steps
     }
 
     fn touch(&mut self, key: TileKey) {
@@ -3942,8 +4061,8 @@ impl Scene {
         if steps.is_empty() {
             return Ok(report);
         }
-        for &key in steps.keys() {
-            self.sync_hidden_tags(key);
+        for (&key, n) in &mut steps {
+            *n += self.sync_tags(key);
             self.touch(key);
         }
         self.undo.push(Step::Batch(steps.into_iter().collect()));
@@ -4026,9 +4145,10 @@ impl Scene {
         if steps.is_empty() {
             return Ok(report);
         }
-        for &(key, _) in &steps {
-            self.sync_hidden_tags(key);
-            self.touch(key);
+        // Once per tile: a second patch there finds the colours already in.
+        for (key, n) in &mut steps {
+            *n += self.sync_tags(*key);
+            self.touch(*key);
         }
         self.undo.push(Step::Batch(steps));
         self.redo.clear();
