@@ -36,15 +36,17 @@ pub(crate) use crate::building::session_in_building;
 /// Whether anything of `node` belongs to a building: it has a level, a roof or an
 /// opening, or sits in a building group, however deep in groups and components.
 pub(crate) fn built(doc: &Document, node: NodeId) -> bool {
+    let inside = |n: NodeId| {
+        std::iter::successors(doc.node_parent(n), |&g| doc.node_parent(NodeId::Group(g)))
+            .any(|g| is_building(doc, g))
+    };
     let marked = |o: ObjectId| {
         let on = EntityRef::Object(o);
         ["lod", "lod_rep", "roof"]
             .iter()
             .any(|key| attr(doc, on.clone(), key).is_some())
             || matches!(attr(doc, on, "class"), Some(AttrValue::Text(c)) if c == "Building")
-            || doc
-                .node_parent(NodeId::Object(o))
-                .is_some_and(|g| is_building(doc, g))
+            || inside(NodeId::Object(o))
             // A window or door makes it LOD 3, with nothing else said.
             || doc.object(o).is_some_and(|solid| {
                 solid.faces().keys().any(|f| {
@@ -56,11 +58,12 @@ pub(crate) fn built(doc: &Document, node: NodeId) -> bool {
             })
     };
     let placed = doc.leaf_instances_under(node).into_iter().any(|i| {
-        doc.instance_def(i).is_some_and(|def| {
-            doc.expanded_def_placements(def)
-                .into_iter()
-                .any(|(o, _)| marked(o))
-        })
+        inside(NodeId::Instance(i))
+            || doc.instance_def(i).is_some_and(|def| {
+                doc.expanded_def_placements(def)
+                    .into_iter()
+                    .any(|(o, _)| marked(o))
+            })
     });
     let grouped = matches!(node, NodeId::Group(g) if is_building(doc, g));
     grouped || placed || doc.leaf_objects_under(node).into_iter().any(marked)

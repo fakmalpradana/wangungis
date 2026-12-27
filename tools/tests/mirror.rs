@@ -4,7 +4,8 @@ use std::io::Cursor;
 
 use inference::{Axis, ElementRef, PickRay, SnapSource};
 use kernel::{
-    AttrValue, Document, FaceId, NodeId, ObjectId, Plane, Point3, Transform, Vec3, WatertightState,
+    AttrTarget, AttrValue, Document, EntityRef, FaceId, NodeId, ObjectId, Plane, Point3, Transform,
+    Vec3, WatertightState,
 };
 use proptest::prelude::*;
 use wangungis_lod::Part;
@@ -638,6 +639,33 @@ fn a_building_is_not_turned_upside_down() {
     s.enter(tile, group).unwrap();
     let what = Selection::Nodes(tile, vec![NodeId::Object(o)]);
     assert_eq!(s.mirror(&what, at, Axis::Z, false), refused);
+
+    // A plain solid two groups down in a building's group, and that in a group.
+    let mut s = scene();
+    let group = house(&mut s);
+    let tile = only_tile(&s);
+    let plain = prism(&mut s, [130.0, 100.0], [2.0, 2.0, 2.0], false);
+    let NodeId::Group(g) = group else { panic!() };
+    let mut nested = doc(&s).clone();
+    let (sub, _) = nested.group_nodes(&[plain]).unwrap();
+    let mut around = nested.clone();
+    let (outer, _) = around.group_nodes(&[NodeId::Group(sub)]).unwrap();
+    let marks = nested
+        .attr_get(&AttrTarget::Entity(EntityRef::Group(g)))
+        .unwrap()
+        .unwrap();
+    around
+        .attr_set(
+            AttrTarget::Entity(EntityRef::Group(outer)),
+            "wangungis",
+            "building",
+            marks["wangungis"]["building"].clone(),
+        )
+        .unwrap();
+    let (top, _) = around.group_nodes(&[NodeId::Group(outer)]).unwrap();
+    let mut project = Project::new(s.project().origin).unwrap();
+    *project.tile_mut(tile).unwrap() = around;
+    try_it(&mut Scene::new(project), NodeId::Group(top));
 
     // What is no building goes over, and twice comes back.
     let mut s = scene();

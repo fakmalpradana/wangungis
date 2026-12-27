@@ -977,6 +977,34 @@ fn x_mirrors_and_enter_takes_the_middle() {
     assert!(!d.app.tool.busy(), "applied");
     close(d.extents(), [16.0, 4.0, 3.0]);
     d.dump("mirror");
+
+    // Right after a copy, x starts a count. As from a keyboard: the key, then its text.
+    d.letter(egui::Key::M, "m");
+    d.letter(egui::Key::C, "c");
+    d.click([3.5, 3.0, 3.0]);
+    d.click([3.5, 13.0, 3.0]);
+    assert_eq!(d.app.error, None);
+    let copied = d.counts().0;
+    let press = |d: &mut Driver, key, text: &str| {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        d.frame(vec![event(true), egui::Event::Text(text.into())]);
+        d.frame(vec![event(false)]);
+    };
+    press(&mut d, egui::Key::X, "x");
+    press(&mut d, egui::Key::Num3, "3");
+    d.key(egui::Key::Enter);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts().0, copied + 2, "x3 makes two more");
+    press(&mut d, egui::Key::L, "l");
+    press(&mut d, egui::Key::X, "x");
+    assert_eq!(d.app.typed, "");
+    assert_eq!(d.app.tool.hint(), t("tool.hint.mirror_pick"));
 }
 
 /// A bare tap of Ctrl flips copying like the C key; a chord with it does not.

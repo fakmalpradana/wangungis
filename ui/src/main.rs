@@ -2359,7 +2359,10 @@ impl App {
             K::J if self.typed.is_empty() => self.switch_tool(Tool::cloud_move),
             K::Q if self.typed.is_empty() => self.switch_tool(Tool::rotate),
             K::S if self.typed.is_empty() => self.switch_tool(Tool::scale),
-            K::X if self.typed.is_empty() => self.switch_tool(Tool::mirror),
+            // After a copy, x starts a count: the text event follows this one.
+            K::X if self.typed.is_empty() && !self.tool.takes_array() => {
+                self.switch_tool(Tool::mirror)
+            }
             // C copies in the tools that can; everywhere else it is Circle.
             K::C if self.typed.is_empty() => {
                 if self.tool.can_copy() {
