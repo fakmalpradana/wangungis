@@ -2389,7 +2389,7 @@ mod tests {
         use kernel::{NodeId, Point3, Transform, Vec3};
         use std::num::NonZeroU32;
         use wangungis_scene::project::{Project, TileKey};
-        use wangungis_tools::{Movable, Scene};
+        use wangungis_tools::{Movable, Scene, Selection};
 
         let key = TileKey::ORIGIN;
         let ground =
@@ -2428,7 +2428,8 @@ mod tests {
             tile: key,
             node: mirrored,
         };
-        s.mirror(&m, Axis::X).unwrap();
+        let at = s.movable_center(&m).unwrap();
+        s.mirror(&Selection::One(m), at, Axis::X, false).unwrap();
         let grouped = copy(&mut s, 40.0);
         s.group(key, &[grouped]).unwrap();
         let nested = copy(&mut s, 50.0);
