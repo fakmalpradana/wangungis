@@ -8,7 +8,8 @@
 //! does not depend on how far the project sits from any origin.
 //! Port of spike `wangungis-spikes/s6-native-render`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -284,6 +285,23 @@ struct TexBatch {
     open: Vec<TexVertex>,
 }
 
+/// Where one world Object or one sketch lies in a tile's buffers.
+#[derive(Clone, Default)]
+struct Span {
+    tris: Range<u32>,
+    edges: Range<u32>,
+    /// By image: its batch and the vertices in it.
+    textured: Vec<(usize, Range<u32>)>,
+}
+
+/// What can be left out of a tile: see [`Renderer::set_preview`]. Component
+/// instances are not listed, as they cannot be pulled.
+#[derive(Clone, Default)]
+struct Parts {
+    objects: BTreeMap<kernel::ObjectId, Span>,
+    sketches: BTreeMap<kernel::SketchId, Span>,
+}
+
 /// CPU-side merged geometry of one tile, in the tile's own frame.
 #[derive(Default)]
 pub struct TileMesh {
@@ -299,6 +317,7 @@ pub struct TileMesh {
     solid: usize,
     /// Triangles of open objects, until the tile is all read.
     open: Vec<u32>,
+    parts: Parts,
 }
 
 fn is_solid(obj: &kernel::Object) -> bool {
@@ -324,26 +343,60 @@ impl TileMesh {
     /// Objects, component instances through their poses, and sketch lines and
     /// region fills.
     pub fn from_document(doc: &kernel::Document) -> Result<Self, tessellate::TessellateError> {
+        Self::build(doc, None)
+    }
+
+    /// As [`TileMesh::from_document`], with only the named world Objects and
+    /// sketches, and no component instances. An id that is not in `doc`, or is
+    /// hidden, adds nothing.
+    pub fn from_parts(
+        doc: &kernel::Document,
+        objects: &BTreeSet<kernel::ObjectId>,
+        sketches: &BTreeSet<kernel::SketchId>,
+    ) -> Result<Self, tessellate::TessellateError> {
+        Self::build(doc, Some((objects, sketches)))
+    }
+
+    fn build(
+        doc: &kernel::Document,
+        only: Option<(&BTreeSet<kernel::ObjectId>, &BTreeSet<kernel::SketchId>)>,
+    ) -> Result<Self, tessellate::TessellateError> {
         let palette = doc.materials();
         let mut m = TileMesh::default();
         // With a group or component open, the rest of the tile fades.
         // ponytail: other tiles do not fade, only the session's own.
         let open = doc.session_direct_members();
+        // Objects of open shapes, whose ranges move once `solid` is known.
+        let mut open_objects = Vec::new();
         for node in doc.top_level_nodes() {
             if !node_visible(doc, node) {
                 continue;
             }
             let faded = open.as_ref().is_some_and(|o| !o.contains(&node));
             for oid in doc.leaf_objects_under(node) {
-                if !node_visible(doc, kernel::NodeId::Object(oid)) {
+                if !node_visible(doc, kernel::NodeId::Object(oid))
+                    || only.is_some_and(|(objects, _)| !objects.contains(&oid))
+                {
                     continue;
                 }
                 if let Some(obj) = doc.object(oid) {
                     let t = tessellate::tessellate(obj, palette)?;
-                    m.push(&t, None, faded, is_solid(obj), palette);
+                    let solid = is_solid(obj);
+                    let before = m.lens(solid);
+                    m.push(&t, None, faded, solid, palette);
+                    let span = m.span_since(before, solid);
+                    m.parts.objects.insert(oid, span);
+                    if !solid {
+                        open_objects.push(oid);
+                    }
                 }
             }
-            for inst in doc.leaf_instances_under(node) {
+            let instances = if only.is_some() {
+                Vec::new()
+            } else {
+                doc.leaf_instances_under(node)
+            };
+            for inst in instances {
                 let (Some(def), Some(pose)) = (doc.instance_def(inst), doc.instance_pose(inst))
                 else {
                     continue;
@@ -365,13 +418,25 @@ impl TileMesh {
         }
         m.sketch_from = m.edges.len();
         m.solid = m.indices.len();
+        for oid in open_objects {
+            let span = m.parts.objects.get_mut(&oid).expect("recorded above");
+            let shift = |r: &mut Range<u32>, by: usize| *r = r.start + by as u32..r.end + by as u32;
+            shift(&mut span.tris, m.solid);
+            for (batch, r) in &mut span.textured {
+                shift(r, m.textured[*batch].verts.len());
+            }
+        }
         m.indices.append(&mut m.open);
         for b in &mut m.textured {
             b.solid = b.verts.len();
             b.verts.append(&mut b.open);
         }
         for id in doc.visible_sketch_ids() {
+            if only.is_some_and(|(_, sketches)| !sketches.contains(&id)) {
+                continue;
+            }
             let Some(sk) = doc.sketch(id) else { continue };
+            let before = m.lens(true);
             for e in sk.edges().values() {
                 for v in [e.from, e.to] {
                     let p = sk.vertices()[v].position;
@@ -383,8 +448,34 @@ impl TileMesh {
                     m.push_region(sk, region);
                 }
             }
+            let span = m.span_since(before, true);
+            m.parts.sketches.insert(id, span);
         }
         Ok(m)
+    }
+
+    /// How far the buffers that a solid, or an open shape, goes into reach.
+    fn lens(&self, solid: bool) -> (usize, usize, Vec<usize>) {
+        let textured = self
+            .textured
+            .iter()
+            .map(|b| if solid { b.verts.len() } else { b.open.len() });
+        let tris = if solid { &self.indices } else { &self.open };
+        (tris.len(), self.edges.len(), textured.collect())
+    }
+
+    /// What was appended after `before` was taken.
+    fn span_since(&self, before: (usize, usize, Vec<usize>), solid: bool) -> Span {
+        let now = self.lens(solid);
+        let textured = now.2.iter().enumerate().filter_map(|(batch, &end)| {
+            let start = before.2.get(batch).copied().unwrap_or(0);
+            (start < end).then_some((batch, start as u32..end as u32))
+        });
+        Span {
+            tris: before.0 as u32..now.0 as u32,
+            edges: before.1 as u32..now.1 as u32,
+            textured: textured.collect(),
+        }
     }
 
     /// Fills a sketch region, visible from both sides. Hew triangulates: the
@@ -860,6 +951,69 @@ struct Tile {
     ub: wgpu::Buffer,
     bg: wgpu::BindGroup,
     textured: Vec<TileImage>,
+    parts: Parts,
+    /// Ranges not drawn while a preview stands in for them.
+    skip: Skip,
+    /// The preview itself: see [`Renderer::set_preview`].
+    preview: bool,
+}
+
+/// Sorted ranges to leave out of a tile's buffers.
+#[derive(Default)]
+struct Skip {
+    tris: Vec<Range<u32>>,
+    edges: Vec<Range<u32>>,
+    /// By image, as `Tile::textured`.
+    textured: Vec<Vec<Range<u32>>>,
+}
+
+impl Skip {
+    /// The ranges of the named Objects and sketches in a tile of `batches` images.
+    fn new(
+        parts: &Parts,
+        batches: usize,
+        objects: &BTreeSet<kernel::ObjectId>,
+        sketches: &BTreeSet<kernel::SketchId>,
+    ) -> Self {
+        let spans: Vec<&Span> = objects
+            .iter()
+            .filter_map(|id| parts.objects.get(id))
+            .chain(sketches.iter().filter_map(|id| parts.sketches.get(id)))
+            .collect();
+        let sorted = |mut runs: Vec<Range<u32>>| {
+            runs.retain(|r| !r.is_empty());
+            runs.sort_unstable_by_key(|r| r.start);
+            runs
+        };
+        let textured = |batch| {
+            let of = spans.iter().flat_map(|s| &s.textured);
+            sorted(of.filter(|r| r.0 == batch).map(|r| r.1.clone()).collect())
+        };
+        Skip {
+            tris: sorted(spans.iter().map(|s| s.tris.clone()).collect()),
+            edges: sorted(spans.iter().map(|s| s.edges.clone()).collect()),
+            textured: (0..batches).map(textured).collect(),
+        }
+    }
+
+    fn textured(&self, batch: usize) -> &[Range<u32>] {
+        self.textured.get(batch).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// `run` less the sorted, disjoint `holes`: the non-empty pieces left.
+fn around(run: Range<u32>, holes: &[Range<u32>]) -> impl Iterator<Item = Range<u32>> {
+    let mut at = run.start;
+    let end = run.end;
+    holes
+        .iter()
+        .cloned()
+        .chain(std::iter::once(end..end))
+        .filter_map(move |hole| {
+            let piece = at..hole.start.min(end);
+            at = at.max(hole.end);
+            (!piece.is_empty()).then_some(piece)
+        })
 }
 
 /// One image's triangles on the GPU. The image is shared by all that show it,
@@ -1614,6 +1768,60 @@ impl Renderer {
         origin: [f64; 3],
         mesh: &TileMesh,
     ) {
+        let tile = self.upload_tile(device, queue, origin, mesh);
+        self.tiles
+            .retain(|t| t.origin.map(f64::to_bits) != origin.map(f64::to_bits));
+        self.tiles.push(tile);
+        self.images.evict();
+    }
+
+    /// Draws `mesh`, in the frame at `origin`, in place of the named Objects and
+    /// sketches of the tile there, until [`Renderer::clear_preview`] or the next
+    /// [`Renderer::add_tile`] at that origin. One preview at a time. The fill of a cut still
+    /// shows the tile as it is.
+    pub fn set_preview(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        origin: [f64; 3],
+        mesh: &TileMesh,
+        objects: &BTreeSet<kernel::ObjectId>,
+        sketches: &BTreeSet<kernel::SketchId>,
+    ) {
+        let mut tile = self.upload_tile(device, queue, origin, mesh);
+        tile.preview = true;
+        self.clear_preview();
+        let there = |t: &&mut Tile| t.origin.map(f64::to_bits) == origin.map(f64::to_bits);
+        if let Some(t) = self.tiles.iter_mut().find(there) {
+            t.skip = Skip::new(&t.parts, t.textured.len(), objects, sketches);
+        }
+        self.tiles.push(tile);
+        self.images.evict();
+    }
+
+    /// Takes the preview off and shows the whole tile again.
+    pub fn clear_preview(&mut self) {
+        if !self.has_preview() {
+            return;
+        }
+        self.tiles.retain(|t| !t.preview);
+        for t in &mut self.tiles {
+            t.skip = Skip::default();
+        }
+        self.images.evict();
+    }
+
+    pub fn has_preview(&self) -> bool {
+        self.tiles.iter().any(|t| t.preview)
+    }
+
+    fn upload_tile(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        origin: [f64; 3],
+        mesh: &TileMesh,
+    ) -> Tile {
         // Looked up while the old tile still holds them, so they are not read again.
         let textured: Vec<TileImage> = mesh
             .textured
@@ -1629,8 +1837,6 @@ impl Renderer {
                 n_solid: b.solid as u32,
             })
             .collect();
-        self.tiles
-            .retain(|t| t.origin.map(f64::to_bits) != origin.map(f64::to_bits));
         let buf = |contents: &[u8], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -1643,7 +1849,7 @@ impl Renderer {
             let at = |p: [f32; 3]| std::array::from_fn(|k| origin[k] + f64::from(p[k]));
             (at(lo), at(hi))
         });
-        self.tiles.push(Tile {
+        Tile {
             origin,
             content: Content::new(bounds),
             vb: buf(
@@ -1665,8 +1871,10 @@ impl Renderer {
             ub,
             bg,
             textured,
-        });
-        self.images.evict();
+            parts: mesh.parts.clone(),
+            skip: Skip::default(),
+            preview: false,
+        }
     }
 
     /// Uploads the flat layer `id`, replacing the one there.
@@ -2015,7 +2223,7 @@ impl Renderer {
         // in X-ray it shows through.
         let towards = seen_from_removed(s, camera);
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for t in &self.tiles {
+        for t in self.tiles.iter().filter(|t| !t.preview) {
             let solid = t.n_solid > 0 || t.textured.iter().any(|i| i.n_solid > 0);
             if t.content.seen && solid {
                 let c = &t.content;
@@ -2067,7 +2275,7 @@ impl Renderer {
             return 0;
         };
         let mut calls = 0;
-        for t in self.tiles.iter().filter(|t| t.content.seen) {
+        for t in self.tiles.iter().filter(|t| t.content.seen && !t.preview) {
             pass.set_bind_group(0, &t.bg, &[]);
             if t.n_solid > 0 {
                 pass.set_pipeline(&fill.count);
@@ -2128,42 +2336,46 @@ impl Renderer {
             });
             for t in self.tiles.iter().filter(|t| t.content.seen) {
                 pass.set_bind_group(0, &t.bg, &[]);
-                if t.n_idx > 0 {
+                for run in around(0..t.n_idx, &t.skip.tris) {
                     pass.set_pipeline(&self.xray);
                     pass.set_vertex_buffer(0, t.vb.slice(..));
                     pass.set_index_buffer(t.ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..t.n_idx, 0, 0..1);
+                    pass.draw_indexed(run, 0, 0..1);
                     calls += 1;
                 }
-                for i in &t.textured {
-                    pass.set_pipeline(&self.xray_textured);
-                    pass.set_bind_group(1, &*i.image, &[]);
-                    pass.set_vertex_buffer(0, i.vb.slice(..));
-                    pass.draw(0..i.n, 0..1);
-                    calls += 1;
+                for (batch, i) in t.textured.iter().enumerate() {
+                    for run in around(0..i.n, t.skip.textured(batch)) {
+                        pass.set_pipeline(&self.xray_textured);
+                        pass.set_bind_group(1, &*i.image, &[]);
+                        pass.set_vertex_buffer(0, i.vb.slice(..));
+                        pass.draw(run, 0..1);
+                        calls += 1;
+                    }
                 }
             }
         }
         let opaque = matches!(self.style, FaceStyle::Shaded | FaceStyle::Textured);
         for t in self.tiles.iter().filter(|t| t.content.seen) {
             pass.set_bind_group(0, &t.bg, &[]);
-            if opaque && t.n_idx > 0 {
+            for run in around(0..t.n_idx, &t.skip.tris).filter(|_| opaque) {
                 pass.set_pipeline(&self.tri);
                 pass.set_vertex_buffer(0, t.vb.slice(..));
                 pass.set_index_buffer(t.ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..t.n_idx, 0, 0..1);
+                pass.draw_indexed(run, 0, 0..1);
                 calls += 1;
             }
-            for i in t.textured.iter().filter(|_| opaque) {
-                if self.style == FaceStyle::Shaded {
-                    pass.set_pipeline(&self.tri_skip);
-                } else {
-                    pass.set_pipeline(&self.textured);
-                    pass.set_bind_group(1, &*i.image, &[]);
+            for (batch, i) in t.textured.iter().enumerate().filter(|_| opaque) {
+                for run in around(0..i.n, t.skip.textured(batch)) {
+                    if self.style == FaceStyle::Shaded {
+                        pass.set_pipeline(&self.tri_skip);
+                    } else {
+                        pass.set_pipeline(&self.textured);
+                        pass.set_bind_group(1, &*i.image, &[]);
+                    }
+                    pass.set_vertex_buffer(0, i.vb.slice(..));
+                    pass.draw(run, 0..1);
+                    calls += 1;
                 }
-                pass.set_vertex_buffer(0, i.vb.slice(..));
-                pass.draw(0..i.n, 0..1);
-                calls += 1;
             }
             // One call for both while the two colors are the same. Wireframe has no
             // faces under its lines, so all of them take the theme's line color.
@@ -2180,7 +2392,7 @@ impl Renderer {
                 &self.edge
             };
             for (pipeline, run) in [(edge, 0..solid), (&self.free, solid..t.n_edge)] {
-                if !run.is_empty() {
+                for run in around(run, &t.skip.edges) {
                     pass.set_pipeline(pipeline);
                     pass.set_vertex_buffer(0, t.eb.slice(..));
                     pass.draw(run, 0..1);
@@ -2561,5 +2773,110 @@ mod tests {
             }
             assert_eq!(copy_triangles(&s), closed, "lod {lod} deeper {deeper}");
         }
+    }
+
+    /// Everything a mesh draws, less what `skip` names: the corners of its
+    /// triangles with their colour (and place in an image), and its lines.
+    fn drawn(m: &TileMesh, skip: &Skip) -> (Vec<String>, Vec<String>) {
+        let corner = |v: &Vertex| format!("{:?} {:?} {:?}", v.pos, v.nrm, v.color);
+        let mut tris: Vec<String> = around(0..m.indices.len() as u32, &skip.tris)
+            .flat_map(|r| m.indices[r.start as usize..r.end as usize].chunks(3))
+            .map(|t| t.iter().map(|&i| corner(&m.verts[i as usize])).collect())
+            .collect();
+        for (batch, b) in m.textured.iter().enumerate() {
+            for r in around(0..b.verts.len() as u32, skip.textured(batch)) {
+                let verts = &b.verts[r.start as usize..r.end as usize];
+                tris.extend(verts.chunks(3).map(|t| {
+                    t.iter()
+                        .map(|v| format!("{} {:?}", corner(&v.base), v.uv))
+                        .collect::<String>()
+                }));
+            }
+        }
+        let mut lines: Vec<String> = around(0..m.edges.len() as u32, &skip.edges)
+            .flat_map(|r| m.edges[r.start as usize..r.end as usize].chunks(2))
+            .map(|l| format!("{l:?}"))
+            .collect();
+        tris.sort();
+        lines.sort();
+        (tris, lines)
+    }
+
+    /// Leaving an Object or a sketch out of a mesh is the mesh of the document
+    /// without it, and meshing it alone is all that was left out.
+    #[test]
+    fn a_part_left_out_of_a_mesh_is_a_document_without_it() {
+        let mut doc = kernel::Document::new();
+        let mut boxes = Vec::new();
+        for x in [0.0, 8.0, 16.0] {
+            let p = |a: f64, b: f64| kernel::Point3::new(x + a, b, 0.0);
+            let ring = [p(0.0, 0.0), p(4.0, 0.0), p(4.0, 3.0), p(0.0, 3.0)];
+            let sk = doc.add_sketch(kernel::Plane::from_polygon(&ring).unwrap());
+            for k in 0..4 {
+                let sketch = doc.sketch_mut(sk).unwrap();
+                sketch.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+            }
+            let region = doc.extrudable_regions(sk).unwrap()[0];
+            boxes.push(doc.extrude_region(sk, region, 3.0).unwrap().0);
+        }
+        // The first is painted with an image, and two drawings lie beside them.
+        let texture = kernel::Texture {
+            image: vec![1, 2, 3],
+            format: kernel::ImageFormat::Png,
+            world_size: [1.0, 1.0],
+        };
+        let white = kernel::Rgba8::rgb(255, 255, 255);
+        let image = doc.add_material(kernel::Material::textured("image", white, texture));
+        let faces: Vec<_> = doc.object(boxes[0]).unwrap().faces().keys().collect();
+        for &face in &faces[..3] {
+            doc.paint_face(boxes[0], face, Some(image)).unwrap();
+        }
+        let mut sketches = Vec::new();
+        for y in [10.0, 20.0] {
+            let p = |a: f64, b: f64| kernel::Point3::new(a, y + b, 0.0);
+            let ring = [p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)];
+            let sk = doc.add_sketch(kernel::Plane::from_polygon(&ring).unwrap());
+            for k in 0..4 {
+                let sketch = doc.sketch_mut(sk).unwrap();
+                sketch.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+            }
+            sketches.push(sk);
+        }
+        let whole = TileMesh::from_document(&doc).unwrap();
+        let none = BTreeSet::new();
+        let no_sketch = BTreeSet::new();
+        assert_eq!(whole.textured.len(), 1);
+        for &gone in &boxes {
+            let objects = BTreeSet::from([gone]);
+            let skip = Skip::new(&whole.parts, 1, &objects, &no_sketch);
+            let rest = boxes.iter().copied().filter(|&o| o != gone).collect();
+            let all = sketches.iter().copied().collect();
+            let without = TileMesh::from_parts(&doc, &rest, &all).unwrap();
+            assert_eq!(drawn(&whole, &skip), drawn(&without, &Skip::default()));
+            let mut hidden = doc.clone();
+            hidden.set_node_user_hidden(kernel::NodeId::Object(gone), true);
+            let without = TileMesh::from_document(&hidden).unwrap();
+            assert_eq!(drawn(&whole, &skip), drawn(&without, &Skip::default()));
+        }
+        for &gone in &sketches {
+            let skip = Skip::new(&whole.parts, 1, &none, &BTreeSet::from([gone]));
+            let alone = TileMesh::from_parts(&doc, &none, &BTreeSet::from([gone])).unwrap();
+            let rest = sketches.iter().copied().filter(|&s| s != gone).collect();
+            let all = boxes.iter().copied().collect();
+            let without = TileMesh::from_parts(&doc, &all, &rest).unwrap();
+            assert_eq!(drawn(&whole, &skip), drawn(&without, &Skip::default()));
+            assert_eq!(drawn(&alone, &Skip::default()).1.len(), 4);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_run_around_holes_keeps_only_what_is_between_them() {
+        let pieces = |run, holes: &[Range<u32>]| around(run, holes).collect::<Vec<_>>();
+        assert_eq!(pieces(0..10, &[]), [0..10]);
+        assert_eq!(pieces(0..0, &[]), []);
+        assert_eq!(pieces(0..10, &[0..3, 3..5, 8..10]), [5..8]);
+        assert_eq!(pieces(4..10, &[0..2, 3..5, 12..15]), [5..10]);
+        assert_eq!(pieces(0..10, &[0..10]), []);
     }
 }

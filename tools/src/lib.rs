@@ -20,6 +20,8 @@ mod opening;
 pub use opening::{OpeningKind, OpeningRef, OpeningSpec};
 mod part;
 pub use part::{PartKind, PartOwner, PartRef};
+mod pull;
+pub use pull::{Changed, Pull, PullPreview};
 mod rooffit;
 mod section;
 pub use rooffit::RoofPrism;
@@ -1359,6 +1361,13 @@ pub struct Scene {
     open_sketches: Vec<SketchId>,
     /// The project's point clouds. Never edited, never in the file.
     pub clouds: CloudSet,
+    /// Set on the Push/Pull preview's copy when the next edit cannot leave the
+    /// kernel frame, so that [`Scene::guard_reach`] need not look at every point.
+    within_reach: bool,
+    /// Set on the Push/Pull preview's copy. It holds one tile, so there are no
+    /// tags hidden elsewhere to follow, and finding that out walks every node.
+    /// What the open group owns is not asked anew after an edit either.
+    trial: bool,
 }
 
 /// The sketches an open session owns. Costs a copy of the tile for a group.
@@ -1600,6 +1609,8 @@ impl Scene {
             dirty: BTreeSet::new(),
             open_sketches: Vec::new(),
             clouds: CloudSet::default(),
+            within_reach: false,
+            trial: false,
         }
     }
 
@@ -2743,6 +2754,9 @@ impl Scene {
 
     /// New geometry in `key` follows the tags hidden elsewhere.
     fn sync_hidden_tags(&mut self, key: TileKey) {
+        if self.trial {
+            return;
+        }
         let hidden: Vec<Vec<String>> = self
             .project
             .tiles
@@ -2768,6 +2782,10 @@ impl Scene {
     fn touch(&mut self, key: TileKey) {
         self.cells.remove(&key);
         self.dirty.insert(key);
+        if self.trial {
+            // A pull adds no drawing to the open group, and asking copies the tile.
+            return;
+        }
         self.open_sketches = self
             .session()
             .and_then(|(open, _)| self.project.tiles.get(&open))
@@ -3821,6 +3839,9 @@ impl Scene {
     /// Undoes the op just applied when it pushed the tile past the kernel
     /// frame bound.
     fn guard_reach(&mut self, key: TileKey) -> Result<(), EditError> {
+        if self.within_reach {
+            return Ok(());
+        }
         let doc = self.project.tile_mut(key)?;
         let reach_m = horizontal_reach(doc);
         if reach_m > KERNEL_FRAME_BOUND_M {

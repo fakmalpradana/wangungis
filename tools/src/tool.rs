@@ -19,7 +19,7 @@ use wangungis_scene::project::TileKey;
 use crate::vcb::{self, Unit, Vcb};
 use crate::{
     Aperture, BooleanOp, EditError, FacadeSpec, GUIDE_REACH_M, HalfSpace, Hit, Leaf, Movable,
-    OpeningKind, OpeningRef, OpeningSpec, Paint, Panes, Part, PartKind, PartPlace, PartRef,
+    OpeningKind, OpeningRef, OpeningSpec, Paint, Panes, Part, PartKind, PartPlace, PartRef, Pull,
     RoofKind, Scene, Section, SectionPlane, Selection, mirroring_about,
 };
 
@@ -2446,6 +2446,25 @@ impl Tool {
     /// Whether Push/Pull leaves the solid and makes a new one.
     pub fn keeping(&self) -> bool {
         matches!(self.state, State::PushPull { keep: true, .. })
+    }
+
+    /// What Push/Pull holds and how far it is pulled, also while that is too
+    /// little for a click to apply.
+    pub fn pull(&self) -> Option<Pull> {
+        let State::PushPull {
+            armed: Some(a),
+            also,
+            keep,
+            ..
+        } = &self.state
+        else {
+            return None;
+        };
+        Some(Pull {
+            targets: std::iter::once(a).chain(also).map(|a| a.target).collect(),
+            distance: a.distance,
+            keep: *keep,
+        })
     }
 
     /// Whether `other` is the same tool, whatever state each is in.

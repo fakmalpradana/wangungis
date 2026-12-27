@@ -2218,3 +2218,189 @@ fn xray_fills_ahead_of_an_eye_inside_the_solid() {
     let (px, _) = shoot(&dq, &mut r, &cam);
     assert!(px.chunks(4).all(|p| p[..3] != [255; 3]), "filled all over");
 }
+
+/// Two boxes, the near one with an image on the walls when `textured`, its roof
+/// split by a drawing to push into or through.
+fn pull_scene(textured: bool) -> wangungis_tools::Scene {
+    let mut s = wangungis_tools::Scene::new(Project::new(None).unwrap());
+    let ring = |z: f64, [x, y, w, d]: [f64; 4]| {
+        let p = |a: f64, b: f64| Point3::new(x + a, y + b, z);
+        let r = [p(0.0, 0.0), p(w, 0.0), p(w, d), p(0.0, d)];
+        (0..4).map(|k| (r[k], r[(k + 1) % 4])).collect::<Vec<_>>()
+    };
+    let flat =
+        |z| Plane::from_point_normal(Point3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    for at in [[0.0, 0.0, 5.0, 4.0], [1.0, 7.0, 5.0, 4.0]] {
+        s.draw(None, flat(0.0), &ring(0.0, at)).unwrap();
+        let tile = *s.project().tiles.keys().next().unwrap();
+        let doc = &s.project().tiles[&tile];
+        let sketch = doc.visible_sketch_ids()[0];
+        let region = doc.extrudable_regions(sketch).unwrap()[0];
+        s.extrude(tile, sketch, region, 3.0).unwrap();
+    }
+    s.draw(None, flat(3.0), &ring(3.0, [1.0, 1.0, 2.0, 1.5]))
+        .unwrap();
+    if textured {
+        let tile = *s.project().tiles.keys().next().unwrap();
+        let object = s.project().tiles[&tile].visible_object_ids()[0];
+        let paint = wangungis_tools::Paint {
+            name: "image".into(),
+            color: Rgba8::rgb(255, 255, 255),
+            texture: Some(Texture {
+                image: quadrants(),
+                format: ImageFormat::Png,
+                world_size: [1.0, 1.0],
+            }),
+        };
+        let wall = face_with_normal(&s.project().tiles[&tile], object, Vec3::new(0.0, -1.0, 0.0));
+        let source = inference::SnapSource {
+            object,
+            element: inference::ElementRef::Face(wall),
+            instance: None,
+        };
+        s.paint(tile, source, Some(&paint)).unwrap();
+    }
+    s
+}
+
+/// The face of the near box looking along `normal`; of the two on its roof, the
+/// smaller when `small`.
+fn pulled(s: &wangungis_tools::Scene, normal: Vec3, small: bool) -> wangungis_tools::tool::Target {
+    let (&tile, doc) = s.project().tiles.iter().next().unwrap();
+    let object = doc.visible_object_ids()[0];
+    let o = doc.object(object).unwrap();
+    let mut faces: Vec<_> = o
+        .faces()
+        .iter()
+        .filter(|(_, f)| f.plane.normal().dot(normal) > 0.9)
+        .map(|(id, f)| {
+            (
+                o.loop_positions(f.outer_loop).map(|p| p.x).sum::<f64>(),
+                f,
+                id,
+            )
+        })
+        .collect();
+    faces.sort_by_key(|(_, f, _)| f.inner_loops.len());
+    let face = if small {
+        faces[0].2
+    } else {
+        faces.last().unwrap().2
+    };
+    wangungis_tools::tool::Target::Solid {
+        tile,
+        source: inference::SnapSource {
+            object,
+            element: inference::ElementRef::Face(face),
+            instance: None,
+        },
+    }
+}
+
+/// The preview of a pull, drawn over the tile as it was, is the picture the click
+/// gives: pulled out, pushed in and cut through, in every face style.
+#[test]
+fn a_pull_preview_looks_like_the_click() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let cam = camera([0.0; 3]);
+    let styles = [
+        FaceStyle::Shaded,
+        FaceStyle::Textured,
+        FaceStyle::XRay,
+        FaceStyle::Wireframe,
+    ];
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let cases = [
+        ("pull out", Vec3::new(1.0, 0.0, 0.0), false, 2.0),
+        ("pull up", up, true, 1.5),
+        ("push in", up, true, -1.5),
+        ("cut through", up, true, -3.0),
+    ];
+    for textured in [false, true] {
+        for (name, normal, small, distance) in cases {
+            let before = pull_scene(textured);
+            let tile = *before.project().tiles.keys().next().unwrap();
+            let pull = wangungis_tools::Pull {
+                targets: vec![pulled(&before, normal, small)],
+                distance,
+                keep: false,
+            };
+            let mesh = |doc: &Document| TileMesh::from_document(doc).unwrap();
+            let mut shown = Renderer::new(&dq.0, FORMAT);
+            shown.add_tile(
+                &dq.0,
+                &dq.1,
+                tile.center(),
+                &mesh(&before.project().tiles[&tile]),
+            );
+            let mut preview = wangungis_tools::PullPreview::new(&before, tile).unwrap();
+            preview.limit = std::time::Duration::MAX;
+            preview
+                .run(&pull, |doc, c| {
+                    let part = TileMesh::from_parts(doc, &c.objects, &c.sketches).unwrap();
+                    shown.set_preview(&dq.0, &dq.1, tile.center(), &part, &c.objects, &c.sketches);
+                })
+                .unwrap_or_else(|| panic!("{name}: refused"));
+            assert!(shown.has_preview());
+            let mut after = pull_scene(textured);
+            after
+                .push_pull_many(&pull.targets, distance, false)
+                .unwrap();
+            let mut real = Renderer::new(&dq.0, FORMAT);
+            real.add_tile(
+                &dq.0,
+                &dq.1,
+                tile.center(),
+                &mesh(&after.project().tiles[&tile]),
+            );
+            let mut old = Renderer::new(&dq.0, FORMAT);
+            old.add_tile(
+                &dq.0,
+                &dq.1,
+                tile.center(),
+                &mesh(&before.project().tiles[&tile]),
+            );
+            for style in styles {
+                for r in [&mut shown, &mut real, &mut old] {
+                    r.set_face_style(style);
+                }
+                let ((got, _), (want, _)) =
+                    (shoot(&dq, &mut shown, &cam), shoot(&dq, &mut real, &cam));
+                let d = diff(&got, &want);
+                assert!(coverage(&want) > 0.02);
+                assert!(d <= 0.001, "{name} {style:?} textured {textured}: {d}");
+                // Without it the old shape comes back, in as many draws as ever.
+                let (was, draws) = shoot(&dq, &mut old, &cam);
+                assert!(
+                    diff(&was, &want) > 0.001,
+                    "{name} {style:?}: nothing to see"
+                );
+                // A section plane cuts the preview too. Seen from the kept side,
+                // so no fill, which waits for the click.
+                for r in [&mut shown, &mut real] {
+                    r.set_section(Some(Section {
+                        point: [0.0, 2.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        active: true,
+                    }));
+                }
+                let ((cut, _), (want_cut, _)) =
+                    (shoot(&dq, &mut shown, &cam), shoot(&dq, &mut real, &cam));
+                if style == FaceStyle::Shaded {
+                    let d = diff(&cut, &want_cut);
+                    assert!(d <= 0.001, "{name} cut, textured {textured}: {d}");
+                }
+                for r in [&mut shown, &mut real] {
+                    r.set_section(None);
+                }
+                if style == FaceStyle::Wireframe {
+                    shown.clear_preview();
+                    assert!(!shown.has_preview());
+                    let (back, back_draws) = shoot(&dq, &mut shown, &cam);
+                    assert!(back == was && back_draws == draws);
+                }
+            }
+        }
+    }
+}
