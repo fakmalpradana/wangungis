@@ -182,6 +182,7 @@ pub fn tools_of(g: Group) -> Vec<usize> {
             "toolbar.polygon",
             "toolbar.arc",
             "toolbar.tape",
+            "toolbar.protractor",
         ],
         Group::Modify => &[
             "toolbar.push_pull",

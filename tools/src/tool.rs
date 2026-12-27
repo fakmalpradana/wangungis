@@ -317,6 +317,15 @@ enum State {
         from: Option<(Point3, Option<Vec3>)>,
         cursor: Option<Point3>,
     },
+    Protractor {
+        /// The center, plane and start direction, as far as clicked.
+        from: Option<Measuring>,
+        /// The cursor on the measuring plane.
+        cursor: Option<Point3>,
+        /// Whether the cursor itself, before it sticks to a step, is on the
+        /// clockwise side of the start: a typed angle goes there.
+        clockwise: bool,
+    },
     Follow {
         profile: Option<Target>,
         outline: Vec<(Point3, Point3)>,
@@ -645,6 +654,30 @@ struct Turning {
     reference: Option<Vec3>,
     angle: f64,
     lines: Vec<(Point3, Point3)>,
+}
+
+/// What the Protractor has been told so far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Measuring {
+    center: Point3,
+    /// Of the measuring plane, unit; angles turn counterclockwise around it.
+    normal: Vec3,
+    /// Unit direction that means angle zero, once clicked.
+    start: Option<Vec3>,
+}
+
+impl Measuring {
+    /// The signed angle (rad) from `start` to `p`, within half a turn.
+    fn angle_to(&self, start: Vec3, p: Point3) -> f64 {
+        let v = p - self.center;
+        self.normal.dot(start.cross(v)).atan2(start.dot(v))
+    }
+
+    /// `start` turned by `angle` (rad) in the plane: an exact turn, so that the
+    /// guide keeps its sense past a right angle.
+    fn turned(&self, start: Vec3, angle: f64) -> Vec3 {
+        start * angle.cos() + self.normal.cross(start) * angle.sin()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1993,6 +2026,17 @@ impl Tool {
         )
     }
 
+    pub fn protractor(aperture: impl Into<Aperture>) -> Self {
+        Self::with(
+            State::Protractor {
+                from: None,
+                cursor: None,
+                clockwise: false,
+            },
+            aperture,
+        )
+    }
+
     pub fn follow_me(aperture: impl Into<Aperture>) -> Self {
         Self::with(
             State::Follow {
@@ -2192,6 +2236,18 @@ impl Tool {
         }
     }
 
+    /// What the Protractor reads now, in degrees from 0 to 180.
+    pub fn angle(&self) -> Option<f64> {
+        match &self.state {
+            State::Protractor {
+                from: Some(m),
+                cursor: Some(c),
+                ..
+            } => Some(m.angle_to(m.start?, *c).abs().to_degrees()),
+            _ => None,
+        }
+    }
+
     /// What the tool waits for now, in words for the status bar.
     pub fn hint(&self) -> String {
         if let State::Roof { kind, armed, .. } = &self.state {
@@ -2326,6 +2382,12 @@ impl Tool {
             State::Offset { .. } => t("tool.hint.offset_dist"),
             State::Tape { from: None, .. } => t("tool.hint.tape_start"),
             State::Tape { .. } => t("tool.hint.tape_move"),
+            State::Protractor { from: None, .. } => t("tool.hint.protractor_center"),
+            State::Protractor {
+                from: Some(Measuring { start: None, .. }),
+                ..
+            } => t("tool.hint.protractor_start"),
+            State::Protractor { .. } => t("tool.hint.protractor_end"),
             State::Follow { profile: None, .. } => t("tool.hint.follow_profile"),
             State::Follow { .. } => t("tool.hint.follow_path"),
             State::Roof { .. }
@@ -2444,6 +2506,7 @@ impl Tool {
             State::Arc { start, .. } => start.is_some(),
             State::Offset { armed, .. } => armed.is_some(),
             State::Tape { from, .. } => from.is_some(),
+            State::Protractor { from, .. } => from.is_some(),
             State::Follow { profile, .. } => profile.is_some(),
             State::Roof { armed, .. } => armed.is_some(),
             State::Boolean { first, .. } => first.is_some(),
@@ -2485,6 +2548,7 @@ impl Tool {
             State::Offset { .. } => Self::offset(aperture),
             State::Tape { .. } => Self::tape(aperture),
             State::Paint { .. } => Self::paint(aperture),
+            State::Protractor { .. } => Self::protractor(aperture),
             State::Follow { .. } => Self::follow_me(aperture),
             State::Roof { kind, .. } => Self::roof_of(kind, aperture),
             State::Opening { spec, .. } => Self::opening_of(spec, aperture),
@@ -2750,6 +2814,7 @@ impl Tool {
             State::Arc { .. } => self.handle_arc(scene, input),
             State::Offset { .. } => self.handle_offset(scene, input),
             State::Tape { .. } => self.handle_tape(scene, input),
+            State::Protractor { .. } => self.handle_protractor(scene, input),
             State::Follow { .. } => self.handle_follow(scene, input),
             State::Roof { .. } => self.handle_roof(scene, input),
             State::Opening { .. } => self.handle_opening(scene, input),
@@ -3513,6 +3578,120 @@ impl Tool {
             scene.offset(tile, plane, a.anchor, d)?;
             *armed = None;
             *cursor = None;
+        }
+        Ok(())
+    }
+
+    fn handle_protractor(&mut self, scene: &mut Scene, input: Input) -> Result<(), EditError> {
+        let aperture = self.aperture;
+        let State::Protractor {
+            from,
+            cursor,
+            clockwise,
+        } = &mut self.state
+        else {
+            unreachable!("dispatched on state")
+        };
+        // A direction point: what the cursor snaps to, or else where it meets the
+        // plane, on the plane. Lying on some face is no snap here: that face need
+        // not be in the plane. A free cursor also sticks to every 15 degrees; the
+        // flag tells its side before that.
+        let point = |scene: &mut Scene, ray: PickRay, m: &Measuring| {
+            // No axis inference from the center: the axis square to the plane
+            // would project onto the center itself.
+            let hit = scene
+                .snap(&query(ray, aperture))
+                .filter(|h| h.snap.kind != SnapKind::OnFace);
+            let p = Plane::from_point_normal(m.center, m.normal)
+                .ok()
+                .and_then(|plane| {
+                    let p = hit
+                        .map(|h| h.snap.position)
+                        .or_else(|| ray_on_plane(&ray, &plane))?;
+                    Some(on_plane(p, &plane))
+                });
+            let clockwise = p
+                .zip(m.start)
+                .is_some_and(|(p, s)| m.normal.dot(s.cross(p - m.center)) < -ON_PLANE);
+            let p = p.map(|p| match m.start {
+                Some(s) if hit.is_none() => {
+                    let turn = m.turned(s, detent(m.angle_to(s, p)));
+                    m.center + turn * (p - m.center).length()
+                }
+                _ => p,
+            });
+            (p, hit, clockwise)
+        };
+        let mut guide = None;
+        match input {
+            Input::Hover(ray) => match from {
+                Some(m) => {
+                    let (p, hit, side) = point(scene, ray, m);
+                    *clockwise = side;
+                    // At the center there is no direction to show.
+                    *cursor = p.filter(|p| (*p - m.center).length() >= MIN_LEN);
+                    self.preview.snap = hit;
+                }
+                None => self.preview.snap = scene.snap(&query(ray, aperture)),
+            },
+            Input::Click(ray) | Input::ClickAdd(ray) => match from {
+                Some(m) => {
+                    if let Some(p) = point(scene, ray, m).0 {
+                        if (p - m.center).length() < MIN_LEN {
+                            return Err(needs("error.protractor_at_center"));
+                        }
+                        match m.start {
+                            None => {
+                                m.start = (p - m.center).normalized().ok();
+                                *cursor = None;
+                                *clockwise = false;
+                            }
+                            Some(s) => guide = Some(m.turned(s, m.angle_to(s, p))),
+                        }
+                    }
+                }
+                None => {
+                    let hit = scene.snap(&query(ray, aperture));
+                    let center = hit
+                        .map(|h| h.snap.position)
+                        .or_else(|| ray_on_plane(&ray, &ground()));
+                    *from = center.map(|center| Measuring {
+                        center,
+                        normal: plane_under(scene, &ray, center)
+                            .map_or_else(|| Vec3::new(0.0, 0.0, 1.0), |p| p.normal()),
+                        start: None,
+                    });
+                }
+            },
+            Input::Typed(text) => {
+                let Some((m, s)) = from.and_then(|m| Some((m, m.start?))) else {
+                    return Err(needs("error.protractor_click_start"));
+                };
+                let degrees = match vcb::parse(&text) {
+                    Some(Vcb::Angle(d) | Vcb::Slope(d)) => d,
+                    // A length is no angle, though it parses to a number.
+                    Some(Vcb::One(d)) if !text.contains(char::is_alphabetic) => d,
+                    _ => return Err(needs("error.protractor_needs_angle")),
+                };
+                // Toward the cursor's side; counterclockwise when it is in line.
+                let side = if *clockwise { -1.0 } else { 1.0 };
+                guide = Some(m.turned(s, side * (degrees % 360.0).to_radians()));
+            }
+            Input::LockAxis(axis) => {
+                if let Some(m) = from {
+                    m.normal = axis.unit();
+                    m.start = None;
+                    *cursor = None;
+                    *clockwise = false;
+                }
+            }
+            Input::LockNormal | Input::Cancel | Input::ToggleCopy => {}
+        }
+        if let (Some(dir), Some(m)) = (guide, *from) {
+            scene.add_guide_line(m.center, dir)?;
+            *from = None;
+            *cursor = None;
+            *clockwise = false;
         }
         Ok(())
     }
@@ -4810,6 +4989,25 @@ impl Tool {
                     }
                     lines
                 }
+                _ => Vec::new(),
+            },
+            State::Protractor { from, cursor, .. } => match (from, cursor) {
+                (Some(m), Some(c)) => {
+                    let mut lines = vec![(m.center, *c)];
+                    if let Some(s) = m.start {
+                        lines.push((m.center, m.center + s * (*c - m.center).length()));
+                        // The guide it would leave.
+                        let dir = m.turned(s, m.angle_to(s, *c)) * GUIDE_REACH_M;
+                        lines.push((m.center - dir, m.center + dir));
+                    }
+                    lines
+                }
+                // The start arm, a meter long, until the cursor moves again.
+                (Some(m), None) => m
+                    .start
+                    .map(|s| (m.center, m.center + s))
+                    .into_iter()
+                    .collect(),
                 _ => Vec::new(),
             },
             State::Follow { outline, .. } => outline.clone(),

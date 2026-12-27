@@ -1007,6 +1007,30 @@ fn x_mirrors_and_enter_takes_the_middle() {
     assert_eq!(d.app.tool.hint(), t("tool.hint.mirror_pick"));
 }
 
+/// D is the Protractor: three steps, the value box reads the angle, and a slope
+/// is typed with its colon.
+#[test]
+fn d_measures_an_angle_and_leaves_a_guide() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(egui::Key::D, "d");
+    assert_eq!(d.app.tool.hint(), t("tool.hint.protractor_center"));
+    d.click([2.0, 2.0, 0.0]);
+    d.click([8.0, 2.0, 0.0]);
+    assert_eq!(d.app.tool.hint(), t("tool.hint.protractor_end"));
+    // Free of any snap, so the 15 degree step takes it to 45.
+    d.hover([6.0, 6.1, 0.0]);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let shown = tf("status.angle", &[&"45.00"]);
+    assert!(d.text.contains(&shown), "{}", d.text);
+    d.value("1:12");
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.tool.busy(), "back to the first step");
+    assert_eq!(d.app.scene.guide_lines().len(), 1);
+    d.dump("protractor");
+}
+
 /// A bare tap of Ctrl flips copying like the C key; a chord with it does not.
 #[test]
 fn a_ctrl_tap_toggles_copying_in_move() {
@@ -5683,10 +5707,16 @@ fn box_select_group_and_move() {
 
     // The toolbar buttons do too, and what they make moves as one.
     window_box(&mut d, both);
+    // Wide enough for the whole toolbar row, to click its group button.
+    let narrow = d.screen;
+    d.screen = egui::vec2(1920.0, 1080.0);
+    d.frame(vec![]);
     // The outliner of the undone group is still on record.
     d.buttons.clear();
     d.frame(vec![]);
     d.click_at(d.button(t("toolbar.group")).center());
+    d.screen = narrow;
+    d.frame(vec![]);
     assert!(matches!(picked(&d)[..], [N::Group(_)]), "{:?}", picked(&d));
     d.letter(K::M, "m");
     d.click([4.5, 4.0, 3.0]);

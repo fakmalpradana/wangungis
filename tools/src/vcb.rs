@@ -6,7 +6,7 @@
 //! direction.
 //! After a copy: `x5`, `5x`, `*5` or `5*` for five copies, `/5` or `5/` for five
 //! copies spaced evenly up to the copy just made. `8s` for eight sides.
-//! `30d` or `30°` for an angle in degrees.
+//! `30d` or `30°` for an angle in degrees, `1:12` for a slope (rise : run).
 
 use std::num::NonZeroU32;
 
@@ -23,6 +23,9 @@ pub enum Vcb {
     Sides(u32),
     /// An angle, in degrees.
     Angle(f64),
+    /// The angle of a slope typed as rise : run, in degrees. Apart from
+    /// [`Vcb::Angle`] so that only the Protractor takes it.
+    Slope(f64),
 }
 
 /// The unit lengths are shown in, and bare numbers are read in. The model itself
@@ -134,6 +137,10 @@ pub fn parse_in(text: &str, bare: Unit) -> Option<Vcb> {
     let lower = text.to_ascii_lowercase();
     if let Some(v) = array(&lower) {
         return Some(v);
+    }
+    if let Some((rise, run)) = lower.split_once(':') {
+        let run = number(run).filter(|r| *r > 0.0)?;
+        return Some(Vcb::Slope(number(rise)?.atan2(run).to_degrees()));
     }
     if let Some(n) = lower.trim().strip_suffix('s') {
         return count(n).map(|n| Vcb::Sides(n.get()));
