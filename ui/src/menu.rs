@@ -556,6 +556,25 @@ mod native {
             }
         }
 
+        /// Takes the entry out of its menu and puts it back, which makes AppKit's
+        /// item anew. On macOS muda 0.22 does nothing on `set_accelerator(None)`:
+        /// without this the old key stays live.
+        #[cfg(target_os = "macos")]
+        fn renew(&self, menus: &[(Submenu, &'static str)]) {
+            let item: &dyn muda::IsMenuItem = match self {
+                Text::Item(i) => i,
+                Text::Check(c) => c,
+            };
+            let at = menus.iter().find_map(|(m, _)| {
+                let at = m.items().iter().position(|i| i.id() == item.id())?;
+                Some((m, at))
+            });
+            if let Some((menu, at)) = at {
+                menu.remove_at(at);
+                menu.insert(item, at).expect("a menu item can be put back");
+            }
+        }
+
         fn set_enabled(&self, on: bool) {
             match self {
                 Text::Item(i) => i.set_enabled(on),
@@ -803,7 +822,14 @@ mod native {
                 }
                 for (action, made, key) in &b.entries {
                     let (text, accel) = shown(*action, key, keys, capturing);
+                    #[cfg(target_os = "macos")]
+                    let cleared =
+                        accel.is_none() && shown(*action, key, &b.keys, b.capturing).1.is_some();
                     made.set(&text, accel);
+                    #[cfg(target_os = "macos")]
+                    if cleared {
+                        made.renew(&b.titles);
+                    }
                 }
                 b.shown = lang;
                 b.keys = keys.clone();

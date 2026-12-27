@@ -449,6 +449,8 @@ impl App {
                             | K::ControlRight
                             | K::AltLeft
                             | K::AltRight
+                            | K::SuperLeft
+                            | K::SuperRight
                     ) {
                         continue;
                     }
@@ -621,7 +623,8 @@ impl App {
                         let label = t(item.label);
                         let chord = self.shortcuts.chord(item.action);
                         ui.vertical(|ui| {
-                            ui.label(label);
+                            // Else the grid shrinks the column to a word a line.
+                            ui.add(egui::Label::new(label).extend());
                             if let Some(note) = note(chord) {
                                 ui.weak(t(note));
                             }

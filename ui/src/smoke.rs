@@ -7902,6 +7902,12 @@ fn a_shortcut_changed_in_the_window_works_and_is_kept() {
     d.buttons.clear();
     d.frame(vec![]);
     press_button(&mut d, &format!("{line_row}W"));
+    // The window sees Cmd go down before the key it is held for.
+    for held in [K::SuperLeft, K::ControlLeft, K::ShiftLeft] {
+        d.key_with(held, COMMAND);
+        assert!(d.app.capturing_shortcut(), "{held:?}");
+        assert!(!d.text.contains(held.name()), "{}", d.text);
+    }
     d.key(K::Num1);
     assert!(
         d.text.contains(&tf("shortcut.fixed", &[&"1"])),
@@ -8013,6 +8019,20 @@ fn ctx_focus(d: &mut Driver, id: egui::Id) {
     d.ctx.memory_mut(|m| m.request_focus(id));
     d.frame(vec![]);
     assert!(d.ctx.text_edit_focused());
+}
+
+/// In a grid a label that may wrap shrinks its column to a word a line.
+#[test]
+fn a_command_name_stays_on_one_line_in_the_shortcut_window() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    shortcut_rows(&mut d, "");
+    let none = t("shortcut.none");
+    let y = |label| d.button(&format!("{}: {none}", t(label))).top();
+    let step = y("menu.export_3dtiles") - y("menu.export");
+    assert!(step > 0.0 && step < 30.0, "a row is {step} px high");
+    let step = y("menu.validate") - y("menu.export_3dtiles");
+    assert!(step > 0.0 && step < 30.0, "a row is {step} px high");
 }
 
 #[test]
