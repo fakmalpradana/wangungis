@@ -2404,3 +2404,141 @@ fn a_pull_preview_looks_like_the_click() {
         }
     }
 }
+
+const TAG_RED: [u8; 3] = [240, 20, 20];
+const TAG_BLUE: [u8; 3] = [20, 40, 220];
+
+fn tag(path: &str) -> Vec<String> {
+    vec![path.into()]
+}
+
+fn by_tag(colors: &[(&str, [u8; 3])]) -> wangungis_render::TagColors {
+    colors.iter().map(|(t, c)| (tag(t), *c)).collect()
+}
+
+/// Every face of `object` painted `[r, g, b]`: what colour by tag must look like.
+fn paint_all(doc: &mut Document, object: ObjectId, [r, g, b]: [u8; 3]) {
+    let paint = doc.add_material(Material::solid("Tag", Rgba8::rgb(r, g, b)));
+    let faces: Vec<_> = doc.object(object).unwrap().faces().keys().collect();
+    for face in faces {
+        doc.paint_face(object, face, Some(paint)).unwrap();
+    }
+}
+
+fn shoot_mesh(dq: &(wgpu::Device, wgpu::Queue), mesh: &TileMesh) -> Vec<u8> {
+    let mut r = Renderer::new(&dq.0, FORMAT);
+    r.add_tile(&dq.0, &dq.1, [0.0; 3], mesh);
+    shoot(dq, &mut r, &camera([0.0; 3])).0
+}
+
+/// `doc` coloured by tag, against `doc` with `want` painted on the box instead.
+fn assert_tinted(
+    dq: &(wgpu::Device, wgpu::Queue),
+    doc: &Document,
+    colors: &wangungis_render::TagColors,
+    object: ObjectId,
+    want: Option<[u8; 3]>,
+    case: &str,
+) {
+    let tinted = TileMesh::from_document_by_tag(doc, Some(colors)).unwrap();
+    let mut painted = doc.clone();
+    if let Some(want) = want {
+        paint_all(&mut painted, object, want);
+    }
+    let painted = TileMesh::from_document(&painted).unwrap();
+    let (a, b) = (shoot_mesh(dq, &tinted), shoot_mesh(dq, &painted));
+    assert!(a == b, "{case}: {} of the pixels differ", diff(&a, &b));
+}
+
+#[test]
+fn colour_by_tag_looks_like_that_paint() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let colors = by_tag(&[("a", TAG_RED), ("b", TAG_BLUE)]);
+    let mut doc = Document::new();
+    let object = add_box(&mut doc, 0.0, 0.0);
+    let node = kernel::NodeId::Object(object);
+    assert_tinted(&dq, &doc, &colors, object, None, "untagged");
+
+    doc.add_node_tag(node, tag("0")).unwrap();
+    assert_tinted(&dq, &doc, &colors, object, None, "tag without a colour");
+
+    doc.add_node_tag(node, tag("b")).unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_BLUE), "tagged");
+
+    doc.add_node_tag(node, tag("a")).unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_RED), "several tags");
+
+    // Through a group, whose own colour loses to the object's.
+    let mut doc = Document::new();
+    let object = add_box(&mut doc, 0.0, 0.0);
+    let node = kernel::NodeId::Object(object);
+    let (inner, _) = doc.group_nodes(&[node]).unwrap();
+    let (outer, _) = doc.group_nodes(&[kernel::NodeId::Group(inner)]).unwrap();
+    doc.add_node_tag(kernel::NodeId::Group(outer), tag("a"))
+        .unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_RED), "outer group");
+    doc.add_node_tag(kernel::NodeId::Group(inner), tag("b"))
+        .unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_BLUE), "nearest group");
+
+    // While the group is open Hew lifts the box out of it.
+    let far = add_box(&mut doc, 500.0, 0.0);
+    doc.add_node_tag(kernel::NodeId::Object(far), tag("a"))
+        .unwrap();
+    doc.open_group_session(outer).unwrap();
+    doc.open_group_session(inner).unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_BLUE), "open group");
+}
+
+#[test]
+fn colour_by_tag_in_a_component_goes_from_the_definition_outward() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let colors = by_tag(&[("a", TAG_RED), ("b", TAG_BLUE)]);
+    let make = |inside: Option<&str>, instance: &str, painted: Option<[u8; 3]>| {
+        let mut doc = Document::new();
+        let object = add_box(&mut doc, 0.0, 0.0);
+        if let Some(inside) = inside {
+            doc.add_node_tag(kernel::NodeId::Object(object), tag(inside))
+                .unwrap();
+        }
+        if let Some(color) = painted {
+            paint_all(&mut doc, object, color);
+        }
+        let (_, placed, _) = doc
+            .make_component(&[kernel::NodeId::Object(object)])
+            .unwrap();
+        doc.add_node_tag(kernel::NodeId::Instance(placed), tag(instance))
+            .unwrap();
+        doc
+    };
+    for (inside, instance, want) in [(None, "a", TAG_RED), (Some("b"), "a", TAG_BLUE)] {
+        let tinted = make(inside, instance, None);
+        let tinted = TileMesh::from_document_by_tag(&tinted, Some(&colors)).unwrap();
+        let painted = TileMesh::from_document(&make(inside, instance, Some(want))).unwrap();
+        let (a, b) = (shoot_mesh(&dq, &tinted), shoot_mesh(&dq, &painted));
+        assert!(a == b, "{inside:?} in {instance}: {}", diff(&a, &b));
+    }
+}
+
+#[test]
+fn colour_by_tag_replaces_an_image_also_when_faded() {
+    let _serial = gpu_lock();
+    let Some(dq) = gpu() else { return };
+    let colors = by_tag(&[("a", TAG_RED)]);
+    let white = Rgba8::rgb(255, 255, 255);
+    let mut doc = box_with(textured_material(quadrants(), white), None);
+    let object = doc.live_object_ids()[0];
+    let textured = TileMesh::from_document(&doc).unwrap();
+    doc.add_node_tag(kernel::NodeId::Object(object), tag("a"))
+        .unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_RED), "textured");
+    let tinted = TileMesh::from_document_by_tag(&doc, Some(&colors)).unwrap();
+    assert!(shoot_mesh(&dq, &tinted) != shoot_mesh(&dq, &textured));
+
+    let far = add_box(&mut doc, 500.0, 0.0);
+    let (group, _) = doc.group_nodes(&[kernel::NodeId::Object(far)]).unwrap();
+    doc.open_group_session(group).unwrap();
+    assert_tinted(&dq, &doc, &colors, object, Some(TAG_RED), "faded");
+}

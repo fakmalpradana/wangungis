@@ -2715,12 +2715,12 @@ fn tags_hide_nodes_from_pick_and_snap_then_show_them_again() {
     let node = doc.top_level_nodes()[0];
 
     s.tag_nodes(tile, &[node], "Bangunan/Atap").unwrap();
-    assert_eq!(s.tags(), vec![("Bangunan/Atap".into(), false)]);
+    assert_eq!(s.tags(), vec![("Bangunan/Atap".into(), false, None)]);
     assert!(s.pick_face(&ray([12.5, 12.0, 3.0])).is_some());
     assert!(s.snap(&snap_query([10.0, 10.0, 3.0])).is_some());
 
     s.set_tag_hidden("Bangunan/Atap", true).unwrap();
-    assert_eq!(s.tags(), vec![("Bangunan/Atap".into(), true)]);
+    assert_eq!(s.tags(), vec![("Bangunan/Atap".into(), true, None)]);
     assert!(s.pick_face(&ray([12.5, 12.0, 3.0])).is_none());
     assert!(s.snap(&snap_query([10.0, 10.0, 3.0])).is_none());
 
@@ -2737,7 +2737,7 @@ fn a_tag_carried_only_by_a_node_is_listed() {
     let node = doc.top_level_nodes()[0];
     s.tag_nodes(tile, &[node], "Warisan").unwrap();
     assert!(s.project().tiles[&tile].tag_meta().next().is_none());
-    assert_eq!(s.tags(), vec![("Warisan".into(), false)]);
+    assert_eq!(s.tags(), vec![("Warisan".into(), false, None)]);
 }
 
 #[test]
@@ -2774,7 +2774,7 @@ fn tags_and_visibility_round_trip_byte_identically() {
     s.set_tag_hidden("Bangunan/Atap", true).unwrap();
     let saved = s.project().save();
     let back = Scene::new(Project::open(&saved).unwrap());
-    assert_eq!(back.tags(), vec![("Bangunan/Atap".into(), true)]);
+    assert_eq!(back.tags(), vec![("Bangunan/Atap".into(), true, None)]);
     assert_eq!(back.project().save(), saved);
 }
 
@@ -2845,20 +2845,20 @@ fn rename_and_delete_tags_cross_tiles_with_one_undo_each() {
     }
 
     s.rename_tag("Lama", "Baru").unwrap();
-    assert_eq!(s.tags(), vec![("Baru".into(), false)]);
+    assert_eq!(s.tags(), vec![("Baru".into(), false, None)]);
     s.undo().unwrap();
     assert_eq!(s.tags().len(), 2, "only the last tile was undone");
     s.undo().unwrap();
-    assert_eq!(s.tags(), vec![("Lama".into(), false)]);
+    assert_eq!(s.tags(), vec![("Lama".into(), false, None)]);
     s.redo().unwrap();
     s.redo().unwrap();
 
     s.delete_tag("Baru").unwrap();
     assert!(s.tags().is_empty());
     s.undo().unwrap();
-    assert_eq!(s.tags(), vec![("Baru".into(), false)]);
+    assert_eq!(s.tags(), vec![("Baru".into(), false, None)]);
     s.undo().unwrap();
-    assert_eq!(s.tags(), vec![("Baru".into(), false)]);
+    assert_eq!(s.tags(), vec![("Baru".into(), false, None)]);
 }
 
 #[test]
@@ -2902,7 +2902,7 @@ fn tags_lists_a_group_inside_a_component_definition() {
     s.enter(tile, instance).unwrap();
     let inner = s.project().tiles[&tile].session_direct_members().unwrap()[0];
     s.tag_nodes(tile, &[inner], "Isi").unwrap();
-    assert_eq!(s.tags(), vec![("Isi".into(), false)]);
+    assert_eq!(s.tags(), vec![("Isi".into(), false, None)]);
 }
 
 /// A group inside a component: what is drawn in it is its own, while it is open.

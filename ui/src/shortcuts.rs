@@ -194,6 +194,7 @@ pub fn name(action: Action) -> Option<String> {
             Action::Style(S::Textured) => "view/style_textured",
             Action::Style(S::XRay) => "view/style_xray",
             Action::Style(S::Wireframe) => "view/style_wireframe",
+            Action::ColorByTag => "view/color_by_tag",
             Action::ShowLod(0) => "view/show_lod_highest",
             Action::ShowLod(n) => return Some(format!("view/show_lod{n}")),
             Action::ResetToolbar => "view/reset_toolbar",

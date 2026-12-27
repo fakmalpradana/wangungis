@@ -53,6 +53,8 @@ pub enum Action {
     SectionDelete,
     /// How faces are drawn and picked: one of four checked entries.
     Style(FaceStyle),
+    /// Faces in their tag's colour: a checked entry.
+    ColorByTag,
     /// Every building at this LOD; 0 is the highest of each.
     ShowLod(u8),
     ResetToolbar,
@@ -113,6 +115,7 @@ impl Action {
             SectionActive,
             SectionFlip,
             SectionDelete,
+            ColorByTag,
         ]
         .into_iter()
         .chain((0..crate::TOOLS.len()).map(Tool))
@@ -251,6 +254,7 @@ pub fn tree(mac: bool) -> Vec<Menu> {
     ]);
     view.push(Sep);
     view.extend(STYLES.map(|(style, key)| I(Item::new(Action::Style(style), key))));
+    view.push(I(Item::new(Action::ColorByTag, "view.color_by_tag")));
     view.extend([
         Sep,
         I(Item::new(Action::ShowLod(1), "menu.show_lod1")),
@@ -322,6 +326,8 @@ pub struct Enabled {
     pub parallel: bool,
     /// Which face style is checked.
     pub face_style: FaceStyle,
+    /// Whether "Color by tag" is checked.
+    pub color_by_tag: bool,
     /// Whether the section plane is on; `None` without one.
     pub section: Option<bool>,
 }
@@ -400,6 +406,9 @@ fn item(ui: &mut egui::Ui, it: &Item, on: Enabled, keys: &Shortcuts) -> Option<A
         ui.radio(on.theme == choice, labelled())
     } else if let Action::Style(style) = it.action {
         ui.radio(on.face_style == style, labelled())
+    } else if it.action == Action::ColorByTag {
+        let mut checked = on.color_by_tag;
+        ui.checkbox(&mut checked, labelled())
     } else if it.action == Action::SectionActive {
         let mut checked = on.section == Some(true);
         let box_ = egui::Checkbox::new(&mut checked, labelled());
@@ -599,6 +608,7 @@ mod native {
         projections: Vec<(bool, CheckMenuItem)>,
         styles: Vec<(FaceStyle, CheckMenuItem)>,
         section: Option<CheckMenuItem>,
+        color_by_tag: Option<CheckMenuItem>,
         on: Option<Enabled>,
         shown: Lang,
         /// Menu clicks, filled by muda's handler.
@@ -627,6 +637,7 @@ mod native {
                 projections: Vec::new(),
                 styles: Vec::new(),
                 section: None,
+                color_by_tag: None,
                 on: None,
                 shown: wangungis_i18n::current(),
                 queue: Arc::default(),
@@ -652,6 +663,11 @@ mod native {
                                 Action::Style(style) => {
                                     let c = check(true, false);
                                     b.styles.push((style, c.clone()));
+                                    (Text::Check(c.clone()), sub.append(&c))
+                                }
+                                Action::ColorByTag => {
+                                    let c = check(true, false);
+                                    b.color_by_tag = Some(c.clone());
                                     (Text::Check(c.clone()), sub.append(&c))
                                 }
                                 Action::SectionActive => {
@@ -812,6 +828,9 @@ mod native {
                 if c.is_checked() != (*style == on.face_style) {
                     c.set_checked(*style == on.face_style);
                 }
+            }
+            if let Some(c) = &b.color_by_tag {
+                c.set_checked(on.color_by_tag);
             }
             for (l, c) in &b.langs {
                 if c.is_checked() != (*l == lang) {

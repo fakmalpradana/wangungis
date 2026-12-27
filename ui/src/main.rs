@@ -45,7 +45,7 @@ use wangungis_pointcloud::{
     MIN_POINT_SIZE, Progress, SavedCloud, SavedClouds, View as CloudView, class_color,
     needs_reprojection, saved_clouds_path,
 };
-use wangungis_render::{FaceStyle, OverlayLines, Projection, Renderer, TileMesh};
+use wangungis_render::{FaceStyle, OverlayLines, Projection, Renderer, TagColors, TileMesh};
 use wangungis_scene::project::{Project, TileKey, node_visible};
 use wangungis_scene::{PROJECT_BOUND_M, ProjectOrigin};
 use wangungis_tools::tool::{Input, Preview, Target, Tool};
@@ -365,6 +365,12 @@ struct App {
     theme: egui::Theme,
     /// How faces are drawn and picked. Not saved.
     face_style: FaceStyle,
+    /// The View menu's "Color by tag". Like the face style, not saved.
+    color_by_tag: bool,
+    /// What the meshes were coloured with, while it is on.
+    tag_colors: TagColors,
+    /// A colour chosen in the Tags panel, written when the pointer is let go.
+    tag_color_held: Option<(String, [u8; 3])>,
     section_shown: Option<SectionPlane>,
     /// What the user is typing for the tool.
     typed: String,
@@ -373,7 +379,7 @@ struct App {
     outline_expanded: BTreeSet<(TileKey, NodeId)>,
     outline_rename: String,
     /// The project's tags, refreshed when something changed.
-    tag_rows: Vec<(String, bool)>,
+    tag_rows: Vec<(String, bool, Option<[u8; 3]>)>,
     /// New tag and per-row rename text in the Tags panel.
     tag_name: String,
     tag_renames: BTreeMap<String, String>,
@@ -548,6 +554,9 @@ impl App {
             theme_file: None,
             theme: egui::Theme::Light,
             face_style: FaceStyle::default(),
+            color_by_tag: false,
+            tag_colors: TagColors::new(),
+            tag_color_held: None,
             section_shown: None,
             lang_file: None,
             typed: String::new(),
@@ -624,6 +633,10 @@ impl App {
         self.drop_roof_fit();
         self.texture.held = None;
         self.stats.clear();
+        self.tag_color_held = None;
+        if self.color_by_tag {
+            self.tag_colors = self.scene.tag_colors();
+        }
         self.tool.reset();
         self.typed.clear();
         self.camera_moved();
@@ -1372,7 +1385,8 @@ impl App {
         let Some(doc) = self.scene.project().tiles.get(&key) else {
             return;
         };
-        match TileMesh::from_document(doc) {
+        let colors = self.color_by_tag.then_some(&self.tag_colors);
+        match TileMesh::from_document_by_tag(doc, colors) {
             Ok(mesh) => {
                 self.renderer
                     .add_tile(&self.rs.device, &self.rs.queue, key.center(), &mesh);
@@ -1404,7 +1418,7 @@ impl App {
             self.unsaved = true;
             self.autosave_stale = true;
         }
-        let dirty = self.scene.take_dirty();
+        let mut dirty = self.scene.take_dirty();
         if !dirty.is_empty() {
             // It was a copy of the tile before.
             self.drop_pull();
@@ -1415,6 +1429,14 @@ impl App {
             self.check_roof_fit();
             // Guides are in the overlay.
             self.overlay_shown = None;
+            // A colour reaches tiles the edit did not touch.
+            if self.color_by_tag {
+                let colors = self.scene.tag_colors();
+                if colors != self.tag_colors {
+                    self.tag_colors = colors;
+                    dirty.extend(self.scene.project().tiles.keys().copied());
+                }
+            }
         }
         for key in dirty {
             self.upload(key);
@@ -1822,6 +1844,14 @@ impl App {
         self.sync_edits();
     }
 
+    fn set_tag_color(&mut self, name: &str, color: Option<[u8; 3]>) {
+        match self.scene.set_tag_color(name, color) {
+            Ok(()) => self.error = None,
+            Err(e) => self.error = Some(e.to_string()),
+        }
+        self.sync_edits();
+    }
+
     fn rename_tag(&mut self, old: &str, new: &str) {
         match self.scene.rename_tag(old, new) {
             Ok(()) => self.error = None,
@@ -1847,6 +1877,7 @@ impl App {
             Take(String),
             Rename(String, String),
             Delete(String),
+            Color(String, Option<[u8; 3]>),
         }
 
         let mut action = None;
@@ -1857,7 +1888,7 @@ impl App {
                 if !picked {
                     ui.label(t("error.pick_first"));
                 }
-                for (name, hidden) in self.tag_rows.clone() {
+                for (name, hidden, color) in self.tag_rows.clone() {
                     ui.horizontal_wrapped(|ui| {
                         let mut visible = !hidden;
                         if ui.checkbox(&mut visible, "").changed() {
@@ -1881,6 +1912,18 @@ impl App {
                         }
                     });
                     ui.horizontal(|ui| {
+                        let held = self.tag_color_held.as_ref().filter(|h| h.0 == name);
+                        let mut rgb = held.map(|h| h.1).or(color).unwrap_or([200; 3]);
+                        let swatch = ui.color_edit_button_srgb(&mut rgb);
+                        if swatch.on_hover_text(t("panel.tag_color")).changed() {
+                            self.tag_color_held = Some((name.clone(), rgb));
+                        }
+                        let clear = egui::Button::new(t("panel.tag_color_clear"));
+                        if ui.add_enabled(color.is_some(), clear).clicked() {
+                            action = Some(Action::Color(name.clone(), None));
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         let rename = self.tag_renames.entry(name.clone()).or_insert(name.clone());
                         ui.add(egui::TextEdit::singleline(rename).desired_width(120.0));
                         if ui.button(t("panel.rename")).clicked() {
@@ -1899,7 +1942,16 @@ impl App {
                 }
             });
 
+        // A drag in the picker is one undo step: wait until it ends.
+        if action.is_none()
+            && !ui.input(|i| i.pointer.any_down())
+            && let Some((name, rgb)) = self.tag_color_held.take()
+        {
+            action = Some(Action::Color(name, Some(rgb)));
+        }
+
         match action {
+            Some(Action::Color(name, color)) => self.set_tag_color(&name, color),
             Some(Action::Visible(name, visible)) => self.set_tag_visible(&name, visible),
             Some(Action::Give(name)) => self.tag_picked(&name),
             Some(Action::Take(name)) => self.untag_picked(&name),
@@ -2044,6 +2096,21 @@ impl App {
             }
             Action::SetLang(lang) => self.set_lang(lang),
             Action::SetTheme(choice) => self.set_theme(ctx, choice),
+            Action::ColorByTag => {
+                self.color_by_tag = !self.color_by_tag;
+                self.tag_colors = if self.color_by_tag {
+                    self.scene.tag_colors()
+                } else {
+                    TagColors::new()
+                };
+                // How it looks only: the project is not changed.
+                self.drop_pull();
+                let keys: Vec<TileKey> = self.scene.project().tiles.keys().copied().collect();
+                for key in keys {
+                    self.upload(key);
+                }
+                self.camera_moved();
+            }
             Action::Style(style) => {
                 self.face_style = style;
                 self.renderer.set_face_style(style);
@@ -2120,6 +2187,7 @@ impl App {
             zoom_selection: free && self.has_selection(),
             parallel: self.orbit.parallel,
             face_style: self.face_style,
+            color_by_tag: self.color_by_tag,
             section: self.scene.project().section().map(|s| s.active),
         }
     }
@@ -2519,7 +2587,8 @@ impl App {
         let (rs, renderer) = (&self.rs, &mut self.renderer);
         let shown = preview.run(&pull, |doc, changed| {
             let (objects, sketches) = (&changed.objects, &changed.sketches);
-            let mesh = TileMesh::from_parts(doc, objects, sketches).ok()?;
+            let colors = self.color_by_tag.then_some(&self.tag_colors);
+            let mesh = TileMesh::from_parts_by_tag(doc, objects, sketches, colors).ok()?;
             renderer.set_preview(&rs.device, &rs.queue, origin, &mesh, objects, sketches);
             Some(())
         });

@@ -8,6 +8,7 @@
 //! does not depend on how far the project sits from any origin.
 //! Port of spike `wangungis-spikes/s6-native-render`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
@@ -320,6 +321,118 @@ pub struct TileMesh {
     parts: Parts,
 }
 
+/// The colour of each tag that has one, by path.
+pub type TagColors = BTreeMap<Vec<String>, [u8; 3]>;
+
+/// The colour of the alphabetically first of `tags` that has one.
+fn tag_color(colors: &TagColors, tags: &[Vec<String>]) -> Option<[u8; 3]> {
+    let coloured = tags.iter().filter(|t| colors.contains_key(*t));
+    coloured.min().map(|t| colors[t])
+}
+
+/// Colour by tag, for one tile.
+struct ByTag<'a> {
+    colors: &'a TagColors,
+    /// The tile with what is open closed again: Hew lifts the members of an
+    /// open group or component out of it, away from its tags.
+    // ponytail: a copy of the tile per mesh while editing inside a group.
+    doc: Cow<'a, kernel::Document>,
+    /// What is open, innermost first.
+    open: Vec<kernel::NodeId>,
+}
+
+impl<'a> ByTag<'a> {
+    fn new(doc: &'a kernel::Document, colors: &'a TagColors) -> Self {
+        let mut open = doc.session_stack();
+        open.reverse();
+        ByTag {
+            colors,
+            doc: doc.session_closed(),
+            open,
+        }
+    }
+
+    /// The colour of `node`, else of what encloses it, going outward: its groups,
+    /// then the open component it is a member of, and so on.
+    fn node(&self, node: kernel::NodeId) -> Option<[u8; 3]> {
+        let mut at = node;
+        loop {
+            if let Some(color) = tag_color(self.colors, self.doc.node_tags(at)) {
+                return Some(color);
+            }
+            at = match self.doc.node_parent(at) {
+                Some(group) => kernel::NodeId::Group(group),
+                None => self.open.iter().copied().find(|&open| {
+                    let kernel::NodeId::Instance(open) = open else {
+                        return false;
+                    };
+                    let def = self.doc.instance_def(open);
+                    let members = def.and_then(|def| self.doc.def_member_nodes(def));
+                    members.is_some_and(|m| m.contains(&at))
+                })?,
+            };
+        }
+    }
+
+    /// The colours of the solids of `inst`, in the order of `placements`, which
+    /// is its definition as the tile lists it now.
+    fn placed(
+        &self,
+        inst: kernel::InstanceId,
+        def: kernel::ComponentId,
+        placements: &[(kernel::ObjectId, kernel::Transform)],
+    ) -> Vec<Option<[u8; 3]>> {
+        let outer = self.node(kernel::NodeId::Instance(inst));
+        let mut inner: Vec<_> = self
+            .doc
+            .expanded_def_placements(def)
+            .into_iter()
+            .zip(self.members(def))
+            .map(|(place, (_, color))| (place, color))
+            .collect();
+        // While a definition is open the tile lists it in another order, and one
+        // solid can be placed twice in it: both must match.
+        let color = |place: &(kernel::ObjectId, kernel::Transform)| {
+            let at = inner.iter().position(|(p, _)| p == place);
+            let at = at.or_else(|| inner.iter().position(|(p, _)| p.0 == place.0))?;
+            inner.remove(at).1
+        };
+        let colors = placements.iter().map(color);
+        colors.map(|c| c.or(outer)).collect()
+    }
+
+    /// The colours inside `def`, for each placement in the order of the
+    /// definition: its object and the colour of the nearest tagged thing
+    /// within the definition.
+    fn members(&self, def: kernel::ComponentId) -> Vec<(kernel::ObjectId, Option<[u8; 3]>)> {
+        let mut out = Vec::new();
+        let roots = self.doc.def_member_nodes(def).unwrap_or_default();
+        let mut stack: Vec<_> = roots.into_iter().rev().map(|n| (n, None)).collect();
+        while let Some((node, outer)) = stack.pop() {
+            let own = tag_color(self.colors, self.doc.node_tags(node)).or(outer);
+            match node {
+                kernel::NodeId::Object(o) => {
+                    if self.doc.object(o).is_some() {
+                        out.push((o, own));
+                    }
+                }
+                kernel::NodeId::Group(g) => {
+                    let inner = self.doc.group_members(g).unwrap_or_default();
+                    stack.extend(inner.into_iter().rev().map(|n| (n, own)));
+                }
+                // Hew bounds the depth of definitions.
+                kernel::NodeId::Instance(i) => {
+                    if let Some(inner) = self.doc.instance_def(i) {
+                        let inner = self.members(inner);
+                        out.extend(inner.into_iter().map(|(o, c)| (o, c.or(own))));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 fn is_solid(obj: &kernel::Object) -> bool {
     obj.watertight() == kernel::WatertightState::Watertight
 }
@@ -343,7 +456,18 @@ impl TileMesh {
     /// Objects, component instances through their poses, and sketch lines and
     /// region fills.
     pub fn from_document(doc: &kernel::Document) -> Result<Self, tessellate::TessellateError> {
-        Self::build(doc, None)
+        Self::build(doc, None, None)
+    }
+
+    /// As [`TileMesh::from_document`], coloured by tag when `colors` is given:
+    /// what has a coloured tag, or lies in a group or component that has one,
+    /// shows that colour instead of its material and image. The nearest wins,
+    /// and of one node's tags the alphabetically first with a colour.
+    pub fn from_document_by_tag(
+        doc: &kernel::Document,
+        colors: Option<&TagColors>,
+    ) -> Result<Self, tessellate::TessellateError> {
+        Self::build(doc, None, colors)
     }
 
     /// As [`TileMesh::from_document`], with only the named world Objects and
@@ -354,13 +478,25 @@ impl TileMesh {
         objects: &BTreeSet<kernel::ObjectId>,
         sketches: &BTreeSet<kernel::SketchId>,
     ) -> Result<Self, tessellate::TessellateError> {
-        Self::build(doc, Some((objects, sketches)))
+        Self::build(doc, Some((objects, sketches)), None)
+    }
+
+    /// [`TileMesh::from_parts`], coloured as [`TileMesh::from_document_by_tag`].
+    pub fn from_parts_by_tag(
+        doc: &kernel::Document,
+        objects: &BTreeSet<kernel::ObjectId>,
+        sketches: &BTreeSet<kernel::SketchId>,
+        colors: Option<&TagColors>,
+    ) -> Result<Self, tessellate::TessellateError> {
+        Self::build(doc, Some((objects, sketches)), colors)
     }
 
     fn build(
         doc: &kernel::Document,
         only: Option<(&BTreeSet<kernel::ObjectId>, &BTreeSet<kernel::SketchId>)>,
+        colors: Option<&TagColors>,
     ) -> Result<Self, tessellate::TessellateError> {
+        let by_tag = colors.filter(|c| !c.is_empty()).map(|c| ByTag::new(doc, c));
         let palette = doc.materials();
         let mut m = TileMesh::default();
         // With a group or component open, the rest of the tile fades.
@@ -383,7 +519,10 @@ impl TileMesh {
                     let t = tessellate::tessellate(obj, palette)?;
                     let solid = is_solid(obj);
                     let before = m.lens(solid);
-                    m.push(&t, None, faded, solid, palette);
+                    let tint = by_tag
+                        .as_ref()
+                        .and_then(|b| b.node(kernel::NodeId::Object(oid)));
+                    m.push(&t, None, faded, tint, solid, palette);
                     let span = m.span_since(before, solid);
                     m.parts.objects.insert(oid, span);
                     if !solid {
@@ -405,13 +544,14 @@ impl TileMesh {
                     continue;
                 }
                 let shown = def_placements_shown(doc, def);
-                for ((member, local), shown) in
-                    doc.expanded_def_placements(def).into_iter().zip(shown)
-                {
+                let placements = doc.expanded_def_placements(def);
+                let tints = by_tag.as_ref().map(|b| b.placed(inst, def, &placements));
+                for (i, ((member, local), shown)) in placements.into_iter().zip(shown).enumerate() {
+                    let tint = tints.as_ref().and_then(|t| t[i]);
                     if shown && let Some(obj) = doc.object(member) {
                         let t = tessellate::tessellate(obj, palette)?;
                         let pose = Some(local.then(&pose));
-                        m.push(&t, pose, faded, is_solid(obj), palette);
+                        m.push(&t, pose, faded, tint, is_solid(obj), palette);
                     }
                 }
             }
@@ -445,7 +585,11 @@ impl TileMesh {
             }
             for (region, r) in sk.regions().iter() {
                 if !r.faceless {
-                    m.push_region(sk, region);
+                    // Only an import gives a drawing a tag.
+                    let tint = by_tag
+                        .as_ref()
+                        .and_then(|b| tag_color(b.colors, doc.sketch_tags(id)));
+                    m.push_region(sk, region, tint);
                 }
             }
             let span = m.span_since(before, true);
@@ -481,7 +625,12 @@ impl TileMesh {
     /// Fills a sketch region, visible from both sides. Hew triangulates: the
     /// region becomes a throwaway sheet object, whose triangles falling in a
     /// hole are dropped. A region Hew cannot sheet keeps just its edges.
-    fn push_region(&mut self, sk: &kernel::Sketch, region: kernel::SketchRegionId) {
+    fn push_region(
+        &mut self,
+        sk: &kernel::Sketch,
+        region: kernel::SketchRegionId,
+        tint: Option<[u8; 3]>,
+    ) {
         let palette = kernel::MaterialPalette::default();
         let Some(mesh) = region_sheet(sk, region)
             .and_then(|sheet| tessellate::tessellate(&sheet, &palette).ok())
@@ -503,7 +652,9 @@ impl TileMesh {
         let base = self.verts.len() as u32;
         let front = [n.x as f32, n.y as f32, n.z as f32];
         let color = tessellate::DEFAULT_MATERIAL_RGBA;
-        let color = [color.r, color.g, color.b, color.a];
+        let color = tint.map_or([color.r, color.g, color.b, color.a], |[r, g, b]| {
+            [r, g, b, color.a]
+        });
         for p in mesh.positions.chunks(3) {
             let pos = [p[0], p[1], p[2]];
             self.verts.push(Vertex {
@@ -530,6 +681,8 @@ impl TileMesh {
         t: &tessellate::RenderMesh,
         pose: Option<kernel::Transform>,
         faded: bool,
+        // Replaces the materials and their images.
+        tint: Option<[u8; 3]>,
         solid: bool,
         palette: &kernel::MaterialPalette,
     ) {
@@ -555,7 +708,8 @@ impl TileMesh {
                     [q.x as f32, q.y as f32, q.z as f32]
                 }
             };
-            let color: [u8; 3] = std::array::from_fn(|i| (color[i] * 255.0).round() as u8);
+            let color: [u8; 3] =
+                tint.unwrap_or_else(|| std::array::from_fn(|i| (color[i] * 255.0).round() as u8));
             self.verts.push(Vertex {
                 pos: at(p),
                 nrm,
@@ -577,6 +731,7 @@ impl TileMesh {
             let run = group.start as usize..(group.start + group.count) as usize;
             let image = group
                 .material
+                .filter(|_| tint.is_none())
                 .and_then(|id| palette.get(id))
                 .and_then(|m| m.texture.as_ref());
             let Some(texture) = image else {
@@ -2709,6 +2864,98 @@ mod tests {
         let shape = |t: &[([[i64; 3]; 3], bool)]| t.iter().map(|t| t.0).collect::<Vec<_>>();
         assert_eq!(shape(&closed), shape(&added));
         assert!(closed.iter().all(|t| !t.1));
+    }
+
+    /// While a group or component is open, also one inside another, every colour by
+    /// tag is the one it has when all is closed.
+    #[test]
+    fn tag_colours_are_the_same_while_something_is_open() {
+        use kernel::{NodeId, Point3, Transform, Vec3};
+
+        let tag = |name: &str| vec![name.to_owned()];
+        let colors = TagColors::from([
+            (tag("red"), [255, 0, 0]),
+            (tag("green"), [0, 255, 0]),
+            (tag("blue"), [0, 0, 255]),
+        ]);
+        let mut doc = kernel::Document::new();
+        let add = |doc: &mut kernel::Document, x: f64| {
+            let p = |a: f64, b: f64| Point3::new(x + a, b, 0.0);
+            let ring = [p(0.0, 0.0), p(4.0, 0.0), p(4.0, 3.0), p(0.0, 3.0)];
+            let sk = doc.add_sketch(kernel::Plane::from_polygon(&ring).unwrap());
+            for k in 0..4 {
+                let sketch = doc.sketch_mut(sk).unwrap();
+                sketch.add_segment(ring[k], ring[(k + 1) % 4]).unwrap();
+            }
+            let region = doc.extrudable_regions(sk).unwrap()[0];
+            NodeId::Object(doc.extrude_region(sk, region, 3.0).unwrap().0)
+        };
+        let step = |y: f64| Transform::translation(Vec3::new(0.0, y, 0.0));
+        // Two copies of one box, tagged differently, beside a plain box, a box in a
+        // group, and a tagged one: all in a tagged component that is placed twice.
+        let one = add(&mut doc, 0.0);
+        let (small, first, _) = doc.make_component(&[one]).unwrap();
+        let (second, _) = doc.place_instance(small, step(8.0)).unwrap();
+        doc.add_node_tag(NodeId::Instance(first), tag("red"))
+            .unwrap();
+        doc.add_node_tag(NodeId::Instance(second), tag("blue"))
+            .unwrap();
+        let plain = add(&mut doc, 10.0);
+        let deep = add(&mut doc, 20.0);
+        let (group, _) = doc.group_nodes(&[deep]).unwrap();
+        let own = add(&mut doc, 30.0);
+        doc.add_node_tag(own, tag("blue")).unwrap();
+        let members = [
+            NodeId::Instance(first),
+            NodeId::Instance(second),
+            plain,
+            NodeId::Group(group),
+            own,
+        ];
+        let (big, outer, _) = doc.make_component(&members).unwrap();
+        doc.place_instance(big, step(50.0)).unwrap();
+        doc.add_node_tag(NodeId::Instance(outer), tag("green"))
+            .unwrap();
+        let bystander = add(&mut doc, 100.0);
+        let (wide, _) = doc.group_nodes(&[bystander]).unwrap();
+        doc.add_node_tag(NodeId::Group(wide), tag("red")).unwrap();
+
+        // Every corner with its colour, whatever fades.
+        let look = |doc: &kernel::Document| {
+            let m = TileMesh::from_document_by_tag(doc, Some(&colors)).unwrap();
+            let corner = |i: &u32| {
+                let v = &m.verts[*i as usize];
+                (
+                    v.pos.map(|c| (f64::from(c) * 1e4).round() as i64),
+                    [v.color[0], v.color[1], v.color[2]],
+                )
+            };
+            let mut all: Vec<_> = m.indices.iter().map(corner).collect();
+            all.sort_unstable();
+            all
+        };
+        let closed = look(&doc);
+        // Boxes in each colour: 36 corners a box. The untagged copy of the big
+        // component leaves two boxes without a colour.
+        for (color, boxes) in [([255, 0, 0], 3), ([0, 0, 255], 4), ([0, 255, 0], 2)] {
+            let found = closed.iter().filter(|c| c.1 == color).count();
+            assert_eq!(found, boxes * 36, "{color:?}");
+        }
+        let opened = |doc: &kernel::Document, what: &str| assert!(look(doc) == closed, "{what}");
+        let mut beside = doc.clone();
+        beside.open_group_session(wide).unwrap();
+        opened(&beside, "the group beside it");
+        doc.open_explode_session(outer).unwrap();
+        opened(&doc, "the component");
+        for node in doc.session_direct_members().unwrap() {
+            let mut doc = doc.clone();
+            match node {
+                NodeId::Group(g) => doc.open_group_session(g).unwrap(),
+                NodeId::Instance(i) => doc.open_explode_session(i).unwrap(),
+                NodeId::Object(_) => continue,
+            };
+            opened(&doc, "what is in it");
+        }
     }
 
     /// A building inside an open component: its other copies show the level of detail on
