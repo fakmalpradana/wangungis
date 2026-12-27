@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- **Mirror** tool (X, Tools menu and toolbar): flip the selection, or with C make a mirrored copy, across a plane square to the red, green or blue axis (arrow keys) through the point under the cursor; Enter uses the middle of the selection. It works on solids, groups, components and drawings. A building cannot be mirrored along the blue axis.
 - **View menu > Theme**: follow the system (default), light or dark, remembered per user. The 3D view, axes, guides, markers and status texts have colours for both; material colours do not change. In the light theme the green axis, the orange preview and some snap markers are a shade darker, and status and error texts are easier to read.
 - **View > Parallel** draws the model without perspective; drawing, snapping and box selection work the same, and switching keeps the size of what is in the middle.
 - **View menu > face style**: Shaded (material colours without images), Textured (default), X-ray (see-through faces; hidden points and edges snap) and Wireframe (edges only; faces cannot be picked).

@@ -942,6 +942,71 @@ fn box_with_a_door_in_an_array_of_ten() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// X is Mirror: C copies, and Enter with nothing typed takes the middle of what
+/// was clicked or picked.
+#[test]
+fn x_mirrors_and_enter_takes_the_middle() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    d.letter(egui::Key::R, "r");
+    d.click([2.0, 2.0, 0.0]);
+    d.hover([3.0, 3.0, 0.0]);
+    d.value("5;4");
+    d.letter(egui::Key::P, "p");
+    d.click([3.5, 3.0, 0.0]);
+    d.value("3");
+
+    d.letter(egui::Key::X, "x");
+    assert_eq!(d.app.tool.hint(), t("tool.hint.mirror_pick"));
+    d.click([3.5, 3.0, 3.0]);
+    assert_eq!(d.app.tool.hint(), t("tool.hint.mirror_plane"));
+    d.letter(egui::Key::C, "c");
+    assert!(d.app.tool.copying(), "C copies here, it is not Circle");
+    // Beside the box, on the ground: the copy goes to the other side of x = 10.
+    d.hover([10.0, 3.0, 0.0]);
+    assert!(!d.app.tool.preview().lines.is_empty());
+    d.click([10.0, 3.0, 0.0]);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts(), (2, 24));
+    close(d.extents(), [16.0, 4.0, 3.0]);
+
+    // Enter alone: about the box's own middle, so nothing seems to move.
+    d.click([3.5, 3.0, 3.0]);
+    d.key(egui::Key::Enter);
+    assert_eq!(d.app.error, None);
+    assert!(!d.app.tool.busy(), "applied");
+    close(d.extents(), [16.0, 4.0, 3.0]);
+    d.dump("mirror");
+
+    // Right after a copy, x starts a count. As from a keyboard: the key, then its text.
+    d.letter(egui::Key::M, "m");
+    d.letter(egui::Key::C, "c");
+    d.click([3.5, 3.0, 3.0]);
+    d.click([3.5, 13.0, 3.0]);
+    assert_eq!(d.app.error, None);
+    let copied = d.counts().0;
+    let press = |d: &mut Driver, key, text: &str| {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        d.frame(vec![event(true), egui::Event::Text(text.into())]);
+        d.frame(vec![event(false)]);
+    };
+    press(&mut d, egui::Key::X, "x");
+    press(&mut d, egui::Key::Num3, "3");
+    d.key(egui::Key::Enter);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.counts().0, copied + 2, "x3 makes two more");
+    press(&mut d, egui::Key::L, "l");
+    press(&mut d, egui::Key::X, "x");
+    assert_eq!(d.app.typed, "");
+    assert_eq!(d.app.tool.hint(), t("tool.hint.mirror_pick"));
+}
+
 /// A bare tap of Ctrl flips copying like the C key; a chord with it does not.
 #[test]
 fn a_ctrl_tap_toggles_copying_in_move() {
@@ -5856,6 +5921,10 @@ fn grouping_a_drawing_says_why() {
     use egui::Key as K;
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut d) = Driver::start() else { return };
+    // Wide enough for the whole toolbar row, to click its group buttons.
+    d.screen = egui::vec2(1920.0, 1080.0);
+    d.frame(vec![]);
+    d.frame(vec![]);
     let ctx = d.ctx.clone();
     d.letter(K::R, "r");
     d.click([2.0, 2.0, 0.0]);

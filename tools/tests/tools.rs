@@ -3331,14 +3331,8 @@ fn mirror_tool_flips_a_component_about_an_axis() {
     assert!(!t.busy());
     click(&mut t, &mut s, [12.5, 12.0, 3.0]);
     assert!(t.busy());
-    assert!(
-        t.handle(&mut s, Input::Click(ray([12.5, 12.0, 3.0])))
-            .is_err(),
-        "no axis yet"
-    );
-    assert!(t.busy(), "the gesture stays open");
+    // Picking changes nothing; the red axis is chosen from the start.
     assert_eq!(s.project().save(), saved);
-    t.handle(&mut s, Input::LockAxis(Axis::X)).unwrap();
     assert!(!t.preview().lines.is_empty());
     click(&mut t, &mut s, [12.5, 12.0, 3.0]);
     assert!(!t.busy());
@@ -3365,17 +3359,19 @@ fn mirror_tool_cancel_edits_nothing() {
 }
 
 #[test]
-fn mirror_tool_refuses_a_plain_box() {
+fn mirror_tool_takes_a_plain_box() {
     let mut s = scene();
     box_at_10(&mut s);
     let saved = s.project().save();
     let mut t = Tool::mirror(APERTURE);
-    assert!(
-        t.handle(&mut s, Input::Click(ray([12.5, 12.0, 3.0])))
-            .is_err()
-    );
+    click(&mut t, &mut s, [12.5, 12.0, 3.0]);
+    assert!(t.busy());
+    // Beside the box, so that it lands somewhere else.
+    click(&mut t, &mut s, [18.0, 12.0, 0.0]);
     assert!(!t.busy());
-    assert_eq!(s.project().save(), saved);
+    assert_ne!(s.project().save(), saved);
+    s.undo().unwrap();
+    assert_eq!(s.project().save(), saved, "one undo step");
 }
 
 const WINDOW: &str = "wangungis:window";

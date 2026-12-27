@@ -21,8 +21,8 @@ Di Windows, ikuti [panduan uji beta](panduan-uji-beta.md). Laporan memakai [form
 | Zoom ke arah kursor | Scroll |
 | Zoom ke pilihan | Shift+Z (atau menu Tampilan) |
 | Pilih / Garis / Persegi / Lingkaran / Poligon / Busur | Spasi / L / R / C / G / A |
-| Push/Pull / Offset / Pindah / Putar / Skala / Cat / Hapus | P / F / M / Q / S / B / E, atau tombol di toolbar |
-| Salin saat Pindah atau Putar | C atau tap Ctrl. Status bar menulis "Menyalin" |
+| Push/Pull / Offset / Pindah / Putar / Skala / Cermin / Cat / Hapus | P / F / M / Q / S / X / B / E, atau tombol di toolbar |
+| Salin saat Pindah, Putar, atau Cermin | C atau tap Ctrl. Status bar menulis "Menyalin" |
 | Solid baru saat Push/Pull | C atau tap Ctrl. Status bar menulis "Solid baru" (di tool lain, C berarti Lingkaran) |
 | Masuk ke grup atau komponen | Klik dua kali dengan Pilih, atau tombol **Edit isi** |
 | Keluar dari grup atau komponen | Esc saat tidak ada yang dibatalkan, atau tombol **Keluar** |
@@ -149,6 +149,8 @@ Warna penanda snap: hijau titik ujung, sian titik tengah, merah tepi, biru face,
 67. **Atap dari titik.** Impor `.las` yang memuat sebuah bangunan, gambar persegi panjang di atas tapaknya dan tarik menjadi prisma lebih rendah dari atapnya. Pilih prisma itu (**Spasi**), lalu tekan **Atap**: baris **Dari titik** tampil. Tekan **Point cloud**: muncul jenis atap, tinggi, RMSE, jumlah titik, cakupan, dan garis bayang; model belum berubah. **Terapkan**: atap terpasang, alas tetap; satu Cmd+Z mengembalikan prisma persis. Cocokkan lagi, geser prisma, lalu **Terapkan**: ditolak dengan pesan. Ulangi dengan **File DSM…** memakai GeoTIFF permukaan. Prisma di tempat tanpa titik: ditolak dengan alasan. Nilai: apakah atap yang dipilih sesuai dengan yang terlihat di awan.
 
 68. **Layer footprint (LOD 0).** Proyek baru, **Berkas > Impor footprint bangunan**, pilih GeoJSON atau Shapefile berisi banyak bangunan, pilih **Layer (LOD 0)** (isian tinggi mati), **OK**, terima CRS. Footprint tampil sebagai garis tepi dengan isian biru tembus pandang, status bar menulis jumlah poligon, dan jumlah objek tidak bertambah. Di panel **Layer footprint**: sembunyikan, tampilkan, **Zoom**. Simpan, tutup, buka lagi: layer dan status tampilnya kembali (berkas `<proyek>.footprints.json` harus ikut bila proyek disalin). Pindahkan berkas sumbernya lalu buka: muncul pesan, proyek tetap terbuka. **Lepas** lalu simpan: daftar terhapus. Klik footprint dengan Pilih: tidak terpilih dan tidak di-snap, memang begitu.
+
+69. **Cermin.** Gambar rumah beratap dengan satu jendela, pilih (**Spasi**), tekan **X**: garis bidang dan bentuk hasil mengikuti kursor. Panah mengganti sumbu. Tekan **C**, klik di samping rumah: salinan tercermin muncul, satu Cmd+Z menghapusnya. Tekan Enter: rumah dibalik di tempatnya. Panah atas lalu klik: ditolak karena atap akan berada di bawah.
 
 ## Pengaman data
 Baru, Buka, dan menutup jendela menanyakan dulu bila ada perubahan belum disimpan. Autosave berjalan tiap 60 detik ke `~/.wangungis/autosave.bin` (Windows: `%USERPROFILE%\.wangungis\autosave.bin`). Setelah crash, aplikasi menawarkan pemulihan saat dibuka lagi.

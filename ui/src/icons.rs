@@ -127,6 +127,7 @@ pub enum Icon {
     Move,
     Rotate,
     Scale,
+    Mirror,
     Paint,
     CloudSlice,
     CloudMove,
@@ -153,7 +154,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 39] = [
+    pub const ALL: [Icon; 40] = [
         Icon::Select,
         Icon::Line,
         Icon::Rectangle,
@@ -173,6 +174,7 @@ impl Icon {
         Icon::Move,
         Icon::Rotate,
         Icon::Scale,
+        Icon::Mirror,
         Icon::Paint,
         Icon::CloudSlice,
         Icon::CloudMove,
@@ -376,6 +378,15 @@ impl Icon {
                         rect(3.0, 3.0, 18.0, 18.0).dash(2.5, 2.5).op(0.5),
                         rect(3.0, 13.0, 8.0, 8.0),
                         path("M11 13 19 5M14 5h5v5").accent(),
+                    ]
+                }
+            }
+            Icon::Mirror => {
+                const {
+                    &[
+                        path("M12 3v18").dash(2.5, 2.5).accent(),
+                        path("M9 7v11H3Z"),
+                        path("M15 7v11h6Z").tint(),
                     ]
                 }
             }
