@@ -57,6 +57,8 @@ pub enum Problem {
 pub enum Answer {
     Open,
     Accept(ProjectOrigin),
+    /// Take the CRS out of the project.
+    Remove,
     Cancel,
     Close,
 }
@@ -64,8 +66,10 @@ pub enum Answer {
 /// The dialog is for setting the CRS, or only for showing it.
 pub enum Kind {
     Edit,
-    /// The project's origin; `None` is a project that cannot take one now.
-    Show(Option<ProjectOrigin>),
+    /// The project's origin.
+    Show(ProjectOrigin),
+    /// The project cannot take one now; the key of the text that says why.
+    Refuse(&'static str),
 }
 
 pub struct CrsDialog {
@@ -76,6 +80,14 @@ pub struct CrsDialog {
     pub mode: Mode,
     pub a: String,
     pub b: String,
+    /// E, N of the zero point, when the point clouds already say it.
+    pub fixed: Option<[f64; 2]>,
+    /// The EPSG the point clouds are held in: no other may be chosen.
+    pub required: Option<u32>,
+    /// The project holds work: say that it stays where it is.
+    pub keeps_model: bool,
+    /// The project has a CRS that can be taken out.
+    pub removable: bool,
     /// What the project's first import is, kept until the user has answered. Nothing
     /// of it is in the project yet.
     pub pending: Option<Pending>,
@@ -283,15 +295,20 @@ impl CrsDialog {
             mode: start.mode,
             a: start.a,
             b: start.b,
+            fixed: None,
+            required: None,
+            keeps_model: false,
+            removable: false,
             pending,
         };
         d.hits = search(&d.query, LIST_LIMIT);
         d
     }
 
-    pub fn show_only(origin: Option<ProjectOrigin>) -> Self {
+    /// A window that only tells: `Show` or `Refuse`.
+    pub fn telling(kind: Kind) -> Self {
         let mut d = Self::edit(Prefill::blank(), None);
-        d.kind = Kind::Show(origin);
+        d.kind = kind;
         d
     }
 
@@ -308,6 +325,9 @@ impl CrsDialog {
     /// A place to suggest a UTM zone for, as (lon, lat): the fields in latitude and
     /// longitude mode, or, for a geographic CRS, its own (x, y).
     fn lonlat(&self) -> Option<[f64; 2]> {
+        if self.fixed.is_some() {
+            return None;
+        }
         let [a, b] = parse_pair(&self.a, &self.b)?;
         if self.mode == Mode::LatLon {
             return Some([b, a]);
@@ -356,7 +376,13 @@ impl CrsDialog {
         let Verdict::Ok(crs) = self.verdict() else {
             return Err(Problem::Crs);
         };
-        let [e, n] = origin_en(&crs, self.mode, &self.a, &self.b).map_err(Problem::Origin)?;
+        if self.required.is_some_and(|c| self.selected != Some(c)) {
+            return Err(Problem::Crs);
+        }
+        let [e, n] = match self.fixed {
+            Some(en) => en,
+            None => origin_en(&crs, self.mode, &self.a, &self.b).map_err(Problem::Origin)?,
+        };
         Ok(ProjectOrigin {
             epsg: self.selected.expect("a verdict of Ok has a code"),
             origin: [e, n, 0.0],
@@ -374,37 +400,38 @@ impl CrsDialog {
                 answer = match self.kind {
                     Kind::Edit => self.edit_ui(ui),
                     Kind::Show(o) => Self::show_ui(ui, o),
+                    Kind::Refuse(why) => {
+                        ui.label(t(why));
+                        Self::close_ui(ui)
+                    }
                 };
             });
         answer
     }
 
-    fn show_ui(ui: &mut egui::Ui, origin: Option<ProjectOrigin>) -> Answer {
-        match origin {
-            Some(o) => {
-                if let Ok(crs) = Crs::from_epsg(o.epsg) {
-                    ui.label(format!("EPSG:{} — {}", o.epsg, crs.name()));
-                } else {
-                    ui.label(format!("EPSG:{}", o.epsg));
-                }
-                ui.label(tf(
-                    "crs.locked_origin",
-                    &[
-                        &format!("{:.3}", o.origin[0]),
-                        &format!("{:.3}", o.origin[1]),
-                    ],
-                ));
-                if let Some([lon, lat]) = lonlat_of(&o) {
-                    ui.label(tf(
-                        "crs.locked_lonlat",
-                        &[&format!("{lat:.7}"), &format!("{lon:.7}")],
-                    ));
-                }
-            }
-            None => {
-                ui.label(t("crs.locked_new_only"));
-            }
+    fn show_ui(ui: &mut egui::Ui, o: ProjectOrigin) -> Answer {
+        if let Ok(crs) = Crs::from_epsg(o.epsg) {
+            ui.label(format!("EPSG:{} — {}", o.epsg, crs.name()));
+        } else {
+            ui.label(format!("EPSG:{}", o.epsg));
         }
+        ui.label(tf(
+            "crs.locked_origin",
+            &[
+                &format!("{:.3}", o.origin[0]),
+                &format!("{:.3}", o.origin[1]),
+            ],
+        ));
+        if let Some([lon, lat]) = lonlat_of(&o) {
+            ui.label(tf(
+                "crs.locked_lonlat",
+                &[&format!("{lat:.7}"), &format!("{lon:.7}")],
+            ));
+        }
+        Self::close_ui(ui)
+    }
+
+    fn close_ui(ui: &mut egui::Ui) -> Answer {
         if ui.button(t("dialog.close")).clicked() {
             Answer::Close
         } else {
@@ -415,6 +442,10 @@ impl CrsDialog {
     fn edit_ui(&mut self, ui: &mut egui::Ui) -> Answer {
         if let Some(pending) = &self.pending {
             ui.label(tf("crs.import_hint", &[&pending.file_name()]));
+            ui.separator();
+        }
+        if self.keeps_model {
+            ui.label(t("crs.keeps_model"));
             ui.separator();
         }
         ui.label(t("crs.search"));
@@ -459,19 +490,32 @@ impl CrsDialog {
             Verdict::NotMetric => red(ui, t("crs.err_not_metric").to_owned()),
             Verdict::Unusable(e) => red(ui, tf("crs.err_unusable", &[&e])),
         }
-        for (mode, key) in [
-            (Mode::EastNorth, "crs.mode_en"),
-            (Mode::LatLon, "crs.mode_latlon"),
-        ] {
-            if ui.radio(self.mode == mode, t(key)).clicked() {
-                self.set_mode(mode);
+        if let Some([e, n]) = self.fixed {
+            ui.label(tf(
+                "crs.locked_origin",
+                &[&format!("{e:.3}"), &format!("{n:.3}")],
+            ));
+            ui.label(t("crs.origin_from_clouds"));
+        } else {
+            for (mode, key) in [
+                (Mode::EastNorth, "crs.mode_en"),
+                (Mode::LatLon, "crs.mode_latlon"),
+            ] {
+                if ui.radio(self.mode == mode, t(key)).clicked() {
+                    self.set_mode(mode);
+                }
             }
+            ui.horizontal(|ui| {
+                let a = ui.add(egui::TextEdit::singleline(&mut self.a).desired_width(120.0));
+                let b = ui.add(egui::TextEdit::singleline(&mut self.b).desired_width(120.0));
+                if a.changed() || b.changed() {}
+            });
         }
-        ui.horizontal(|ui| {
-            let a = ui.add(egui::TextEdit::singleline(&mut self.a).desired_width(120.0));
-            let b = ui.add(egui::TextEdit::singleline(&mut self.b).desired_width(120.0));
-            if a.changed() || b.changed() {}
-        });
+        if let Some(c) = self.required
+            && self.selected != Some(c)
+        {
+            red(ui, tf("crs.err_cloud", &[&c]));
+        }
         let resolved = self.resolve();
         match &resolved {
             Err(Problem::Origin(OriginError::Invalid)) => red(ui, t("crs.err_origin").to_owned()),
@@ -487,6 +531,9 @@ impl CrsDialog {
                 && let Ok(origin) = resolved
             {
                 answer = Answer::Accept(origin);
+            }
+            if self.removable && ui.button(t("crs.remove")).clicked() {
+                answer = Answer::Remove;
             }
             if ui.button(t("dialog.cancel")).clicked() {
                 answer = Answer::Cancel;
@@ -771,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_show_dialog_resolves_nothing() {
-        let mut d = CrsDialog::show_only(None);
+        let mut d = CrsDialog::telling(Kind::Refuse("crs.wait_cloud"));
         d.selected = Some(32749);
         d.a = "434000".into();
         d.b = "9138000".into();

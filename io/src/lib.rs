@@ -6,6 +6,7 @@
 
 pub mod citygml;
 pub mod cityjson;
+pub mod cityjson_in;
 pub mod dem;
 pub mod footprint;
 pub mod tiles3d;

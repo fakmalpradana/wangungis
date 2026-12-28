@@ -3,6 +3,15 @@
 ## Tujuan
 Membuat bangunan LOD1, LOD2, dan LOD3 dari point cloud yang sudah diklasifikasi, tanpa jendela aplikasi. `segment` menemukan bangunan dan bentuk tapaknya, `model` membuat tiap level satu bangunan, dan `assemble` menggabungkannya menjadi satu proyek. Folder kerja menyimpan satu folder per bangunan, sehingga beberapa proses dapat mengerjakan bangunan yang berbeda bersamaan.
 
+## Masuk (build resmi)
+`licence::check(cfg, dir, now)` memutuskan apakah alat boleh jalan; `licence::require()` memanggilnya untuk build, pengguna, dan waktu sekarang, sebelum setiap perintah kecuali bantuan (`help`, `-h`, `--help`, tanpa argumen) dan `--version`/`-V`.
+
+- Tanpa pengaturan akun saat build (`Config::from_build()` = `None`): selalu boleh.
+- Selain itu `wangungis_account::peek_status` atas `~/.wangungis` (`HOME`, lalu `USERPROFILE`, sama dengan `ui`) harus `Valid`. `Expired` (termasuk jam yang dimundurkan) punya pesan sendiri; keadaan lain mendapat pesan belum masuk. Keluar dengan kode 1.
+- Hanya membaca: tanpa jaringan, tanpa keychain, tidak ada berkas atau folder yang dibuat.
+- Tidak ada variabel lingkungan atau pilihan untuk melewati pemeriksaan.
+- Paket: arsip rilis ketiga OS dan `.deb`; `packaging/check-automodel.sh` menguji binary dari paket itu.
+
 ## API publik (segmentasi)
 - `segment::segment(las, work) -> ProjectInfo`: membaca LAS atau LAZ lewat cache `wangungis_pointcloud` (`<work>/survey.wpc`), menemukan bangunan, lalu menulis `project.json`, `raster.bin`, dan `b/<id>/{building.json, points.bin}`. Berkas `lod<n>.hew` dan `lod<n>.json` dari run sebelumnya dihapus untuk id yang ditulis ulang. Cloud tanpa kode EPSG, tanpa kelas 6, atau tanpa kelas 2 dan 11 ditolak.
 - `segment::find(cloud) -> Found`: tahap yang sama atas titik di memori (`Cloud`: `roof`, `ground`, `road`, `other`). Koordinat lokal proyek: x dan y dari 0 sampai 100 km, z paling jauh 100 km dari nol; di luar itu atau bukan angka adalah galat.

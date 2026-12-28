@@ -521,3 +521,233 @@ fn section_plane_of_a_one_tile_project_is_a_plain_hew() {
     assert_eq!(q.section(), Some(got));
     assert_eq!(q.save(), bytes);
 }
+
+const UTM48S: ProjectOrigin = ProjectOrigin {
+    epsg: 32748,
+    origin: [710_020.0, 9_316_020.0, 0.0],
+};
+
+/// Every tile of `p` says where `origin` puts its own center, and nothing when
+/// there is none.
+fn assert_tiles_at(p: &Project, origin: Option<ProjectOrigin>) {
+    assert_eq!(p.origin, origin);
+    for (key, tile) in &p.tiles {
+        let c = key.center();
+        let want = origin.map(|o| ProjectOrigin {
+            epsg: o.epsg,
+            origin: std::array::from_fn(|k| o.origin[k] + c[k]),
+        });
+        assert_eq!(ProjectOrigin::read(tile).unwrap(), want, "tile {key:?}");
+    }
+}
+
+/// How many steps undo takes back, on a copy.
+fn undo_depth(doc: &Document) -> usize {
+    let mut doc = doc.clone();
+    let mut n = 0;
+    while doc.can_undo() {
+        doc.undo().unwrap();
+        n += 1;
+    }
+    n
+}
+
+/// Set, change and remove on a project that holds work: saved in every tile,
+/// made before or after, and gone again without a trace.
+#[test]
+fn origin_is_set_changed_and_removed_in_every_tile() {
+    for far in [false, true] {
+        let mut doc = Document::new();
+        add_box(&mut doc, 10.0, 20.0, 5.0, 4.0, 1);
+        if far {
+            add_box(&mut doc, 3_000.0, -2_000.0, 5.0, 4.0, 2);
+        }
+        let mut p = Project::from_document(doc).unwrap();
+        let plain = p.save();
+        let shapes: Vec<_> = p.tiles.values().map(undo_depth).collect();
+
+        p.set_origin(Some(UTM49S)).unwrap();
+        assert_eq!(shapes, p.tiles.values().map(undo_depth).collect::<Vec<_>>());
+        let set = p.save();
+        assert_eq!(Project::is_container(&set), far);
+        let back = Project::open(&set).unwrap();
+        assert_tiles_at(&back, Some(UTM49S));
+        assert_eq!(back.save(), set, "resave is byte-identical");
+
+        // A tile made after, then a change: both kinds of tile follow.
+        let late = TileKey { i: -4, j: 1 };
+        add_box(p.tile_mut(late).unwrap(), 0.0, 0.0, 2.0, 2.0, 3);
+        assert_tiles_at(&Project::open(&p.save()).unwrap(), Some(UTM49S));
+        p.set_origin(Some(UTM48S)).unwrap();
+        let changed = p.save();
+        let back = Project::open(&changed).unwrap();
+        assert_tiles_at(&back, Some(UTM48S));
+        assert_eq!(back.save(), changed);
+
+        // The late tile holds an origin of its own, which removing must take out.
+        p.set_origin(None).unwrap();
+        assert_tiles_at(&Project::open(&p.save()).unwrap(), None);
+        p.tiles.remove(&late);
+        assert_eq!(p.save(), plain, "removed: as if it was never there");
+    }
+}
+
+/// Removing also reaches what a file was opened with.
+#[test]
+fn origin_of_an_opened_project_can_be_removed() {
+    let mut p = Project::open(&split_city().save()).unwrap();
+    p.set_origin(None).unwrap();
+    assert_tiles_at(&Project::open(&p.save()).unwrap(), None);
+}
+
+#[test]
+fn an_origin_a_tile_cannot_hold_is_refused_and_changes_nothing() {
+    let mut p = split_city();
+    let before = p.save();
+    for bad in [
+        ProjectOrigin { epsg: 0, ..UTM48S },
+        ProjectOrigin {
+            origin: [f64::NAN, 0.0, 0.0],
+            ..UTM48S
+        },
+        ProjectOrigin {
+            origin: [0.0, f64::INFINITY, 0.0],
+            ..UTM48S
+        },
+    ] {
+        assert!(matches!(
+            p.set_origin(Some(bad)),
+            Err(ProjectError::Origin(_))
+        ));
+        assert_eq!(p.origin, Some(UTM49S));
+        assert_eq!(p.save(), before);
+    }
+}
+
+/// A project saved with a group open gets its origin too, and the group stays open.
+#[test]
+fn origin_is_saved_while_a_group_is_open() {
+    let mut p = Project::new(None).unwrap();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    let a = add_box(doc, 0.0, 0.0, 5.0, 4.0, 1);
+    let group = doc.group_nodes(&[NodeId::Object(a)]).unwrap().0;
+    doc.open_group_session(group).unwrap();
+    p.set_origin(Some(UTM49S)).unwrap();
+    assert_tiles_at(&Project::open(&p.save()).unwrap(), Some(UTM49S));
+    assert_eq!(
+        p.tiles[&TileKey::ORIGIN].group_session_group(),
+        Some(group),
+        "saving closes nothing"
+    );
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Edit(f64),
+    Undo,
+    Redo,
+    Set(u8),
+    Remove,
+    SaveOpen,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        3 => (-3_000.0..3_000.0f64).prop_map(Step::Edit),
+        2 => Just(Step::Undo),
+        1 => Just(Step::Redo),
+        2 => (0u8..2).prop_map(Step::Set),
+        1 => Just(Step::Remove),
+        1 => Just(Step::SaveOpen),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// Any order of edits, undo, redo and origin changes: the origin is what was
+    /// last set, never what undo passed, and every save holds it in every tile.
+    #[test]
+    fn origin_survives_any_order_of_edits(steps in prop::collection::vec(step(), 1..20)) {
+        let mut p = Project::new(None).unwrap();
+        let mut want = None;
+        // The tiles edited, in order, and those undone.
+        let (mut done, mut undone) = (Vec::new(), Vec::new());
+        let mut id = 0;
+        for s in steps {
+            match s {
+                Step::Edit(x) => {
+                    let key = TileKey::of([x, 0.0]);
+                    let doc = p.tile_mut(key).unwrap();
+                    let c = key.center();
+                    // Kept off the tile seam and apart from one another.
+                    id += 1;
+                    add_box(doc, (x - c[0]) * 0.8, id as f64 * 7.0, 5.0, 4.0, id);
+                    // `add_box` is several steps: what one undo takes back is the
+                    // last of them, which is enough here.
+                    done.push(key);
+                    undone.clear();
+                }
+                Step::Undo => {
+                    if let Some(key) = done.pop() {
+                        p.tiles.get_mut(&key).unwrap().undo().unwrap();
+                        undone.push(key);
+                    }
+                }
+                Step::Redo => {
+                    if let Some(key) = undone.pop() {
+                        p.tiles.get_mut(&key).unwrap().redo().unwrap();
+                        done.push(key);
+                    }
+                }
+                Step::Set(which) => {
+                    want = Some([UTM49S, UTM48S][usize::from(which)]);
+                    let depth: Vec<_> = p.tiles.values().map(undo_depth).collect();
+                    p.set_origin(want).unwrap();
+                    prop_assert_eq!(depth, p.tiles.values().map(undo_depth).collect::<Vec<_>>());
+                }
+                Step::Remove => {
+                    want = None;
+                    p.set_origin(None).unwrap();
+                }
+                Step::SaveOpen => {
+                    p = Project::open(&p.save()).unwrap();
+                    // A reopened project has no history of the edits.
+                    done.clear();
+                    undone.clear();
+                }
+            }
+            prop_assert_eq!(p.origin, want);
+        }
+        let bytes = p.save();
+        let back = Project::open(&bytes).unwrap();
+        assert_tiles_at(&back, want);
+        prop_assert_eq!(back.save(), bytes);
+    }
+}
+
+/// Undo to the start after setting gives back the first shape, keeps the origin,
+/// and redo brings the work back.
+#[test]
+fn undo_and_redo_go_on_as_before_an_origin() {
+    let mut p = Project::new(None).unwrap();
+    let doc = p.tile_mut(TileKey::ORIGIN).unwrap();
+    add_box(doc, 0.0, 0.0, 5.0, 4.0, 1);
+    let worked = world_objects(doc).len();
+    let depth = undo_depth(doc);
+    p.set_origin(Some(UTM49S)).unwrap();
+    let doc = p.tiles.get_mut(&TileKey::ORIGIN).unwrap();
+    assert_eq!(undo_depth(doc), depth, "setting is no undo step");
+    for _ in 0..depth {
+        doc.undo().unwrap();
+    }
+    assert!(world_objects(doc).is_empty() && !doc.can_undo());
+    assert_eq!(p.origin, Some(UTM49S));
+    assert_tiles_at(&Project::open(&p.save()).unwrap(), Some(UTM49S));
+    let doc = p.tiles.get_mut(&TileKey::ORIGIN).unwrap();
+    for _ in 0..depth {
+        doc.redo().unwrap();
+    }
+    assert_eq!(world_objects(doc).len(), worked);
+    assert_tiles_at(&Project::open(&p.save()).unwrap(), Some(UTM49S));
+}
