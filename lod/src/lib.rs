@@ -50,6 +50,9 @@ pub const NEAR_RECT_M: f64 = 0.01;
 /// sliver, [`NEAR_RECT_M`] would be a real change of shape.
 const NEAR_RECT_SIDE_M: f64 = 1.0;
 
+/// `wangungis.roof` of a roof of several parts, which has no one [`RoofKind`].
+pub const ROOF_PARTS: &str = "parts";
+
 /// Kind of roof over a footprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoofKind {

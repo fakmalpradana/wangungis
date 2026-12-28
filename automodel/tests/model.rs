@@ -595,6 +595,174 @@ fn the_order_of_the_jobs_does_not_change_the_result() {
     assert_eq!(run(false), run(true));
 }
 
+/// An L of two arms of equal area, each with a gable roof: the arm along x has
+/// its eave at `EAVE`, the other one `step` higher. With one arm much larger, one
+/// roof over both has the smaller median by fitting that arm alone.
+fn two_gables(step: f64, rise: f64) -> (Building, Vec<Pt>) {
+    let outline = vec![
+        [100.0, 100.0],
+        [114.0, 100.0],
+        [114.0, 106.0],
+        [106.0, 106.0],
+        [106.0, 120.0],
+        [100.0, 120.0],
+    ];
+    let z = move |x: f64, y: f64| {
+        let tent = |v: f64| rise * (1.0 - (v / 3.0 - 1.0).abs());
+        if y < 106.0 {
+            EAVE + tent(y - 100.0)
+        } else {
+            EAVE + step + tent(x - 100.0)
+        }
+    };
+    let cloud = points(&outline, z);
+    let mut b = building(1, outline);
+    b.roof_mid = EAVE + 0.5 * step;
+    (b, cloud)
+}
+
+const ONE: Options = Options {
+    roof: None,
+    one_part: true,
+    floor_height: None,
+    style: None,
+    door_side: None,
+};
+
+/// How far in plan the farthest corner of any opening is from the outline.
+fn openings_off_outline(out: &Path, outline: &[[f64; 2]]) -> f64 {
+    let off = |p: &[f64; 3]| {
+        (0..outline.len())
+            .map(|k| {
+                let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]);
+                let t = t.clamp(0.0, 1.0);
+                (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let openings: Vec<_> = city_faces(out)
+        .into_iter()
+        .filter(|f| f.2 == "Window" || f.2 == "Door")
+        .collect();
+    assert!(!openings.is_empty());
+    openings
+        .iter()
+        .flat_map(|f| f.3.iter().map(off))
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn two_gables_at_two_heights_get_a_roof_of_parts() {
+    let work = Work::new(&[1]);
+    let (b, cloud) = two_gables(3.5, 1.5);
+    work.add(&b, &cloud);
+    let [one, two, three] = all_levels(&work.0, 1);
+    for r in [&one, &two, &three] {
+        assert!(r.problems.is_empty(), "{r:?}");
+    }
+    assert_eq!(two.roof.as_deref(), Some("parts"));
+    assert!(two.roof_parts > 1 && two.rmse.is_none(), "{two:?}");
+    assert!(
+        two.median.unwrap() < 0.05 && two.p90.unwrap() >= two.median.unwrap(),
+        "{two:?}"
+    );
+    assert!(two.flags.is_empty(), "{two:?}");
+    assert_eq!(
+        (three.roof_parts, three.p90, three.median),
+        (two.roof_parts, two.p90, two.median)
+    );
+    // The step wall between the arms gets none; it ends on the outline.
+    assert!(three.windows > 0 && three.doors == 1, "{three:?}");
+    let out = work.0.join("out");
+    let sum = assemble(&work.0, &out).unwrap();
+    assert!(sum.problems.is_empty() && sum.cityjson_skipped == 0);
+    assert_eq!(sum.roof_parts.get(&two.roof_parts), Some(&1));
+    assert_eq!(
+        (sum.roofs.get("parts"), sum.roof_p90_over_1m),
+        (Some(&1), 0)
+    );
+    let far = openings_off_outline(&out, &b.outer);
+    assert!(far < 0.5, "{far}");
+    let attrs = &city(&out)["CityObjects"]["b1"]["attributes"];
+    assert_eq!(attrs["roofType"], "1130", "{attrs}");
+    let saved = Project::open(&std::fs::read(work.0.join("out.hew")).unwrap()).unwrap();
+    let gml = String::from_utf8(wangungis_io::export(&saved, "gml").unwrap()).unwrap();
+    assert!(gml.contains("<bldg:roofType>1130</bldg:roofType>"));
+}
+
+#[test]
+fn one_part_and_a_forced_kind_give_one_roof() {
+    let work = Work::new(&[1]);
+    let (b, cloud) = two_gables(3.5, 1.5);
+    work.add(&b, &cloud);
+    let parts = level(&work.0, 1, 2, &Options::default()).unwrap();
+    // Asking LOD 3 for one part remakes LOD 2.
+    let three = level(&work.0, 1, 3, &ONE).unwrap();
+    let forced = level(
+        &work.0,
+        1,
+        2,
+        &Options {
+            roof: Some(wangungis_lod::RoofKind::Gable),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    for r in [&three, &forced] {
+        assert!(r.roof_parts == 1 && r.roof.as_deref() != Some("parts"));
+        assert!(r.median.unwrap() > parts.median.unwrap(), "{r:?}");
+    }
+    assert_eq!(forced.roof.as_deref(), Some("gable"));
+    assert!(forced.rmse.is_some());
+}
+
+#[test]
+fn parts_takes_only_one() {
+    let work = Work::new(&[1]);
+    house(&work, 1, 100.0);
+    let run = |value: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_wangungis-automodel"))
+            .args(["lod", "2"])
+            .arg(&work.0)
+            .args(["all", "--parts", value])
+            .output()
+            .unwrap()
+    };
+    let bad = run("two");
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad value for --parts"));
+    assert!(run("one").status.success());
+}
+
+/// A report from before `roof_parts` and `p90` still reads.
+#[test]
+fn an_older_level_report_still_reads() {
+    let mut old = serde_json::to_value(LevelReport::default()).unwrap();
+    let map = old.as_object_mut().unwrap();
+    map.remove("roof_parts");
+    map.remove("p90");
+    let read: LevelReport = serde_json::from_value(old).unwrap();
+    assert_eq!((read.roof_parts, read.p90), (0, None));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(8))]
+
+    /// Trying parts never leaves a building farther from its points.
+    #[test]
+    fn parts_never_raise_the_median(step in 0.0f64..5.0, rise in 0.0f64..2.0) {
+        let work = Work::new(&[1]);
+        let (b, cloud) = two_gables(step, rise);
+        work.add(&b, &cloud);
+        let one = level(&work.0, 1, 2, &ONE).unwrap();
+        let best = level(&work.0, 1, 2, &Options::default()).unwrap();
+        prop_assert!(best.median.unwrap() <= one.median.unwrap(), "{best:?} {one:?}");
+        prop_assert!(best.problems.is_empty(), "{best:?}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
 

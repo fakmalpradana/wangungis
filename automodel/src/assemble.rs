@@ -48,6 +48,10 @@ pub struct Summary {
     /// the roof points to the model's roof.
     pub roof_median_p50: Option<f64>,
     pub roof_median_p90: Option<f64>,
+    /// Buildings by number of roof parts.
+    pub roof_parts: BTreeMap<usize, usize>,
+    /// Buildings whose 90th percentile of those distances is over 1 m.
+    pub roof_p90_over_1m: usize,
     pub flags: BTreeMap<String, usize>,
     /// Buildings whose level has model check codes.
     pub with_problems: Vec<u32>,
@@ -198,6 +202,10 @@ pub fn assemble(work: &Path, out: &Path) -> Result<Summary> {
             *sum.roofs.entry(roof.clone()).or_default() += 1;
         }
         medians.extend(r.median);
+        if r.roof_parts > 0 {
+            *sum.roof_parts.entry(r.roof_parts).or_default() += 1;
+        }
+        sum.roof_p90_over_1m += usize::from(r.p90.is_some_and(|d| d > 1.0));
         for f in &r.flags {
             *sum.flags.entry(f.clone()).or_default() += 1;
         }

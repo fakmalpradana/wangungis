@@ -8,7 +8,7 @@ use kernel::{
 };
 use serde_json::{Map, Value, json};
 use wangungis_geo::{Crs, Transformer};
-use wangungis_lod::{RoofKind, Surface, classify, classify_at, lod_of};
+use wangungis_lod::{ROOF_PARTS, RoofKind, Surface, classify, classify_at, lod_of};
 use wangungis_scene::NS;
 use wangungis_scene::project::{Project, TileKey, def_placements_shown, lod_rep, node_visible};
 
@@ -934,8 +934,11 @@ fn object_of(r: &Raw, (q, mut kinds): (Quant, Vec<Surface>), installation: bool)
     }
     let roof = roof_attr(&r.attrs);
     let roof_type = if building {
-        roof.and_then(RoofKind::parse)
-            .map(RoofKind::citygml_roof_type)
+        roof.and_then(|r| match r {
+            // SIG3D `_AbstractBuilding_roofType`: combination of roof forms.
+            ROOF_PARTS => Some("1130"),
+            _ => RoofKind::parse(r).map(RoofKind::citygml_roof_type),
+        })
     } else {
         None
     };

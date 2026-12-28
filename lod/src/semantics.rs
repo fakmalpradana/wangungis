@@ -1,7 +1,7 @@
 //! Surface semantics of a solid: which face is ground, wall, roof or opening.
 //! One rule for the exporter, the Entity Info panel and the roof validator.
 
-use crate::RoofKind;
+use crate::{ROOF_PARTS, RoofKind};
 
 /// A face looking down this close to vertical (cosine) is a ground surface.
 pub const GROUND_COS: f64 = 0.99;
@@ -127,10 +127,10 @@ pub fn classify_at(normal: [f64; 3], face_z_min: f64, solid_z_min: f64) -> Optio
     }
 }
 
-/// The LOD of a solid: 2 when it has a known roof kind (`wangungis.roof`),
+/// The LOD of a solid: 2 when it has a known roof kind or [`ROOF_PARTS`] (`wangungis.roof`),
 /// else the explicit `wangungis.lod` if it is 1 or 2, else 1.
 pub fn lod_of(explicit: Option<i64>, roof: Option<&str>) -> u8 {
-    if roof.and_then(RoofKind::parse).is_some() {
+    if roof.is_some_and(|r| r == ROOF_PARTS || RoofKind::parse(r).is_some()) {
         2
     } else {
         match explicit {
@@ -207,6 +207,13 @@ mod tests {
         }
         assert_eq!(RoofKind::parse("Flat"), None);
         assert_eq!(RoofKind::parse(""), None);
+    }
+
+    #[test]
+    fn a_roof_of_several_parts_is_lod_two() {
+        assert_eq!(crate::lod_of(None, Some(crate::ROOF_PARTS)), 2);
+        assert_eq!(crate::lod_of(Some(1), Some(crate::ROOF_PARTS)), 2);
+        assert_eq!(RoofKind::parse(crate::ROOF_PARTS), None);
     }
 
     #[test]
