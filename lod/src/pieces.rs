@@ -1045,6 +1045,14 @@ fn build(
             }
             let plane = plane_left(&borders, u, v);
             let (tv, tu) = (h.top(v, plane)?, h.top(u, plane)?);
+            // A lower part that reaches the side at this point only would
+            // touch the wall from inside.
+            if v != b
+                && let (Some(&from), Some(&low)) = (face.last(), h.column[&v].first())
+                && h.positions[low][2] < h.positions[from][2].min(h.positions[tv][2])
+            {
+                return Err(RoofError::Invalid);
+            }
             h.climb(&mut face, v, tv);
             face.push(tu);
             at = u;

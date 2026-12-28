@@ -471,3 +471,21 @@ fn one_large_building_finishes() {
         start.elapsed()
     );
 }
+
+/// The same joint with a step of 1.5 tolerances, which is near the wall's own
+/// top edge: a corner of a lower part on an outline side.
+#[test]
+fn a_hair_lower_part_touching_a_side_at_a_corner_is_refused() {
+    let diamond = [[5.0, 0.0], [8.0, 3.0], [5.0, 6.0], [2.0, 3.0]];
+    for step in [1.5e-6, 1e-3, 1.0] {
+        let pieces = [
+            flat(diamond, 10.0 - step),
+            flat(rect(-1.0, -1.0, 11.0, 11.0), 10.0),
+        ];
+        assert_eq!(
+            roof_solid_pieces(&square(), 0.0, &pieces),
+            Err(RoofError::Invalid),
+            "{step}"
+        );
+    }
+}
