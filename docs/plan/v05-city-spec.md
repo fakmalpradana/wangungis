@@ -1,6 +1,6 @@
 # Spec v0.5 tahap 3 — atap dan data kota
 
-Status: **usulan, menunggu persetujuan pemilik**. Rencana: [`v05-rencana.md`](v05-rencana.md), tahap 3. Hasil percobaan: [`atap-banyak-bagian.md`](../research/atap-banyak-bagian.md).
+Status: **disetujui pemilik 2026-12-28** (tujuh keputusan di akhir dokumen). Rencana: [`v05-rencana.md`](v05-rencana.md), tahap 3. Hasil percobaan: [`atap-banyak-bagian.md`](../research/atap-banyak-bagian.md).
 
 ## Tujuan
 Atap bangunan sesuai dengan titiknya, data kota dari luar bisa dibuka dan disimpan kembali tanpa kehilangan isi yang didukung, proyek yang sudah berisi gambar bisa diberi lokasi, dan `wangungis-automodel` bisa dipakai tanpa membangun dari sumber.

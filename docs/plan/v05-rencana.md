@@ -82,7 +82,7 @@ Selesai bila: setiap perubahan model bisa di-undo dan di-redo; test acak 10.000 
 
 ## Tahap 3: Atap dan data kota
 
-Spec: [`v05-city-spec.md`](v05-city-spec.md) (usulan, menunggu persetujuan pemilik).
+Spec: [`v05-city-spec.md`](v05-city-spec.md) (disetujui 2026-12-28).
 
 | Fitur | Yang didapat pengguna |
 |---|---|
