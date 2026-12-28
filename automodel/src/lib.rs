@@ -9,6 +9,7 @@
 
 pub mod assemble;
 pub mod footprints;
+pub mod licence;
 pub mod model;
 pub mod segment;
 pub mod shape;

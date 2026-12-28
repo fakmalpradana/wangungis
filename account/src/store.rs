@@ -57,6 +57,20 @@ impl Store {
         })
     }
 
+    /// A store that only reads: nothing is created, the keychain is never used.
+    pub(crate) fn existing(dir: &Path) -> Store {
+        Store {
+            dir: dir.to_path_buf(),
+            secrets: Secrets::File,
+        }
+    }
+
+    /// The stored device id, or `None` when it is missing or damaged. Never creates one.
+    pub(crate) fn existing_device_id(&self) -> Option<String> {
+        let text = read_opt(&self.dir.join("device_id")).ok()??;
+        Some(uuid::Uuid::parse_str(&text).ok()?.hyphenated().to_string())
+    }
+
     /// Random v4 UUID (lowercase, hyphenated), created once. A file that exists but does
     /// not hold a UUID is never replaced: that would orphan the licence and keychain entry.
     pub fn device_id(&self) -> Result<String, Error> {
@@ -126,14 +140,20 @@ impl Store {
     /// Returns `sys_now`, or `u64::MAX` (every token expired) when the system clock is
     /// more than 300 s behind the largest time seen. Records `sys_now` as seen (best effort).
     pub fn guarded_now(&self, sys_now: u64) -> u64 {
-        let max = self.max_seen();
-        if sys_now.saturating_add(CLOCK_SLACK) < max {
-            return u64::MAX;
+        let now = self.checked_now(sys_now);
+        if now != u64::MAX && now > self.max_seen() {
+            let _ = write_atomic(&self.dir.join("clock"), &now.to_string());
         }
-        if sys_now > max {
-            let _ = write_atomic(&self.dir.join("clock"), &sys_now.to_string());
+        now
+    }
+
+    /// `guarded_now` without recording anything.
+    pub(crate) fn checked_now(&self, sys_now: u64) -> u64 {
+        if sys_now.saturating_add(CLOCK_SLACK) < self.max_seen() {
+            u64::MAX
+        } else {
+            sys_now
         }
-        sys_now
     }
 
     /// Sets the largest time seen to the local time of a successful online check.
