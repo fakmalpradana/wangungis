@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- `wangungis-automodel` now comes in the release archives for all three systems and in the `.deb` (not yet in the `.dmg` or the Windows installer), and has `--version`. In official builds it needs a signed-in WangunGIS on the same computer (not for `--help` and `--version`), so servers without a screen cannot use them yet; builds from source without account settings need no sign-in.
 - **Tag colours**: each tag in the Tags panel has a colour, and **View menu > Color by tag** shows the model in them; groups and components pass their colour to what is inside. Materials and exports do not change.
 - While you Push/Pull, the result is drawn as a solid, pushed-in recesses and cut-through holes included; before, only its outline showed. On very large models a slow drag falls back to the outline.
 - **Help > Shortcuts**: change the key of any tool or menu command (a letter, Space or F1 to F12, alone or with Shift, Cmd/Ctrl or both). A taken key is offered for replacement, a row can be cleared or set back, and only the differences from the defaults are kept in `~/.wangungis/shortcuts.json`. Menus and toolbar buttons show the key in use.

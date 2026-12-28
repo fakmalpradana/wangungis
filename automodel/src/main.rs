@@ -30,7 +30,9 @@ const HELP: &str = "wangungis-automodel: buildings in LOD 1, 2 and 3 from a clas
   reshape <work> <id> <rect|ortho|free>
   drop <work> <id> <reason...>         leave a building out (not a footprint one)
   keep <work> <id>                     take it back
-  assemble <work> <out without extension>";
+  assemble <work> <out without extension>
+  --help, --version
+Official builds need a signed-in WangunGIS on this computer (not for --help and --version).";
 
 const JOBS: usize = 4;
 
@@ -44,8 +46,15 @@ fn main() {
 
 fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if !matches!(
+        args.first(),
+        None | Some(&("help" | "-h" | "--help" | "--version" | "-V"))
+    ) {
+        wangungis_automodel::licence::require()?;
+    }
     match args.as_slice() {
         [] | ["help" | "-h" | "--help", ..] => println!("{HELP}"),
+        ["--version" | "-V", ..] => println!("wangungis-automodel {}", env!("CARGO_PKG_VERSION")),
         ["segment", las, work, rest @ ..] => {
             let work = Path::new(work);
             let info = match rest {

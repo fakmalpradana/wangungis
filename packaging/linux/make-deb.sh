@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Usage: make-deb.sh <release-binary> <outdir>
+# wangungis-automodel is taken from the folder of <release-binary>.
 # Builds wangungis_<version>_amd64.deb with dpkg-deb. Run on Debian/Ubuntu.
 set -euo pipefail
 
 bin=${1:?usage: make-deb.sh <binary> <outdir>}
 outdir=${2:?usage: make-deb.sh <binary> <outdir>}
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
+tool=$(dirname "$bin")/wangungis-automodel
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
@@ -21,6 +23,7 @@ trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
 
 install -Dm755 "$bin" "$pkg/usr/bin/wangungis"
+install -Dm755 "$tool" "$pkg/usr/bin/wangungis-automodel"
 install -Dm644 "$here/wangungis.desktop" "$pkg/usr/share/applications/wangungis.desktop"
 install -Dm644 "$root/ui/assets/icon-256.png" "$pkg/usr/share/icons/hicolor/256x256/apps/wangungis.png"
 doc="$pkg/usr/share/doc/wangungis"
@@ -39,7 +42,7 @@ chmod 644 "$doc/copyright"
 # Depends, part 1: linked libraries. Map each DT_NEEDED soname to its package
 # (dpkg-shlibdeps needs a debian/ source tree; this gives the same answer here).
 deps=""
-for soname in $(objdump -p "$bin" | awk '/NEEDED/{print $2}'); do
+for soname in $(for f in "$bin" "$tool"; do objdump -p "$f"; done | awk '/NEEDED/{print $2}' | sort -u); do
   path=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | awk -v s="$soname" '$1==s && /x86-64/{print $NF;exit}')
   [ -n "$path" ] || { echo "cannot resolve $soname" >&2; exit 1; }
   real=$(readlink -f "$path")
@@ -80,7 +83,7 @@ dpkg-deb --root-owner-group --build "$pkg" "$deb"
 dpkg-deb --info "$deb"
 contents=$(dpkg-deb --contents "$deb")
 echo "$contents"
-for f in usr/bin/wangungis usr/share/applications/wangungis.desktop usr/share/icons/hicolor/256x256/apps/wangungis.png; do
+for f in usr/bin/wangungis usr/bin/wangungis-automodel usr/share/applications/wangungis.desktop usr/share/icons/hicolor/256x256/apps/wangungis.png; do
   grep -q "\./$f\$" <<<"$contents" || { echo "missing $f in deb" >&2; exit 1; }
 done
 echo "$deb"

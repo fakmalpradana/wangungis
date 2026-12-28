@@ -84,6 +84,8 @@ Pre-release builds (`-rc`) are for beta testing. Download the archive for your O
 
 Installers (`.dmg`, Windows setup `.exe`, `.deb`) are also on the Releases page; see the [installation guide](docs/user/instalasi.md) (Indonesian).
 
+The command-line tool `wangungis-automodel` (buildings in LOD 1 to 3 from a classified point cloud) is in the archives and the `.deb`, not in the `.dmg` or the Windows installer; see its [guide](docs/user/automodel.md) (Indonesian).
+
 **Windows (x86_64).** Extract the zip and run `wangungis.exe`. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. If you get an error about `VCRUNTIME140.dll`, install the Microsoft Visual C++ Redistributable (x64).
 
 **macOS (Apple Silicon only).** There is no Intel build yet. The binary is not notarized, so remove the quarantine flag (right-click → Open no longer works on macOS 15 and later):

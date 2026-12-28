@@ -9,8 +9,8 @@ mod store;
 mod token;
 
 pub use client::{
-    Device, Status, delete_account, devices, export, logout, refresh, revoke_device, status,
-    unix_now,
+    Device, Status, delete_account, devices, export, logout, peek_status, refresh, revoke_device,
+    status, unix_now,
 };
 pub use config::Config;
 pub use error::{Error, VerifyError};

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,7 +44,21 @@ pub fn status(cfg: &Config, store: &Store, sys_now: u64) -> Status {
     let (Ok(Some(token)), Ok(dev)) = (store.licence(), store.device_id()) else {
         return Status::SignedOut;
     };
-    match verify(&token, &cfg.keys, &dev, store.guarded_now(sys_now)) {
+    judge(cfg, &token, &dev, store.guarded_now(sys_now))
+}
+
+/// `status` for programs that only read what the app saved in `dir`: nothing is created
+/// or written, and neither the keychain nor the network is used.
+pub fn peek_status(cfg: &Config, dir: &Path, sys_now: u64) -> Status {
+    let store = Store::existing(dir);
+    let (Ok(Some(token)), Some(dev)) = (store.licence(), store.existing_device_id()) else {
+        return Status::SignedOut;
+    };
+    judge(cfg, &token, &dev, store.checked_now(sys_now))
+}
+
+fn judge(cfg: &Config, token: &str, dev: &str, now: u64) -> Status {
+    match verify(token, &cfg.keys, dev, now) {
         Ok(l) => Status::Valid(l),
         Err(VerifyError::Expired) => Status::Expired,
         Err(_) => Status::SignedOut,

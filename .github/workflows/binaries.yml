@@ -50,7 +50,7 @@ jobs:
         env:
           WANGUNGIS_ACCOUNT_URL: ${{ vars.WANGUNGIS_ACCOUNT_URL }}
           WANGUNGIS_LICENCE_PUBKEY: ${{ vars.WANGUNGIS_LICENCE_PUBKEY }}
-        run: cargo build --release -p wangungis --locked
+        run: cargo build --release -p wangungis -p wangungis-automodel --locked
 
       # Fonts are embedded in the binary; the OFL requires its licence to travel with it.
       # The commit is in the name so testers can report which build they ran.
@@ -63,9 +63,9 @@ jobs:
           dir="wangungis-${SHA::7}-${{ matrix.name }}"
           mkdir "$dir"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/wangungis.exe "$dir/"
+            cp target/release/wangungis.exe target/release/wangungis-automodel.exe "$dir/"
           else
-            cp target/release/wangungis "$dir/"
+            cp target/release/wangungis target/release/wangungis-automodel "$dir/"
           fi
           cp LICENSE ui/fonts/OFL-*.txt "$dir/"
           # tar keeps the executable bit, which artifact zips lose.
@@ -84,6 +84,23 @@ jobs:
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
           echo "DIR=$dir" >> "$GITHUB_ENV"
 
+      # The tool as a user gets it: unpacked from the archive. The account variables
+      # tell the script which kind of build this is.
+      - name: Test automodel from the archive
+        shell: bash
+        env:
+          WANGUNGIS_ACCOUNT_URL: ${{ vars.WANGUNGIS_ACCOUNT_URL }}
+          WANGUNGIS_LICENCE_PUBKEY: ${{ vars.WANGUNGIS_LICENCE_PUBKEY }}
+        run: |
+          mkdir unpacked
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z x -ounpacked "$ARCHIVE"
+            bash packaging/check-automodel.sh "unpacked/$DIR/wangungis-automodel.exe"
+          else
+            tar -xzf "$ARCHIVE" -C unpacked
+            bash packaging/check-automodel.sh "unpacked/$DIR/wangungis-automodel"
+          fi
+
       # Installers, built with plain OS tools (no cargo-packager, no paid signing).
       - name: Installer (macOS dmg)
         if: runner.os == 'macOS'
@@ -97,6 +114,9 @@ jobs:
       - name: Installer (Linux deb)
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          WANGUNGIS_ACCOUNT_URL: ${{ vars.WANGUNGIS_ACCOUNT_URL }}
+          WANGUNGIS_LICENCE_PUBKEY: ${{ vars.WANGUNGIS_LICENCE_PUBKEY }}
         run: |
           bash packaging/linux/make-deb.sh target/release/wangungis dist-installer
           (cd dist-installer && for f in *.deb; do sha256sum "$f" > "$f.sha256"; done; ls -l)
@@ -105,6 +125,7 @@ jobs:
           sudo apt-get install -y desktop-file-utils
           sudo apt-get install -y ./dist-installer/*.deb
           test -x /usr/bin/wangungis
+          bash packaging/check-automodel.sh /usr/bin/wangungis-automodel
           desktop-file-validate /usr/share/applications/wangungis.desktop
 
       - name: Installer (Windows NSIS)

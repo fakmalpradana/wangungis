@@ -1146,3 +1146,82 @@ mod footprints {
         }
     }
 }
+
+/// Runs the built tool with an empty home folder; gives the exit code and both outputs.
+fn tool(home: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_wangungis-automodel"))
+        .args(args)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+/// The small example of `docs/user/automodel.md`. A build with account settings
+/// must stop at the sign-in instead.
+#[test]
+fn the_built_tool_makes_a_small_house_or_asks_to_sign_in() {
+    let dir = std::env::temp_dir().join(format!("wangungis-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (code, text) = tool(&home, &["--version"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        text.trim(),
+        concat!("wangungis-automodel ", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(tool(&home, &["-V"]).1, text);
+    let (code, text) = tool(&home, &["--help"]);
+    assert_eq!(code, Some(0));
+    assert!(text.contains("signed-in WangunGIS"), "{text}");
+
+    let c = cloud(30.0, |x, y| {
+        (within(x, 8.0, 16.0) && within(y, 8.0, 20.0)).then(|| gable(x, 8.0, 8.0, 2.0))
+    });
+    let points: Vec<([f32; 3], u8)> = (c.roof.iter().map(|q| (q.p, 6)))
+        .chain(c.ground.iter().map(|&p| (p, 2)))
+        .collect();
+    let las = dir.join("house.las");
+    write_las(&las, &points);
+    let (work, out) = (dir.join("work"), dir.join("house"));
+    let (las, work_arg, out_arg) = (
+        las.to_str().unwrap(),
+        work.to_str().unwrap(),
+        out.to_str().unwrap(),
+    );
+    let segment = ["segment", las, work_arg];
+    if wangungis_account::Config::from_build().is_some() {
+        let (code, text) = tool(&home, &segment);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("open WangunGIS and sign in"), "{text}");
+        assert!(!work.exists());
+    } else {
+        for args in [
+            &segment[..],
+            &["lod", "1", work_arg, "all"],
+            &["lod", "2", work_arg, "all"],
+            &["lod", "3", work_arg, "all"],
+            &["assemble", work_arg, out_arg],
+        ] {
+            let (code, text) = tool(&home, args);
+            assert_eq!(code, Some(0), "{args:?}: {text}");
+        }
+        for ext in ["hew", "city.json"] {
+            assert!(out.with_extension(ext).is_file(), "{ext}");
+        }
+        // The tool's own check of the saved project.
+        let summary: serde_json::Value = read_json(&out.with_extension("summary.json")).unwrap();
+        assert_eq!(summary["count"], 1, "{summary}");
+        assert!(summary["windows"].as_u64() > Some(0), "{summary}");
+        assert_eq!(summary["problems"], serde_json::json!([]), "{summary}");
+    }
+    // Neither kind of build creates the user folder.
+    assert!(!home.join(".wangungis").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

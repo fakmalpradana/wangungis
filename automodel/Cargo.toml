@@ -10,6 +10,7 @@ publish = false
 kernel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+wangungis-account.workspace = true
 wangungis-geo.workspace = true
 wangungis-io.workspace = true
 wangungis-lod.workspace = true
@@ -18,4 +19,6 @@ wangungis-scene.workspace = true
 wangungis-tools.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 proptest.workspace = true
