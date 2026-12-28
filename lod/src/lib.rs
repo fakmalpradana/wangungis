@@ -13,13 +13,15 @@ mod parts;
 mod pieces;
 mod polygon;
 pub mod semantics;
+mod sliver;
 
 pub use fit::{FitError, MAX_POINTS, MIN_COVERAGE, MIN_POINTS, RoofFit, SIMPLER_WINS_M, fit_roof};
-pub use fit_pieces::{PiecesFit, fit_roof_pieces};
+pub use fit_pieces::{PiecesFit, fit_roof_pieces, roof_median};
 pub use parts::{Leaf, Panes, Part, PartError, Section};
 pub use pieces::{RoofPiece, roof_solid_pieces};
 pub use polygon::{roof_solid_polygon, roof_solid_polygon_turned};
 pub use semantics::{Surface, classify, classify_at, lod_of, newell_normal};
+pub use sliver::has_sliver;
 
 /// Largest mismatch (m) of a corner, or of a point from a line, that still
 /// counts as "the same": used to accept a rectangle and to drop collinear

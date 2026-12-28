@@ -24,7 +24,7 @@ mod pull;
 pub use pull::{Changed, Pull, PullPreview};
 mod rooffit;
 mod section;
-pub use rooffit::RoofPrism;
+pub use rooffit::{BestRoof, LEAST_EAVE_M, NotParts, RoofPrism};
 mod texture;
 pub use texture::TexturePosition;
 pub mod tool;
@@ -948,11 +948,18 @@ fn check_roof_reach(key: TileKey, poly: &wangungis_lod::Polyhedron) -> Result<()
     check_reach_3d(key, &points)
 }
 
-/// Whether `poly` can be put in tile `key`: in reach, and built by Hew as one
-/// closed solid with those faces.
-fn roof_builds(key: TileKey, poly: &wangungis_lod::Polyhedron) -> bool {
-    let scene = poly_scene(poly, "Roof", Default::default(), Vec::new());
-    check_roof_reach(key, poly).is_ok() && add_solid(&mut Document::new(), None, scene).is_ok()
+/// Puts `poly` in `doc`, the tile `key`, as a roof of several parts is put.
+/// Whether it can be: in reach, and built by Hew as one closed solid with those
+/// faces.
+fn roof_builds(doc: &mut Document, key: TileKey, poly: &wangungis_lod::Polyhedron) -> bool {
+    let scene = roof_scene(
+        poly,
+        wangungis_lod::ROOF_PARTS,
+        0.0,
+        Default::default(),
+        Vec::new(),
+    );
+    check_roof_reach(key, poly).is_ok() && add_solid(doc, None, scene).is_ok()
 }
 
 /// Puts the one mesh of `scene` into `doc` as a top-level solid named `name`

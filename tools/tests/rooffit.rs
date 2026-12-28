@@ -2,13 +2,16 @@
 
 use inference::PickRay;
 use kernel::{NodeId, ObjectId, Point3, Transform, Vec3};
-use wangungis_lod::roof_solid_polygon;
+use proptest::prelude::*;
+use wangungis_lod::semantics::ROOF_MIN_Z;
+use wangungis_lod::{has_sliver, newell_normal, roof_solid_polygon};
 use wangungis_pointcloud::{CloudFile, CloudSet, Progress};
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_tools::tool::{Input, Tool};
 use wangungis_tools::{
-    EditError, FacadeSpec, OpeningKind, OpeningSpec, Prism, RoofFit, RoofKind, Scene,
+    BestRoof, EditError, FacadeSpec, LEAST_EAVE_M, NotParts, OpeningKind, OpeningSpec, Polyhedron,
+    Prism, RoofFit, RoofKind, Scene,
 };
 
 const ORIGIN: [f64; 3] = [430_000.123, 9_150_000.456, 0.0];
@@ -784,4 +787,253 @@ fn a_roof_of_several_parts_is_one_undo_step_and_keeps_attributes() {
     assert_eq!(text_attr(&s, "roof"), None);
     assert!(s.redo().unwrap().is_some());
     assert_eq!(shape(&s), after);
+}
+
+/// An L with arms of the same area, a gable on each at its own height.
+fn two_arms() -> (Vec<[f64; 2]>, Vec<[f64; 3]>) {
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let ring = [
+        [40.0, 50.0],
+        [52.0, 50.0],
+        [52.0, 56.0],
+        [46.0, 56.0],
+        [46.0, 68.0],
+        [40.0, 68.0],
+    ];
+    let mut points = roof_points(&rect(40.0, 50.0, 52.0, 56.0), 6.0, RoofKind::Gable, 2.0);
+    points.extend(roof_points(
+        &rect(40.0, 56.0, 46.0, 68.0),
+        9.0,
+        RoofKind::Gable,
+        1.5,
+    ));
+    (ring.to_vec(), points)
+}
+
+fn best(ring: &[[f64; 2]], points: &[[f64; 3]]) -> Result<BestRoof, EditError> {
+    let (s, key, o) = prism(ring, 4.0);
+    let local = local(&s, (key, o), points);
+    s.roof_prism((key, o))
+        .unwrap()
+        .fit_best(&local, &[], |_| true)
+}
+
+#[test]
+fn two_gables_of_different_height_give_parts() {
+    let (ring, points) = two_arms();
+    let Ok(BestRoof::Parts(parts)) = best(&ring, &points) else {
+        panic!("not parts");
+    };
+    assert!(parts.kind.is_none() && parts.pieces.len() > 1, "{parts:?}");
+    assert!(parts.median < FIT, "{}", parts.median);
+    // The outline is every edge of that solid, once.
+    let (s, key, o) = prism(&ring, 4.0);
+    let p = s.roof_prism((key, o)).unwrap();
+    let solid = &parts.solid;
+    let loops = solid.faces.iter().chain(solid.face_holes.iter().flatten());
+    let edges: usize = loops.map(Vec::len).sum();
+    assert_eq!(p.outline_solid(solid).len(), edges / 2);
+}
+
+#[test]
+fn a_plain_gable_stays_a_gable() {
+    let ring = turned();
+    let points = roof_points(&ring, 6.0, RoofKind::Gable, 2.0);
+    match best(&ring, &points).unwrap() {
+        BestRoof::One(fit, why) => assert_eq!((fit.kind, why.is_some()), (RoofKind::Gable, true)),
+        BestRoof::Parts(parts) => assert_eq!(parts.kind, Some(RoofKind::Gable), "{parts:?}"),
+    }
+}
+
+/// A mansard is no roof the parts know.
+#[test]
+fn parts_farther_from_the_points_give_one_roof() {
+    let ring = turned();
+    let points = roof_points(&ring, 6.0, RoofKind::Mansard, 3.0);
+    let got = best(&ring, &points).unwrap();
+    let BestRoof::One(fit, why) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        (fit.kind, why),
+        (RoofKind::Mansard, Some(NotParts::Farther))
+    );
+}
+
+#[test]
+fn a_roof_near_the_base_is_never_made_of_parts() {
+    let ring = turned();
+    let points = roof_points(&ring, 0.5 * LEAST_EAVE_M, RoofKind::Gable, 2.0);
+    let got = best(&ring, &points).unwrap();
+    let BestRoof::One(_, why) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(why, Some(NotParts::NoParts));
+}
+
+#[test]
+fn no_roof_at_all_is_the_error_of_one_roof() {
+    let ring = turned();
+    let points = roof_points(&ring, 6.0, RoofKind::Flat, 0.0);
+    assert_eq!(
+        best(&ring, &points[..5]),
+        Err(EditError::Refused("error.roof_few_points"))
+    );
+    let mut corner = points.clone();
+    corner.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    corner.truncate(40);
+    assert_eq!(
+        best(&ring, &corner),
+        Err(EditError::Refused("error.roof_low_coverage"))
+    );
+}
+
+/// The caller's check is for the parts: one roof is used when it refuses them.
+#[test]
+fn parts_the_caller_refuses_give_one_roof() {
+    let (ring, points) = two_arms();
+    let (s, key, o) = prism(&ring, 4.0);
+    let points = local(&s, (key, o), &points);
+    let p = s.roof_prism((key, o)).unwrap();
+    // The trial holds the candidate alone, in the same tile.
+    let mut tried = 0;
+    let got = p.fit_best(&points, &[], |solid| {
+        let trial = p.trial(solid).expect("built before it is offered");
+        assert_eq!(trial.tiles[&key].visible_object_ids().len(), 1);
+        tried += 1;
+        false
+    });
+    let Ok(BestRoof::One(_, why)) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(why, Some(NotParts::NoParts));
+    assert!(tried > 0);
+}
+
+/// Whether an upward face of `solid`, in the tile `key`, has a sliver.
+fn slivered(key: TileKey, solid: &Polyhedron) -> bool {
+    let c = key.center();
+    solid.faces.iter().zip(&solid.face_holes).any(|(f, holes)| {
+        let rings: Vec<Vec<[f64; 3]>> = std::iter::once(f)
+            .chain(holes)
+            .map(|r| {
+                r.iter()
+                    .map(|&i| std::array::from_fn(|k| solid.positions[i][k] + c[k]))
+                    .collect()
+            })
+            .collect();
+        let n = newell_normal(&rings[0]);
+        let n = n.map(|v| v / n[0].hypot(n[1]).hypot(n[2]));
+        n[2] >= ROOF_MIN_Z && has_sliver(&rings, n)
+    })
+}
+
+/// An L or a T turned by `turn` degrees, and noisy points over its wings, each
+/// wing a sloped or flat roof at its own height.
+fn wings(t_shape: bool, turn: f64, heights: [f64; 3], seed: u64) -> (Rings, Vec<[f64; 3]>) {
+    let ring: &[[f64; 2]] = if t_shape {
+        &[
+            [0.0, 0.0],
+            [15.0, 0.0],
+            [15.0, 6.0],
+            [10.0, 6.0],
+            [10.0, 14.0],
+            [5.0, 14.0],
+            [5.0, 6.0],
+            [0.0, 6.0],
+        ]
+    } else {
+        &[
+            [0.0, 0.0],
+            [13.0, 0.0],
+            [13.0, 6.0],
+            [6.0, 6.0],
+            [6.0, 14.0],
+            [0.0, 14.0],
+        ]
+    };
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let at = |x: f64, y: f64| [40.0 + cos * x - sin * y, 50.0 + sin * x + cos * y];
+    let outline: Vec<[f64; 2]> = ring.iter().map(|p| at(p[0], p[1])).collect();
+    let mut points = Vec::new();
+    let (mut i, mut x) = (0, 0.15_f64);
+    while x < 15.0 {
+        let mut y = 0.15_f64;
+        while y < 14.0 {
+            i += 1;
+            let z = if y < 6.0 {
+                (x < if t_shape { 15.0 } else { 13.0 })
+                    .then(|| heights[0] + 1.5 * (1.0 - (y - 3.0).abs() / 3.0))
+            } else if t_shape {
+                (5.0..10.0)
+                    .contains(&x)
+                    .then(|| heights[1] + 0.2 * (y - 6.0))
+            } else {
+                (x < 6.0).then(|| heights[if y < 10.0 { 1 } else { 2 }])
+            };
+            if let Some(z) = z {
+                let p = at(x, y);
+                points.push([p[0], p[1], z + 0.1 * noise(i, seed) - 0.05]);
+            }
+            y += 0.4;
+        }
+        x += 0.4;
+    }
+    (vec![outline], points)
+}
+
+/// Moves every corner of the outline by up to `amp / 2` each way: surveyed
+/// footprints are never square.
+fn jitter(ring: &mut [[f64; 2]], amp: f64, seed: usize) {
+    for (i, p) in ring.iter_mut().enumerate() {
+        p[0] += amp * (noise(seed * 17 + i, 5) - 0.5);
+        p[1] += amp * (noise(seed * 17 + i, 6) - 0.5);
+    }
+}
+
+/// A case whose first parts solid has a sliver: without the check in
+/// `fit_parts` that is the one returned.
+#[test]
+fn a_parts_solid_with_a_sliver_is_passed_over() {
+    let n = 6;
+    let r = |k: u64| noise(n, 100 + k);
+    let (mut rings, points) = wings(
+        r(0) < 0.5,
+        90.0 * r(1),
+        [4.0 + 5.0 * r(2), 4.0 + 5.0 * r(3), 4.0 + 5.0 * r(4)],
+        n as u64,
+    );
+    jitter(&mut rings[0], 0.002, n);
+    let (s, key, o) = prism(&rings[0], 3.0);
+    let points = local(&s, (key, o), &points);
+    let p = s.roof_prism((key, o)).unwrap();
+    let fit = p.fit_parts(&points, &[], |_| true).unwrap();
+    assert!(!slivered(key, &fit.solid));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(8))]
+
+    #[test]
+    fn a_roof_of_parts_never_has_a_sliver(
+        t_shape: bool,
+        turn in 0.0..90.0_f64,
+        a in 4.0..9.0_f64,
+        b in 4.0..9.0_f64,
+        c in 4.0..9.0_f64,
+        amp in prop::sample::select(vec![0.0, 0.002, 0.05]),
+        seed in 0..10_000_usize,
+    ) {
+        let (mut rings, points) = wings(t_shape, turn, [a, b, c], seed as u64);
+        jitter(&mut rings[0], amp, seed);
+        let (s, key, o) = prism(&rings[0], 3.0);
+        let points = local(&s, (key, o), &points);
+        let p = s.roof_prism((key, o)).unwrap();
+        if let Ok(fit) = p.fit_parts(&points, &[], |solid| {
+            assert!(!slivered(key, solid), "offered with a sliver");
+            true
+        }) {
+            prop_assert!(!slivered(key, &fit.solid));
+        }
+    }
 }

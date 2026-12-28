@@ -553,6 +553,41 @@ fn highest(points: &[C]) -> Vec<C> {
         .collect()
 }
 
+/// The points that count over `rings`, as for [`crate::fit_roof`] before it
+/// thins them.
+fn over(rings: &[Vec<[f64; 2]>], base_z: f64, points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let min_z = base_z + MIN_SIDE_M + RECT_TOL_M;
+    points
+        .iter()
+        .filter(|p| p.iter().all(|c| c.is_finite()) && p[2] > min_z && inside(rings, [p[0], p[1]]))
+        .copied()
+        .collect()
+}
+
+/// |point - roof| against the roof faces of `solid`, ascending.
+fn distances(solid: &Polyhedron, used: &[[f64; 3]]) -> Vec<f64> {
+    let mut off: Vec<f64> = roof_heights(solid, used)
+        .into_iter()
+        .zip(used)
+        .filter_map(|(z, p)| z.map(|z| (p[2] - z).abs()))
+        .collect();
+    off.sort_by(f64::total_cmp);
+    off
+}
+
+/// [`PiecesFit::median`] for any `solid` over `rings`: the median of
+/// |point - roof| over all the points that count (none are thinned away), so two
+/// roofs can be compared. `None` if no point counts.
+pub fn roof_median(
+    rings: &[Vec<[f64; 2]>],
+    base_z: f64,
+    solid: &Polyhedron,
+    points: &[[f64; 3]],
+) -> Option<f64> {
+    let off = distances(solid, &over(rings, base_z, points));
+    (!off.is_empty()).then(|| median(off))
+}
+
 /// Splits the footprint into parts that fit `points`, and builds the solid.
 /// `rings`, `base_z` and the points that count are as for [`crate::fit_roof`].
 /// `accept` may refuse a solid (a kernel check, say); then the next try is
@@ -566,12 +601,7 @@ pub fn fit_roof_pieces(
     points: &[[f64; 3]],
     mut accept: impl FnMut(&Polyhedron) -> bool,
 ) -> Result<PiecesFit, FitError> {
-    let min_z = base_z + MIN_SIDE_M + RECT_TOL_M;
-    let used: Vec<[f64; 3]> = points
-        .iter()
-        .filter(|p| p.iter().all(|c| c.is_finite()) && p[2] > min_z && inside(rings, [p[0], p[1]]))
-        .copied()
-        .collect();
+    let used = over(rings, base_z, points);
     if used.len() < MIN_POINTS {
         return Err(FitError::TooFewPoints);
     }
@@ -633,15 +663,10 @@ pub fn fit_roof_pieces(
             if !accept(&solid) {
                 continue;
             }
-            let mut off: Vec<f64> = roof_heights(&solid, &used)
-                .into_iter()
-                .zip(&used)
-                .filter_map(|(z, p)| z.map(|z| (p[2] - z).abs()))
-                .collect();
+            let off = distances(&solid, &used);
             if off.is_empty() {
                 continue;
             }
-            off.sort_by(f64::total_cmp);
             return Ok(PiecesFit {
                 kind: match &leaves[..] {
                     [one] => Some(one.roof.kind),
