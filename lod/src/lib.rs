@@ -2,17 +2,22 @@
 //! plus a flat, shed, gable, hip or mansard roof. Footprints that are not rectangles
 //! (L, T, U, courtyards) go through a straight skeleton (ADR-016). No kernel,
 //! no UI. Also the component shapes ([`Part`]) and the fit of a roof to
-//! points ([`fit_roof`]).
+//! points ([`fit_roof`]), and roofs of several parts ([`roof_solid_pieces`],
+//! [`fit_roof_pieces`]).
 
 use std::fmt;
 
 mod fit;
+mod fit_pieces;
 mod parts;
+mod pieces;
 mod polygon;
 pub mod semantics;
 
 pub use fit::{FitError, MAX_POINTS, MIN_COVERAGE, MIN_POINTS, RoofFit, SIMPLER_WINS_M, fit_roof};
+pub use fit_pieces::{PiecesFit, fit_roof_pieces};
 pub use parts::{Leaf, Panes, Part, PartError, Section};
+pub use pieces::{RoofPiece, roof_solid_pieces};
 pub use polygon::{roof_solid_polygon, roof_solid_polygon_turned};
 pub use semantics::{Surface, classify, classify_at, lod_of, newell_normal};
 

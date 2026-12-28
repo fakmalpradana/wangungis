@@ -90,14 +90,14 @@ fn crossings<'a>(rings: &'a [Vec<[f64; 2]>], y: f64) -> impl Iterator<Item = f64
 }
 
 /// Even-odd over all rings.
-fn inside(rings: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
+pub(crate) fn inside(rings: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
     crossings(rings, p[1]).filter(|&x| x > p[0]).count() % 2 == 1
 }
 
 /// Share of the 1 m cells with their centre inside the footprint that hold a
 /// point; 1 if there is no such cell (the footprint is then one cell, and the
 /// caller has points in it).
-fn coverage(rings: &[Vec<[f64; 2]>], pts: &[[f64; 3]]) -> f64 {
+pub(crate) fn coverage(rings: &[Vec<[f64; 2]>], pts: &[[f64; 3]]) -> f64 {
     let (mut x0, mut y0, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for p in rings.iter().flatten() {
         x0 = x0.min(p[0]);
@@ -128,9 +128,9 @@ fn coverage(rings: &[Vec<[f64; 2]>], pts: &[[f64; 3]]) -> f64 {
     (held.len() as f64 / cells).min(1.0)
 }
 
-/// `t` (0 at the eave, 1 at the top) of every point under the roof of `solid`,
-/// built with eave 0 and ridge height `ridge`.
-fn roof_t(solid: &Polyhedron, ridge: f64, pts: &[[f64; 3]]) -> Vec<f64> {
+/// Height of the roof faces of `solid` over every point (its nearest face if
+/// rounding left it outside all of them); `None` if there is no roof face.
+pub(crate) fn roof_heights(solid: &Polyhedron, pts: &[[f64; 3]]) -> Vec<Option<f64>> {
     struct Face {
         rings: Vec<Vec<[f64; 2]>>,
         at: [f64; 3],
@@ -173,15 +173,21 @@ fn roof_t(solid: &Polyhedron, ridge: f64, pts: &[[f64; 3]]) -> Vec<f64> {
                     .iter()
                     .min_by(|a, b| edge_dist(a, q).total_cmp(&edge_dist(b, q)))
             });
-            face.map_or(0.0, |f| {
-                let z = f.at[2] - (f.n[0] * (q[0] - f.at[0]) + f.n[1] * (q[1] - f.at[1])) / f.n[2];
-                (z / ridge).clamp(0.0, 1.0)
-            })
+            face.map(|f| f.at[2] - (f.n[0] * (q[0] - f.at[0]) + f.n[1] * (q[1] - f.at[1])) / f.n[2])
         })
         .collect()
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
+/// `t` (0 at the eave, 1 at the top) of every point under the roof of `solid`,
+/// built with eave 0 and ridge height `ridge`.
+fn roof_t(solid: &Polyhedron, ridge: f64, pts: &[[f64; 3]]) -> Vec<f64> {
+    roof_heights(solid, pts)
+        .into_iter()
+        .map(|z| z.map_or(0.0, |z| (z / ridge).clamp(0.0, 1.0)))
+        .collect()
+}
+
+pub(crate) fn median(mut v: Vec<f64>) -> f64 {
     let mid = v.len() / 2;
     *v.select_nth_unstable_by(mid, f64::total_cmp).1
 }

@@ -21,16 +21,16 @@ type P3 = [f64; 3];
 /// holes clockwise, so the interior is on the left of every edge), as one
 /// list of points. A face of the skeleton and a wall use the same point
 /// numbers.
-struct Layout {
-    pts: Vec<V2>,
+pub(crate) struct Layout {
+    pub(crate) pts: Vec<V2>,
     /// The point after `i` in its own ring.
-    next: Vec<usize>,
+    pub(crate) next: Vec<usize>,
     /// `(start, end)` of each ring in `pts`; ring 0 is the outer one.
-    rings: Vec<(usize, usize)>,
+    pub(crate) rings: Vec<(usize, usize)>,
 }
 
 impl Layout {
-    fn ring(&self, r: usize) -> Vec<V2> {
+    pub(crate) fn ring(&self, r: usize) -> Vec<V2> {
         let (s, e) = self.rings[r];
         self.pts[s..e].to_vec()
     }
@@ -49,7 +49,7 @@ fn clean_ring(ring: &[V2]) -> Result<Vec<V2>, RoofError> {
     Ok(pts)
 }
 
-fn layout(rings: &[Vec<V2>]) -> Result<Layout, RoofError> {
+pub(crate) fn layout(rings: &[Vec<V2>]) -> Result<Layout, RoofError> {
     if rings.is_empty() {
         return Err(RoofError::NotSimple);
     }
