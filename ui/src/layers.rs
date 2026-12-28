@@ -196,6 +196,8 @@ impl App {
 
     /// The footprints of an import, as a new layer of the project of `origin`.
     pub(super) fn add_layer(&mut self, job: footprint::Job, origin: ProjectOrigin) {
+        // Its polygons are converted with this CRS.
+        self.crs_editable = false;
         // The file's own CRS stays the file's: its WKT may hold more than its code.
         let code = job.from.epsg();
         let own = (job.source.crs.as_ref()).is_some_and(|c| c.epsg() == code);

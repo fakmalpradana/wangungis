@@ -407,6 +407,12 @@ struct App {
     validation: validate::Check,
     /// The coordinate system window, and the cloud it holds back.
     crs_dialog: Option<crs::CrsDialog>,
+    /// The CRS was set in this session, and since then the project was not saved
+    /// and no data came in: it may still be changed or removed.
+    crs_editable: bool,
+    /// The CRS that came with the import that is the project's first undo step:
+    /// undoing that import takes it out, and redoing puts it back.
+    import_crs: Option<ProjectOrigin>,
     /// The window that asks how a footprint file comes in.
     footprint_dialog: Option<footprint::ImportDialog>,
     /// The window that asks how a DEM comes in.
@@ -581,6 +587,8 @@ impl App {
             export_open: false,
             validation: validate::Check::default(),
             crs_dialog: None,
+            crs_editable: false,
+            import_crs: None,
             footprint_dialog: None,
             dem_dialog: None,
             roof_fit: None,
@@ -628,6 +636,8 @@ impl App {
         self.layers.clear();
         self.renderer.clear_layers();
         self.crs_dialog = None;
+        self.crs_editable = false;
+        self.import_crs = None;
         self.footprint_dialog = None;
         self.dem_dialog = None;
         self.drop_roof_fit();
@@ -813,6 +823,8 @@ impl App {
         };
         match write_atomic(&target, &project.save()) {
             Ok(()) => {
+                // What the file says from now on.
+                self.crs_editable = false;
                 self.notice = kept.map(|k| {
                     let name = k.file_name().unwrap_or_default().to_string_lossy();
                     tf("status.old_format_kept", &[&name])
@@ -965,7 +977,8 @@ impl App {
         if self.project_epsg().is_some() {
             return Fit::Import;
         }
-        let brand_new = self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
+        let brand_new = self.import_undone()
+            || self.source.path.is_none() && !self.unsaved && !self.scene.can_undo();
         let blank = brand_new && self.scene.clouds.is_empty();
         if crs::must_ask(blank, false, queued.restoring) {
             return Fit::Ask;
@@ -1115,8 +1128,8 @@ impl App {
     }
 
     /// Puts a cloud, already in the project's CRS, into the project. One with work in it
-    /// and no origin keeps its coordinates, as Hew's history has no room for a new
-    /// origin under it; the first cloud then sets the frame.
+    /// and no origin keeps its coordinates, so that the work stays beside it; the first
+    /// cloud then sets the frame, which a CRS set later takes as its origin.
     fn place_cloud(&mut self, file: CloudFile, queued: QueuedCloud, notes: ImportNotes) {
         let QueuedCloud {
             source,
@@ -1163,6 +1176,7 @@ impl App {
         if !restoring {
             self.unsaved = true;
             self.autosave_stale = true;
+            self.crs_editable = false;
         }
         let said = if said.is_empty() {
             String::new()
@@ -2241,11 +2255,70 @@ impl App {
     }
 
     fn undo(&mut self) {
+        let had = self.scene.can_undo();
         self.history(|s| s.undo());
+        if !had {
+            return;
+        }
+        let Some(o) = self.import_crs else { return };
+        if self.scene.can_undo() {
+            return;
+        }
+        match self.scene.project().origin {
+            // Clouds and layers were converted to it since: it stays.
+            Some(now) if now == o => {
+                if self.no_other_data() && self.scene.set_origin(None).is_ok() {
+                    self.drop_roof_fit();
+                }
+            }
+            // Something else was undone here: the import is out of the history.
+            _ => self.import_crs = None,
+        }
     }
 
     fn redo(&mut self) {
+        // An import waits for its CRS: the undone one would bring another.
+        if (self.crs_dialog.as_ref()).is_some_and(|d| d.pending.is_some()) {
+            return;
+        }
+        let undone = self.import_undone();
         self.history(|s| s.redo());
+        if undone && self.scene.can_undo() {
+            // Checked when it was set the first time.
+            if let Err(e) = self.scene.set_origin(self.import_crs) {
+                self.error = Some(tf("error.origin_failed", &[&e]));
+            }
+        }
+    }
+
+    /// Nothing but the drawing holds coordinates of the project's CRS.
+    fn no_other_data(&self) -> bool {
+        self.scene.clouds.is_empty()
+            && self.clouds_missing.is_empty()
+            && self.layers.is_empty()
+            && self.cloud_import.is_none()
+            && self.cloud_queue.is_empty()
+    }
+
+    /// The first import is undone, its CRS with it, and nothing was done since: the
+    /// project is as empty as a new one, but redo can bring the import back.
+    fn import_undone(&self) -> bool {
+        self.import_crs.is_some()
+            && self.scene.project().origin.is_none()
+            && !self.scene.can_undo()
+            && self.scene.can_redo()
+    }
+
+    /// Before the project takes another CRS than an undone import's: redo would bring
+    /// the import back at the wrong place, so its history goes.
+    fn forget_undone_import(&mut self) {
+        if self.import_undone() {
+            let queue = std::mem::take(&mut self.cloud_queue);
+            self.adopt(empty_scene());
+            self.cloud_queue = queue;
+            self.unsaved = true;
+        }
+        self.import_crs = None;
     }
 
     fn history(
@@ -3893,9 +3966,8 @@ impl App {
 
     /// Nothing in the project yet: no file, no edit, no cloud read or coming.
     fn blank_project(&self) -> bool {
-        self.source.path.is_none()
-            && !self.unsaved
-            && !self.scene.can_undo()
+        (self.import_undone()
+            || self.source.path.is_none() && !self.unsaved && !self.scene.can_undo())
             && self.scene.clouds.is_empty()
             && self.layers.is_empty()
             && self.cloud_import.is_none()
@@ -3908,20 +3980,94 @@ impl App {
             && self.dem_dialog.is_none()
     }
 
-    /// The File menu's coordinate system window.
-    // ponytail: the CRS is set only on a blank project. Ceiling: geolocating work that
-    // exists needs an origin write outside Hew's undo history (see `place_cloud`).
+    /// The File menu's coordinate system window: to set the CRS of a project that has
+    /// none, to change or remove one set this way since, else to show it.
     fn open_crs_dialog(&mut self) {
         // One window at a time: it may hold a cloud.
         if self.crs_dialog.is_some() || self.footprint_dialog.is_some() || self.dem_dialog.is_some()
         {
             return;
         }
-        self.crs_dialog = Some(match self.scene.project().origin {
-            Some(o) => crs::CrsDialog::show_only(Some(o)),
-            None if self.blank_project() => crs::CrsDialog::edit(crs::Prefill::blank(), None),
-            None => crs::CrsDialog::show_only(None),
+        self.crs_dialog = Some(self.crs_dialog_now());
+    }
+
+    /// The coordinate system window as the project stands.
+    fn crs_dialog_now(&self) -> crs::CrsDialog {
+        let origin = self.scene.project().origin;
+        if let Some(o) = origin
+            && !self.crs_editable
+        {
+            return crs::CrsDialog::telling(crs::Kind::Show(o));
+        }
+        // A cloud on its way was reprojected to what the project says now.
+        // One that waits for this window has not been, and will be.
+        if self.cloud_import.is_some() {
+            return crs::CrsDialog::telling(crs::Kind::Refuse("crs.wait_cloud"));
+        }
+        let clouds = &self.scene.clouds;
+        // Clouds keep the coordinates they came with: the zero point is theirs, and
+        // so is the CRS, or reopening would move them.
+        // ponytail: a cloud whose CRS has no EPSG code says no CRS here. Ceiling: a
+        // different one chosen moves it when it is read again.
+        if !self.clouds_missing.is_empty() {
+            return crs::CrsDialog::telling(crs::Kind::Refuse("crs.cloud_missing"));
+        }
+        // A cloud in another CRS than the first was converted to the first's.
+        let required = clouds.clouds().iter().find_map(|c| c.info.epsg);
+        let fixed = (!clouds.is_empty()).then(|| {
+            let at = origin.map_or(clouds.frame, |o| o.origin);
+            [at[0], at[1]]
         });
+        let mut start = crs::Prefill::blank();
+        if let Some(o) = origin {
+            start.a = o.origin[0].to_string();
+            start.b = o.origin[1].to_string();
+        }
+        start.selected = required.or(origin.map(|o| o.epsg));
+        let mut dialog = crs::CrsDialog::edit(start, None);
+        dialog.fixed = fixed;
+        dialog.required = required;
+        dialog.removable = origin.is_some();
+        dialog.keeps_model = fixed.is_some()
+            || self.scene.can_undo()
+            || self.source.path.is_some()
+            || !self.layers.is_empty()
+            || self.stats.values().any(|s| s.objects > 0);
+        dialog
+    }
+
+    /// The window stays open while the user works: whether the project may still take
+    /// what it answers. If not, the window now says how things stand.
+    fn crs_answer_holds(&mut self, d: &crs::CrsDialog) -> bool {
+        // One that holds an import keeps others out until it is answered.
+        if d.pending.is_some() {
+            return true;
+        }
+        let now = self.crs_dialog_now();
+        let holds = matches!(now.kind, crs::Kind::Edit)
+            && now.fixed == d.fixed
+            && now.required == d.required;
+        if !holds {
+            self.crs_dialog = Some(now);
+            // What waited for the answer waits no more.
+            self.next_cloud_import();
+        }
+        holds
+    }
+
+    /// Puts `origin` on the project, where it stands. `false`: refused and reported.
+    fn set_crs(&mut self, origin: Option<ProjectOrigin>) -> bool {
+        if let Err(e) = self.scene.set_origin(origin) {
+            self.error = Some(tf("error.origin_failed", &[&e]));
+            return false;
+        }
+        // Both were made with the origin before.
+        self.drop_pull();
+        self.drop_roof_fit();
+        self.crs_editable = true;
+        self.unsaved = true;
+        self.autosave_stale = true;
+        true
     }
 
     /// Reads a footprint file and opens the window that asks how it comes in.
@@ -4039,6 +4185,7 @@ impl App {
             Ok(report) => {
                 self.error = None;
                 if report.triangles > 0 {
+                    self.crs_editable = false;
                     self.sync_edits();
                     self.fit_pending = true;
                 }
@@ -4077,7 +4224,7 @@ impl App {
         if let Some(origin) = self.scene.project().origin {
             self.place_footprints(job, origin);
         } else if !self.blank_project() {
-            // Work but no origin: Hew's history has no room for one under it.
+            // Work but no origin: the user says where it lies, not the file.
             self.error = Some(tf("footprint.crs_needs_origin", &[&job.name]));
         } else if let Some((min, max)) = job.bbox() {
             self.crs_dialog = Some(crs::CrsDialog::edit(
@@ -4111,6 +4258,7 @@ impl App {
                     .filter(|(i, d)| **d && !report.failed.iter().any(|(f, _)| f == i))
                     .count();
                 if report.added > 0 {
+                    self.crs_editable = false;
                     self.sync_edits();
                     self.fit_pending = true;
                 }
@@ -4254,32 +4402,42 @@ impl App {
         }
     }
 
-    /// Starts the project over on `origin`, then imports the cloud that waited,
-    /// reprojected to it.
+    /// Sets `origin` on the project, then imports what waited, reprojected to it.
     fn accept_crs(&mut self, mut d: crs::CrsDialog, origin: ProjectOrigin) {
-        match Project::new(Some(origin)) {
-            Ok(project) => {
-                let queue = std::mem::take(&mut self.cloud_queue);
-                self.adopt(Scene::new(project));
-                self.cloud_queue = queue;
-                self.unsaved = true;
-                self.autosave_stale = true;
-                match d.pending.take() {
-                    Some(crs::Pending::Cloud(b)) => {
-                        let (header, queued) = *b;
-                        self.start_import(queued, header);
-                    }
-                    Some(crs::Pending::Footprints(job)) => self.place_footprints(*job, origin),
-                    Some(crs::Pending::Dem(job)) => self.place_dem(&job, origin),
-                    None => {}
-                }
-                self.next_cloud_import();
-            }
-            Err(e) => {
-                self.error = Some(tf("error.origin_failed", &[&format!("{e:?}")]));
-                self.crs_dialog = Some(d);
-            }
+        if !self.crs_answer_holds(&d) {
+            return;
         }
+        self.forget_undone_import();
+        let first = !self.scene.can_undo();
+        if !self.set_crs(Some(origin)) {
+            self.crs_dialog = Some(d);
+            return;
+        }
+        match d.pending.take() {
+            Some(crs::Pending::Cloud(b)) => {
+                let (header, queued) = *b;
+                self.start_import(queued, header);
+            }
+            Some(crs::Pending::Footprints(job)) => {
+                self.place_footprints(*job, origin);
+                self.import_crs = (first && self.scene.can_undo()).then_some(origin);
+            }
+            Some(crs::Pending::Dem(job)) => {
+                self.place_dem(&job, origin);
+                self.import_crs = (first && self.scene.can_undo()).then_some(origin);
+            }
+            None => {}
+        }
+        self.next_cloud_import();
+    }
+
+    /// The window's "remove" button.
+    fn remove_crs(&mut self, d: &crs::CrsDialog) {
+        if !self.crs_answer_holds(d) {
+            return;
+        }
+        self.set_crs(None);
+        self.next_cloud_import();
     }
 
     /// The coordinate system window, and what it decided.
@@ -4289,8 +4447,9 @@ impl App {
         };
         match d.show(ctx) {
             crs::Answer::Open => self.crs_dialog = Some(d),
-            crs::Answer::Close => {}
+            crs::Answer::Close => self.next_cloud_import(),
             crs::Answer::Accept(origin) => self.accept_crs(d, origin),
+            crs::Answer::Remove => self.remove_crs(&d),
             crs::Answer::Cancel => self.cancel_crs(&d),
         }
     }

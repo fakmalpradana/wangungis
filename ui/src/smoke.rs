@@ -3595,45 +3595,322 @@ fn the_crs_dialog_sets_the_origin_of_a_new_project() {
     assert!(d.text.contains(&want), "{want} not in {}", d.text);
     assert!(d.text.contains("°, "), "{}", d.text);
 
-    // Once set, the window only shows.
+    // Until it is saved, the window can still change it; then it only shows.
     d.app.open_crs_dialog();
     assert!(matches!(
         d.app.crs_dialog.as_ref().map(|c| &c.kind),
-        Some(crs::Kind::Show(Some(_)))
+        Some(crs::Kind::Edit)
     ));
+    d.app.crs_dialog = None;
+    let dir = temp_dir("crs-new");
+    d.app.save_to(&dir.join("kota.hew"));
+    assert_eq!(d.app.error, None);
+    assert!(shows_only(&mut d));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Without an origin the readout is local metres, and a project with work in it
-/// cannot be given a CRS in this version.
+/// Whether the coordinate system window, opened now, only shows.
+fn shows_only(d: &mut Driver) -> bool {
+    d.app.open_crs_dialog();
+    let dialog = d.app.crs_dialog.take().expect("the window opened");
+    matches!(dialog.kind, crs::Kind::Show(_))
+}
+
+/// Opens the window, chooses `epsg` with `e`, `n` and says OK.
+fn give_crs(d: &mut Driver, epsg: u32, e: &str, n: &str) {
+    d.app.open_crs_dialog();
+    let dialog = d.app.crs_dialog.as_mut().expect("the window opened");
+    assert!(matches!(dialog.kind, crs::Kind::Edit));
+    dialog.set_query(&epsg.to_string());
+    dialog.mode = crs::Mode::EastNorth;
+    dialog.a = e.into();
+    dialog.b = n.into();
+    d.app.crs_ok();
+    assert!(d.app.crs_dialog.is_none(), "refused");
+    d.frame(vec![]);
+}
+
+/// The vertices of tile (0, 0), project-local.
+fn points(d: &Driver) -> Vec<[f64; 3]> {
+    let doc = &d.app.scene.project().tiles[&TileKey::ORIGIN];
+    doc.top_level_nodes()
+        .into_iter()
+        .flat_map(|n| wangungis_scene::project::node_points(doc, n))
+        .map(|p| [p.x, p.y, p.z])
+        .collect()
+}
+
+/// Without an origin the readout is local metres. A project with work in it takes a
+/// CRS from the menu: nothing moves, the status bar reads world coordinates, and the
+/// window changes or removes it.
 #[test]
-fn a_project_with_work_only_shows_that_it_has_no_crs() {
+fn a_project_with_work_takes_a_crs_and_nothing_moves() {
     use egui::Key as K;
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut d) = Driver::start() else { return };
+    draw_a_box(&mut d);
+    let was = points(&d);
+    d.app.unsaved = false;
+    d.letter(K::Space, " ");
+    d.hover([2.0, 2.0, 0.0]);
+    d.frame(vec![]);
     d.letter(K::R, "r");
-    d.click([2.0, 2.0, 0.0]);
-    d.hover([3.0, 3.0, 0.0]);
-    d.value("5;4");
     d.hover([2.0, 2.0, 0.0]);
     d.frame(vec![]);
     assert!(d.text.contains("x 2.000  y 2.000  z 0.000"), "{}", d.text);
+
     d.app.open_crs_dialog();
     // A window is laid out on its first frame and drawn on the next.
     d.frame(vec![]);
     d.frame(vec![]);
-    assert!(d.text.contains(t("crs.locked_new_only")), "{}", d.text);
-    assert!(matches!(
-        d.app.crs_dialog.as_ref().map(|c| &c.kind),
-        Some(crs::Kind::Show(None))
-    ));
-    // Valid-looking fields change nothing on a window that only shows.
-    let dialog = d.app.crs_dialog.as_mut().unwrap();
-    dialog.selected = Some(32749);
-    dialog.a = "434000".into();
-    dialog.b = "9138000".into();
-    assert!(dialog.resolve().is_err());
-    d.app.crs_ok();
+    assert!(d.text.contains(t("crs.keeps_model")), "{}", d.text);
+    assert!(!d.text.contains(t("crs.remove")), "nothing to remove yet");
+    d.app.crs_dialog = None;
+
+    give_crs(&mut d, 32749, "434000", "9138000");
+    let origin = d.app.scene.project().origin.expect("set");
+    assert_eq!(
+        (origin.epsg, origin.origin),
+        (32749, [434_000.0, 9_138_000.0, 0.0])
+    );
+    assert_eq!(points(&d), was, "nothing moved");
+    assert!(d.app.unsaved);
+    d.hover([2.0, 2.0, 0.0]);
+    d.frame(vec![]);
+    let want = "E 434002.000  N 9138002.000  Z 0.000";
+    assert!(d.text.contains(want), "{}", d.text);
+
+    // Change: the window starts with what is set.
+    d.app.open_crs_dialog();
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.text.contains(t("crs.remove")), "{}", d.text);
+    let dialog = d.app.crs_dialog.take().unwrap();
+    assert_eq!(
+        (dialog.selected, dialog.a.as_str()),
+        (Some(32749), "434000")
+    );
+    give_crs(&mut d, 32748, "710000", "9316000");
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32748);
+
+    // Remove, and set again.
+    d.app.open_crs_dialog();
+    d.frame(vec![]);
+    press_button(&mut d, t("crs.remove"));
+    assert!(d.app.crs_dialog.is_none());
     assert_eq!(d.app.scene.project().origin, None);
+    assert!(d.text.contains(t("status.no_origin")), "{}", d.text);
+    give_crs(&mut d, 32749, "434000", "9138000");
+
+    // Undo and redo go on as before, and neither touches the CRS.
+    d.app.undo();
+    d.app.undo();
+    assert_eq!(d.counts(), (0, 0));
+    assert_eq!(d.app.scene.project().origin, Some(origin));
+    d.app.redo();
+    d.app.redo();
+    assert_eq!(points(&d), was);
+}
+
+/// Saving closes the window to changes, and so does opening a file that has a CRS.
+/// Autosave does not, and what it keeps has the CRS.
+#[test]
+fn a_saved_crs_is_only_shown() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("crs-saved");
+    let auto = dir.join("data").join("autosave.bin");
+    d.app.autosave = Some(auto.clone());
+    draw_a_box(&mut d);
+    give_crs(&mut d, 32749, "434000", "9138000");
+    let origin = d.app.scene.project().origin;
+    d.time += AUTOSAVE_S;
+    d.frame(vec![]);
+    assert!(auto.exists());
+    assert!(!shows_only(&mut d), "an autosave is no save");
+
+    let mut next = Driver::start().expect("a GPU, as before");
+    next.app.autosave = Some(auto.clone());
+    next.app.recovery = true;
+    next.app.recover();
+    assert_eq!(next.app.scene.project().origin, origin);
+    assert!(shows_only(&mut next));
+
+    let file = dir.join("kota.hew");
+    d.app.save_to(&file);
+    assert_eq!(d.app.error, None);
+    assert!(shows_only(&mut d));
+    d.app.new_project();
+    d.app.open_path(&file);
+    assert_eq!(d.app.scene.project().origin, origin);
+    assert!(shows_only(&mut d));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Once data has come in with the CRS, it is only shown: buildings, a layer, a DEM.
+#[test]
+fn an_import_after_the_crs_closes_it() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("crs-import");
+    let footprints = dir.join("bangunan.geojson");
+    write_geojson(&footprints);
+    let dem = dir.join("medan.tif");
+    write_utm_dem(&dem, Some((3072, 32749)));
+    for what in ["solids", "layer", "dem"] {
+        d.app.new_project();
+        draw_a_box(&mut d);
+        // Refused before the CRS is there.
+        if what == "dem" {
+            pick_dem(&mut d, &dem);
+            d.app.dem_ok();
+        } else {
+            pick_footprints(&mut d, &footprints);
+            d.app.footprint_ok();
+        }
+        let e = d.app.error.clone().unwrap_or_default();
+        assert!(e.contains("Sistem koordinat proyek"), "{what}: {e}");
+        give_crs(&mut d, 32749, "434000", "9138000");
+        assert!(!shows_only(&mut d), "{what}: nothing came in yet");
+        match what {
+            "dem" => {
+                pick_dem(&mut d, &dem);
+                d.app.dem_ok();
+            }
+            _ => {
+                pick_footprints(&mut d, &footprints);
+                let dialog = d.app.footprint_dialog.as_mut().unwrap();
+                if what == "layer" {
+                    dialog.layer = true;
+                }
+                d.app.footprint_ok();
+            }
+        }
+        assert_eq!(d.app.error, None, "{what}");
+        assert!(shows_only(&mut d), "{what}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Clouds in a project without a CRS kept their coordinates, so they say where the zero
+/// point lies: only the CRS is chosen, theirs, and nothing moves, also after reopening.
+#[test]
+fn a_crs_over_point_clouds_takes_their_zero_point() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("crs-cloud");
+    d.app.cache_dir = Some(dir.join("cache"));
+    // With a CRS in the LAS, and without one.
+    for (name, wkt) in [("utm", Some(32748)), ("bare", None)] {
+        d.app.new_project();
+        draw_a_box(&mut d);
+        let source = dir.join(format!("{name}.las"));
+        write_roof_las(&source, wkt);
+        d.app.import_cloud(source);
+        // Still being read: nothing to choose yet.
+        d.app.open_crs_dialog();
+        d.frame(vec![]);
+        d.frame(vec![]);
+        assert!(d.text.contains(t("crs.wait_cloud")), "{}", d.text);
+        d.app.crs_dialog = None;
+        settle_clouds(&mut d);
+        assert_eq!(d.app.error, None, "{name}");
+        let frame = d.app.scene.clouds.frame;
+        assert_eq!(frame, [710_020.0, 9_316_020.0, 0.0]);
+        let was = d.app.scene.clouds.bounds().expect("points");
+
+        d.app.open_crs_dialog();
+        d.frame(vec![]);
+        d.frame(vec![]);
+        assert!(d.text.contains(t("crs.origin_from_clouds")), "{}", d.text);
+        let dialog = d.app.crs_dialog.as_mut().unwrap();
+        assert_eq!(dialog.fixed, Some([frame[0], frame[1]]));
+        assert_eq!(dialog.selected, wkt);
+        // Fields typed all the same change nothing.
+        dialog.a = "1".into();
+        dialog.b = "2".into();
+        if wkt.is_some() {
+            dialog.set_query("32749");
+            assert!(dialog.resolve().is_err(), "another CRS would move them");
+            d.frame(vec![]);
+            assert!(
+                d.text.contains(&tf("crs.err_cloud", &[&32748])),
+                "{}",
+                d.text
+            );
+        }
+        d.app.crs_dialog.as_mut().unwrap().set_query("32748");
+        d.app.crs_ok();
+        d.frame(vec![]);
+        let origin = d.app.scene.project().origin.expect("set");
+        assert_eq!((origin.epsg, origin.origin), (32748, frame));
+        assert_eq!(d.app.scene.clouds.bounds(), Some(was), "{name}");
+
+        let project = dir.join(format!("{name}.hew"));
+        d.app.save_to(&project);
+        assert_eq!(d.app.error, None);
+        d.app.new_project();
+        d.app.open_path(&project);
+        settle_clouds(&mut d);
+        assert_eq!(d.app.error, None);
+        assert_eq!(d.app.scene.project().origin, Some(origin));
+        assert_eq!(d.app.scene.clouds.frame, frame);
+        assert_eq!(d.app.scene.clouds.bounds(), Some(was), "{name}: reopened");
+    }
+    // A cloud that comes while the window is open waits for it, then takes its CRS.
+    d.app.new_project();
+    draw_a_box(&mut d);
+    d.app.open_crs_dialog();
+    d.app.import_cloud(dir.join("utm.las"));
+    assert!(d.app.cloud_import.is_none() && d.app.cloud_queue.len() == 1);
+    let dialog = d.app.crs_dialog.as_mut().unwrap();
+    dialog.set_query("32749");
+    dialog.mode = crs::Mode::EastNorth;
+    dialog.a = "100000".into();
+    dialog.b = "9316000".into();
+    d.app.crs_ok();
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert_eq!(d.app.scene.project().origin.unwrap().epsg, 32749);
+    assert_eq!(d.app.scene.clouds.clouds()[0].info.epsg, Some(32749));
+
+    // A window answered after something came in that it does not know of.
+    d.app.new_project();
+    draw_a_box(&mut d);
+    d.app.import_cloud(dir.join("bare.las"));
+    settle_clouds(&mut d);
+    d.app.open_crs_dialog();
+    let mut early = d.app.crs_dialog.take().unwrap();
+    early.set_query("32748");
+    let asked = early.resolve().unwrap();
+    d.app.import_cloud(dir.join("utm.las"));
+    settle_clouds(&mut d);
+    d.app.accept_crs(early, asked);
+    assert_eq!(d.app.scene.project().origin, None, "the window was stale");
+    let now = d.app.crs_dialog.take().expect("as things stand now");
+    assert_eq!(now.required, Some(32748));
+    // A cloud whose file is gone does not say what it is in.
+    let project = dir.join("hilang.hew");
+    d.app.save_to(&project);
+    std::fs::remove_file(dir.join("bare.las")).unwrap();
+    d.app.open_path(&project);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.clouds_missing.len(), 1);
+    d.app.open_crs_dialog();
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(d.text.contains(t("crs.cloud_missing")), "{}", d.text);
+
+    // A cloud that comes in after the CRS closes it.
+    d.app.new_project();
+    draw_a_box(&mut d);
+    give_crs(&mut d, 32748, "710000", "9316000");
+    let source = dir.join("utm.las");
+    d.app.import_cloud(source);
+    settle_clouds(&mut d);
+    assert_eq!(d.app.error, None);
+    assert!(shows_only(&mut d));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A first LAS no longer makes the origin silently: it asks, holding the cloud.
@@ -4172,6 +4449,12 @@ fn geojson_footprints_into_a_blank_project() {
     d.app.redo();
     d.frame(vec![]);
     assert_eq!(solids(&d), 3);
+    // The buildings were placed with it: it only shows.
+    d.app.new_project();
+    pick_footprints(&mut d, &dir.join("bangunan.geojson"));
+    d.app.footprint_ok();
+    d.app.crs_ok();
+    assert!(shows_only(&mut d));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -4375,6 +4658,91 @@ fn dxf_footprints_in_millimeters() {
     let (lo, hi) = d.app.bounds().unwrap();
     assert!((hi[0] - lo[0] - 20.0).abs() <= 1e-3, "{lo:?} {hi:?}");
     assert!((hi[1] - lo[1] - 10.0).abs() <= 1e-3, "{lo:?} {hi:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The CRS of a first import goes with its undo and comes back with its redo. A CRS
+/// that was there before stays, and so does one that other data was converted to.
+#[test]
+fn undoing_the_first_import_takes_its_crs_out() {
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("fp-undo-crs");
+    let file = dir.join("bangunan.geojson");
+    write_geojson(&file);
+    let import = |d: &mut Driver| {
+        pick_footprints(d, &file);
+        d.app.footprint_ok();
+    };
+    let origin = |d: &Driver| d.app.scene.project().origin;
+
+    import(&mut d);
+    d.app.crs_ok();
+    assert_eq!(d.app.error, None);
+    let (first, made) = (origin(&d).expect("from the file"), solids(&d));
+    assert!(made > 0);
+    d.app.undo();
+    assert_eq!((origin(&d), solids(&d)), (None, 0));
+    // One undo too many changes nothing.
+    d.app.undo();
+    d.app.redo();
+    assert_eq!((origin(&d), solids(&d)), (Some(first), made));
+    d.app.undo();
+    // As empty as a new project: the next import asks again, and brings its own CRS.
+    // The undone one cannot come back into it.
+    import(&mut d);
+    let mut dialog = d.app.crs_dialog.take().expect("asks for the CRS");
+    dialog.a = "430000".into();
+    dialog.b = "9137000".into();
+    dialog.mode = crs::Mode::EastNorth;
+    d.app.crs_dialog = Some(dialog);
+    d.app.crs_ok();
+    let second = origin(&d).expect("from the window");
+    assert_ne!(second, first);
+    assert_eq!(solids(&d), made);
+    assert!(!d.app.scene.can_redo());
+
+    // Also after a save. While the window asks, redo waits; cancelled, it works.
+    d.app.save_to(&dir.join("kota.hew"));
+    d.app.undo();
+    import(&mut d);
+    d.app.redo();
+    assert_eq!((origin(&d), solids(&d)), (None, 0));
+    let asking = d.app.crs_dialog.take().expect("asks for the CRS");
+    d.app.cancel_crs(&asking);
+    d.app.redo();
+    assert_eq!((origin(&d), solids(&d)), (Some(second), made));
+
+    // Work after the undo takes the place of the import: redo brings no CRS.
+    d.app.undo();
+    draw_a_box(&mut d);
+    while d.app.scene.can_undo() {
+        d.app.undo();
+    }
+    while d.app.scene.can_redo() {
+        d.app.redo();
+    }
+    assert_eq!(origin(&d), None);
+
+    // Set in the window first: it is the project's own.
+    d.app.new_project();
+    give_crs(&mut d, 32749, "430000", "9137000");
+    let own = origin(&d);
+    import(&mut d);
+    assert_eq!(solids(&d), made);
+    d.app.undo();
+    assert_eq!((origin(&d), solids(&d)), (own, 0));
+
+    // A layer that came in later was converted to the CRS of the first import.
+    d.app.new_project();
+    import(&mut d);
+    d.app.crs_ok();
+    pick_footprints(&mut d, &file);
+    d.app.footprint_dialog.as_mut().unwrap().layer = true;
+    d.app.footprint_ok();
+    assert_eq!(d.app.layers.len(), 1);
+    d.app.undo();
+    assert_eq!((origin(&d), solids(&d)), (Some(first), 0));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -6605,8 +6973,11 @@ fn a_roof_from_points_through_the_panel() {
     d.app.fit_roof_from_dsm(&dsm);
     settle_roof_fit(&mut d);
     d.frame(vec![]);
+    // Heights placed with the CRS close it to changes.
+    d.app.crs_editable = true;
     press(&mut d, "rooffit.apply");
     assert_eq!(d.app.error, None);
+    assert!(!d.app.crs_editable);
     let (lo, hi) = z_span(&d);
     assert!(lo.abs() < 1e-9 && (hi - 8.0).abs() < 0.05, "{lo} {hi}");
 

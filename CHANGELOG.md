@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- **File > Project coordinate system** now also works on a project that already holds drawings and has no CRS: nothing moves, and the CRS can be changed or removed until the project is saved or data is imported.
 - **Tag colours**: each tag in the Tags panel has a colour, and **View menu > Color by tag** shows the model in them; groups and components pass their colour to what is inside. Materials and exports do not change.
 - While you Push/Pull, the result is drawn as a solid, pushed-in recesses and cut-through holes included; before, only its outline showed. On very large models a slow drag falls back to the outline.
 - **Help > Shortcuts**: change the key of any tool or menu command (a letter, Space or F1 to F12, alone or with Shift, Cmd/Ctrl or both). A taken key is offered for replacement, a row can be cleared or set back, and only the differences from the defaults are kept in `~/.wangungis/shortcuts.json`. Menus and toolbar buttons show the key in use.
