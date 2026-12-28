@@ -95,4 +95,11 @@ Menurut dokumentasi 3D BAG ([CityJSON](https://docs.3dbag.nl/en/delivery/cityjso
 - Sebagian atribut kosong (`null`) atau berupa daftar.
 - Sebagian bangunan memang tidak lolos val3dity; kode galatnya ada di atribut `b3_val3dity_lod22`.
 - Lisensi CC BY 4.0, wajib menyebut sumber dan perubahan.
-- Versi CityJSON, kisi titik, dan ukuran tile tidak disebut. Belum ada tile asli yang diuji.
+
+Satu tile diperiksa dengan izin pemilik (`9-444-728`, edisi v20250903, diunduh 2026-12-28; tidak disimpan di repo):
+
+- CityJSON 2.0, 15,8 MB (2,3 MB terkompres), kisi 1 mm, `EPSG:7415`, sekitar 1 km × 1 km.
+- 3.028 `Building` (LOD 0 `MultiSurface`) dan 3.029 `BuildingPart` (solid LOD 1.2, 1.3, dan 2.2). Satu bangunan punya dua bagian. Semua solid hanya punya satu cangkang.
+- 62 atribut bangunan: angka, teks, benar/salah, dan kosong; tidak ada daftar atau objek. Atribut permukaan ada pada `RoofSurface` dan `WallSurface`.
+- Kernel Hew menerima semua LOD 1.2 dan 1.3, dan 3.009 dari 3.029 LOD 2.2. Dua puluh sisanya ditolak: face tidak datar, face degenerate, atau tepi dipakai lebih dari dua face. Dua yang terakhir tidak bisa ditolong dengan membagi face, jadi disimpan sebagai data mentah.
+- Pembacaan dan pemasukan ke kernel, tanpa atribut dan tanpa menggambar: di bawah 1 detik.

@@ -73,7 +73,7 @@ Atap bangunan sesuai dengan titiknya, data kota dari luar bisa dibuka dan disimp
 |---|---|
 | `Building` dan `BuildingPart` | Satu grup per `BuildingPart`, di dalam grup `Building`. `Building` tanpa bagian menjadi satu grup; `Building` yang punya geometri sendiri dan juga bagian menjadi grup dengan solid dan grup di dalamnya |
 | `Solid` LOD 1.x, 2.x, 3.x | Solid dengan nama LOD aslinya |
-| LOD 0, serta `MultiSurface`, `CompositeSurface`, dan solid tidak tertutup pada LOD lain | Data mentah milik bangunan: disimpan dan diekspor kembali, tidak digambar |
+| LOD 0, serta `MultiSurface`, `CompositeSurface`, dan solid yang ditolak kernel (tidak tertutup atau face-nya degenerate) pada LOD lain | Data mentah milik bangunan: disimpan dan diekspor kembali, tidak digambar |
 | Atribut, termasuk kosong, daftar, dan objek | Atribut dengan jenis yang sama |
 | Jenis permukaan dan atributnya | Atribut per face |
 | `BuildingPart` tanpa solid yang bisa digambar, di bangunan yang punya solid | Data mentah milik `Building` |
@@ -92,7 +92,7 @@ Atap bangunan sesuai dengan titiknya, data kota dari luar bisa dibuka dan disimp
   - Data mentah tidak pernah dihapus dari proyek selama bangunannya ada. Jadi undo cukup mengembalikan bentuk, dan ekspor kembali lengkap.
   - LOD lain dari bangunan yang sama tidak ikut berubah, sama seperti bangunan buatan sendiri sekarang.
 - **Yang disimpan.** `wangungis.lod_name`, `wangungis.cj_face` (jenis permukaan, atributnya, dan nomor kelompok, per face), `wangungis.cj_print` (sidik bentuk solid, dan daftar isi pada grup), dan `wangungis.cj_raw` (data mentah sebagai JSON, dalam meter lokal proyek). Membuka proyek seperti ini di v0.4.0 diperiksa sebelum PR 6 di-merge; hasilnya ditulis di `CHANGELOG.md`.
-- **Berkas dari luar tidak dipercaya.** Batas awal: 1 GB per berkas, 10 juta titik, 200.000 objek, dan kedalaman JSON 128; ditinjau setelah tile 3D BAG diperiksa. Angka ini, indeks di luar daftar, angka yang tidak finite, dan induk yang melingkar diperiksa sebelum apa pun dibuat. Berkas yang rusak ditolak utuh dengan pesan; proyek tidak berubah.
+- **Berkas dari luar tidak dipercaya.** Batas awal: 1 GB per berkas, 10 juta titik, 200.000 objek, dan kedalaman JSON 128; jauh di atas tile yang diperiksa. Angka ini, indeks di luar daftar, angka yang tidak finite, dan induk yang melingkar diperiksa sebelum apa pun dibuat. Berkas yang rusak ditolak utuh dengan pesan; proyek tidak berubah.
 - Tanpa dependensi baru: `serde_json` sudah ada.
 
 ### Selesai bila
@@ -100,7 +100,7 @@ Atap bangunan sesuai dengan titiknya, data kota dari luar bisa dibuka dan disimp
 - Bangunan yang disunting lalu di-undo diekspor sama seperti sebelum disunting. Bangunan yang disunting tidak pernah diekspor bersama data mentah lamanya.
 - 10.000 berkas acak dan rusak: tidak pernah panik dan tidak pernah mengubah proyek setengah jalan.
 - Fixture kecil buatan sendiri dengan susunan 3D BAG ada di CI. Tile aslinya tidak disimpan di repo.
-- Satu tile terbuka dan tampil dalam 10 detik di M4 (angka sementara; ditetapkan setelah satu tile diperiksa, sebelum PR 5).
+- Satu tile terbuka dan tampil dalam 10 detik di M4 (tile yang diperiksa: 3.028 bangunan, 9.087 solid, 15,8 MB).
 
 ## 3. Memasang CRS pada proyek yang sudah berisi (GH 60)
 
@@ -159,7 +159,7 @@ PR 2 dan 3 bergantung pada PR 1; PR 6 dan 7 pada PR sebelumnya. PR 4 dan 8 berdi
 |---|---|
 | Kode solid atap adalah kode geometri baru yang rumit | Test acak dengan volume pembanding, pemeriksa yang ada, val3dity dua kota, dan cara lama sebagai cadangan |
 | Denda dan ambang cocok untuk dua kota ini saja | Keduanya berbeda jenis data; angkanya ditulis di `SPEC.md` dan ditinjau bila ada kota ketiga |
-| Tile 3D BAG tidak sesuai dokumentasinya | Diperiksa dengan satu tile asli sebelum PR 5 |
+| Tile 3D BAG lain berbeda dari yang diperiksa | Yang tidak dikenal dilewati dan dilaporkan; berkas acak dan rusak diuji |
 | Nama LOD mengubah banyak kode LOD | Dikerjakan di satu PR; proyek tanpa `lod_name` harus menghasilkan ekspor yang sama byte demi byte |
 
 ## Keputusan yang diminta
