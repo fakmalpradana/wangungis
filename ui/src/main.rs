@@ -419,6 +419,8 @@ struct App {
     dem_dialog: Option<dem::ImportDialog>,
     /// The roof being fitted to points, or fitted and waiting for Apply.
     roof_fit: Option<roof::State>,
+    /// "From points" fits one roof, not several parts. Not saved.
+    roof_one: bool,
     /// The status bar's way from project-local points to coordinates.
     readout: Option<crs::Readout>,
     /// The import under way, and those waiting for it.
@@ -592,6 +594,7 @@ impl App {
             footprint_dialog: None,
             dem_dialog: None,
             roof_fit: None,
+            roof_one: false,
             readout: None,
             cloud_import: None,
             cloud_queue: Vec::new(),

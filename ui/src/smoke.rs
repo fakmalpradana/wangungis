@@ -6739,6 +6739,18 @@ const HOUSE: [f64; 2] = [710_010.0, 9_316_010.0];
 
 /// Ground all around and the gable roof over the house, points 0.25 m apart.
 fn write_house_las(path: &std::path::Path) {
+    write_points_las(path, [64, 48], |x, y| {
+        ((0.0..12.0).contains(&x) && (0.0..8.0).contains(&y)).then(|| gable(y))
+    });
+}
+
+/// Points 0.25 m apart from 4 m before [`HOUSE`] to `end` steps east and north
+/// of it: the roof where `height` gives one, else ground.
+fn write_points_las(
+    path: &std::path::Path,
+    end: [i32; 2],
+    height: impl Fn(f64, f64) -> Option<f64>,
+) {
     use las::{Builder, Point, Writer, point::Format};
     let mut b = Builder::from((1, 4));
     b.point_format = Format::new(6).unwrap();
@@ -6756,16 +6768,17 @@ fn write_house_las(path: &std::path::Path) {
         .set_wkt_crs(b"PROJCS[\"uji\",AUTHORITY[\"EPSG\",\"32748\"]]".to_vec())
         .unwrap();
     let mut w = Writer::from_path(path, header).unwrap();
-    for j in -16..48 {
-        for i in -16..64 {
+    for j in -16..end[1] {
+        for i in -16..end[0] {
             let (x, y) = (f64::from(i) * 0.25 + 0.1, f64::from(j) * 0.25 + 0.1);
-            let roof = (0.0..12.0).contains(&x) && (0.0..8.0).contains(&y);
+            let roof = height(x, y);
             w.write_point(Point {
                 x: HOUSE[0] + x,
                 y: HOUSE[1] + y,
-                z: if roof { gable(y) } else { 0.0 },
+                z: roof.unwrap_or(0.0),
                 gps_time: Some(0.0),
-                classification: las::point::Classification::new(if roof { 6 } else { 2 }).unwrap(),
+                classification: las::point::Classification::new(if roof.is_some() { 6 } else { 2 })
+                    .unwrap(),
                 ..Default::default()
             })
             .unwrap();
@@ -6806,7 +6819,8 @@ fn z_span(d: &Driver) -> (f64, f64) {
 }
 
 fn press(d: &mut Driver, key: &str) {
-    let at = d.button(t(key)).center();
+    // The row wraps as its text grows: where the button is now.
+    let at = shown_button(d, t(key));
     d.click_at(at);
 }
 
@@ -7022,6 +7036,141 @@ fn a_roof_from_points_through_the_panel() {
         );
         d.app.scene.set_node_hidden(tile, node, false);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Height over `(x, y)` of an L of two arms of the same area, a gable on each:
+/// 12 x 6 m with the ridge along x, and north of it 6 x 12 m, higher, with the
+/// ridge along y. `None` outside.
+fn two_arms(x: f64, y: f64) -> Option<f64> {
+    if (0.0..12.0).contains(&x) && (0.0..6.0).contains(&y) {
+        Some(6.0 + 2.0 * (1.0 - (y - 3.0).abs() / 3.0))
+    } else if (0.0..6.0).contains(&x) && (6.0..18.0).contains(&y) {
+        Some(9.0 + 1.5 * (1.0 - (x - 3.0).abs() / 3.0))
+    } else {
+        None
+    }
+}
+
+/// "From points" with a roof of several parts, the default, and with one roof.
+#[test]
+fn a_roof_of_several_parts_from_points_through_the_panel() {
+    use egui::Key as K;
+    use wangungis_tools::BestRoof;
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut d) = Driver::start() else { return };
+    let dir = temp_dir("roof-fit-parts");
+    d.app.cache_dir = Some(dir.join("cache"));
+    let las = dir.join("rumah-l.las");
+    write_points_las(&las, [48, 88], two_arms);
+    d.app.import_cloud(las);
+    settle_clouds(&mut d);
+    let origin = d.app.scene.project().origin.expect("taken from the cloud");
+    let at = |x: f64, y: f64| {
+        [
+            HOUSE[0] - origin.origin[0] + x,
+            HOUSE[1] - origin.origin[1] + y,
+        ]
+    };
+    d.app
+        .scene
+        .add_footprints(&[wangungis_tools::Prism {
+            outer: vec![
+                at(0.0, 0.0),
+                at(12.0, 0.0),
+                at(12.0, 6.0),
+                at(6.0, 6.0),
+                at(6.0, 18.0),
+                at(0.0, 18.0),
+            ],
+            holes: vec![],
+            height: 4.0,
+            attrs: vec![],
+        }])
+        .unwrap();
+    d.app.sync_edits();
+    d.app.scene.clouds.snap = false;
+    d.app.fit_pending = true;
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let top = at(8.0, 2.0);
+    d.app.scene.clouds.set_visible(0, false);
+    d.click([top[0], top[1], 4.0]);
+    d.app.scene.clouds.set_visible(0, true);
+    d.app.switch_tool(Tool::roof);
+    d.frame(vec![]);
+    let target = d.app.tool.roof_target().expect("carried from Select");
+    let block = d.counts();
+
+    // Several parts, the default.
+    press(&mut d, "rooffit.cloud");
+    settle_roof_fit(&mut d);
+    assert_eq!(d.app.error, None);
+    let Some(roof::State::Done(_, found)) = &d.app.roof_fit else {
+        panic!("no fit");
+    };
+    let BestRoof::Parts(parts) = &found.roof else {
+        panic!("{:?}", found.roof);
+    };
+    assert!(parts.pieces.len() > 1 && parts.median < 0.05, "{parts:?}");
+    let line = tf(
+        "rooffit.parts_result",
+        &[
+            &t("rooffit.parts"),
+            &parts.pieces.len(),
+            &d.app.unit.format(parts.median),
+            &d.app.unit.format(parts.p90),
+            &parts.points,
+        ],
+    );
+    assert!(d.text.contains(&line), "{}", d.text);
+    assert_eq!(d.counts(), block, "nothing changes before Apply");
+    assert!(!d.app.roof_ghost().is_empty());
+    d.shot("atap-beberapa-bagian", SCREEN);
+    press(&mut d, "rooffit.apply");
+    assert_eq!(d.app.error, None);
+    assert!(d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty());
+    let (lo, hi) = z_span(&d);
+    assert!(lo.abs() < 1e-9 && (hi - 10.5).abs() < 0.1, "{lo} {hi}");
+    let check = wangungis_io::cityjson::validate_project(d.app.scene.project());
+    assert!(check.problems.is_empty(), "{:?}", check.problems);
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(z_span(&d), (0.0, 4.0));
+    assert_eq!(d.counts(), block);
+
+    // Another choice drops a fit, shown or under way, and starts none.
+    for (done, choice) in [(true, "rooffit.one"), (false, "rooffit.parts")] {
+        d.app.tool.set_roof_target(target);
+        d.app.fit_roof_from_clouds();
+        if done {
+            settle_roof_fit(&mut d);
+            assert!(!d.app.roof_ghost().is_empty());
+        }
+        press(&mut d, choice);
+        assert!(d.app.roof_fit.is_none() && d.app.roof_ghost().is_empty());
+    }
+
+    // One roof: as before, with no reason to give.
+    press(&mut d, "rooffit.one");
+    press(&mut d, "rooffit.cloud");
+    settle_roof_fit(&mut d);
+    assert_eq!(d.app.error, None);
+    let Some(roof::State::Done(prism, found)) = &d.app.roof_fit else {
+        panic!("no fit");
+    };
+    let BestRoof::One(fit, None) = &found.roof else {
+        panic!("{:?}", found.roof);
+    };
+    assert_eq!(d.app.roof_ghost(), prism.outline(fit));
+    for why in ["rooffit.no_parts", "rooffit.parts_farther"] {
+        assert!(!d.text.contains(t(why)), "{}", d.text);
+    }
+    let eave = fit.eave_z + fit.ridge_h;
+    press(&mut d, "rooffit.apply");
+    assert_eq!(d.app.error, None);
+    assert!((z_span(&d).1 - eave).abs() < 1e-6, "{:?}", z_span(&d));
+    d.key_with(K::Z, COMMAND);
+    assert_eq!(d.counts(), block);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

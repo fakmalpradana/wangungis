@@ -8,10 +8,11 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use eframe::egui;
 use wangungis_geo::{Crs, Transformer};
 use wangungis_i18n::{t, tf};
+use wangungis_io::cityjson::validate_project;
 use wangungis_pointcloud::Area;
 use wangungis_scene::ProjectOrigin;
 use wangungis_scene::project::node_visible;
-use wangungis_tools::{EditError, RoofFit, RoofKind, RoofPrism};
+use wangungis_tools::{BestRoof, EditError, NotParts, RoofKind, RoofPrism};
 
 use super::{App, Dialog};
 
@@ -27,7 +28,7 @@ pub enum Source {
 
 /// A fit and what it was made of.
 pub struct Found {
-    fit: RoofFit,
+    pub(crate) roof: BestRoof,
     /// Points read and points there were to read.
     pub(crate) read: u64,
     pub(crate) total: u64,
@@ -143,8 +144,14 @@ pub(crate) fn dsm_points(
     })
 }
 
-/// The whole job of the thread.
-fn fit(prism: &RoofPrism, source: Source) -> Result<Found, Failure> {
+/// The whole job of the thread; `one` asks for one roof only. `origin` is the
+/// project's.
+fn fit(
+    prism: &RoofPrism,
+    source: Source,
+    one: bool,
+    origin: Option<ProjectOrigin>,
+) -> Result<Found, Failure> {
     let (min, max) = prism.bounds();
     let dsm = matches!(source, Source::Dsm(..));
     let (mut all, mut building) = (Vec::new(), Vec::new());
@@ -168,9 +175,21 @@ fn fit(prism: &RoofPrism, source: Source) -> Result<Found, Failure> {
             (got.read, got.total, got.assumed)
         }
     };
-    let fit = prism.fit(&all, &building).map_err(Failure::Edit)?;
+    let roof = if one {
+        prism
+            .fit(&all, &building)
+            .map(|fit| BestRoof::One(fit, None))
+    } else {
+        prism.fit_best(&all, &building, |solid| {
+            // The model check of the export, whose grid starts at the origin.
+            prism.trial(solid).is_some_and(|mut trial| {
+                trial.set_origin(origin).is_ok() && validate_project(&trial).problems.is_empty()
+            })
+        })
+    }
+    .map_err(Failure::Edit)?;
     Ok(Found {
-        fit,
+        roof,
         read,
         total,
         assumed,
@@ -192,7 +211,10 @@ impl App {
     /// The lines of the fitted roof, to draw over the model.
     pub(crate) fn roof_ghost(&self) -> Vec<([f64; 3], [f64; 3])> {
         match &self.roof_fit {
-            Some(State::Done(prism, found)) => prism.outline(&found.fit),
+            Some(State::Done(prism, found)) => match &found.roof {
+                BestRoof::Parts(parts) => prism.outline_solid(&parts.solid),
+                BestRoof::One(fit, _) => prism.outline(fit),
+            },
             _ => Vec::new(),
         }
     }
@@ -249,10 +271,11 @@ impl App {
         };
         let source = source(self, &prism);
         let (tx, done) = std::sync::mpsc::channel();
-        let job = (*prism).clone();
+        let (job, one) = ((*prism).clone(), self.roof_one);
+        let origin = self.scene.project().origin;
         std::thread::spawn(move || {
             // A closed receiver: the fit is no longer wanted.
-            let _ = tx.send(fit(&job, source));
+            let _ = tx.send(fit(&job, source, one, origin));
         });
         self.roof_fit = Some(State::Running(prism, name, done));
     }
@@ -316,10 +339,15 @@ impl App {
         let (tile, object) = prism.target();
         let selected = self.tool.roof_target() == Some((tile, kernel::NodeId::Object(object)));
         let dsm = found.dsm;
-        let applied = if selected {
-            self.scene.apply_fitted_roof(prism, &found.fit)
-        } else {
+        let applied = if !selected {
             Err(EditError::Refused("error.roof_fit_stale"))
+        } else {
+            match &found.roof {
+                BestRoof::Parts(parts) => {
+                    self.scene.apply_roof_solid(prism, &parts.solid, parts.kind)
+                }
+                BestRoof::One(fit, _) => self.scene.apply_fitted_roof(prism, fit),
+            }
         };
         self.drop_roof_fit();
         match applied {
@@ -348,9 +376,13 @@ impl App {
         }
         let seen = self.scene.clouds.clouds().iter().any(|c| c.visible);
         let (mut from_cloud, mut from_dsm, mut apply) = (false, false, false);
+        let mut one = self.roof_one;
         egui::Panel::top("roof_fit").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("rooffit.title"));
+                ui.selectable_value(&mut one, false, t("rooffit.parts"));
+                ui.selectable_value(&mut one, true, t("rooffit.one"));
+                ui.separator();
                 from_cloud = ui
                     .add_enabled(seen, egui::Button::new(t("rooffit.cloud")))
                     .clicked();
@@ -363,24 +395,47 @@ impl App {
                     }
                     Some(State::Done(_, found)) => {
                         ui.separator();
-                        let (fit, unit) = (found.fit, self.unit);
-                        ui.label(tf(
-                            "rooffit.result",
-                            &[
-                                &kind_name(fit.kind),
-                                &unit.format(fit.eave_z),
-                                &unit.format(fit.ridge_h),
-                            ],
-                        ));
-                        ui.label(tf(
-                            "rooffit.quality",
-                            &[
-                                &unit.format(fit.rmse),
-                                &unit.format(fit.median),
-                                &fit.points,
-                                &format!("{:.0}", fit.coverage * 100.0),
-                            ],
-                        ));
+                        let unit = self.unit;
+                        match &found.roof {
+                            BestRoof::Parts(parts) => {
+                                let kind = parts.kind.map_or_else(|| t("rooffit.parts"), kind_name);
+                                ui.label(tf(
+                                    "rooffit.parts_result",
+                                    &[
+                                        &kind,
+                                        &parts.pieces.len(),
+                                        &unit.format(parts.median),
+                                        &unit.format(parts.p90),
+                                        &parts.points,
+                                    ],
+                                ));
+                            }
+                            BestRoof::One(fit, why) => {
+                                if let Some(why) = why {
+                                    ui.label(t(match why {
+                                        NotParts::NoParts => "rooffit.no_parts",
+                                        NotParts::Farther => "rooffit.parts_farther",
+                                    }));
+                                }
+                                ui.label(tf(
+                                    "rooffit.result",
+                                    &[
+                                        &kind_name(fit.kind),
+                                        &unit.format(fit.eave_z),
+                                        &unit.format(fit.ridge_h),
+                                    ],
+                                ));
+                                ui.label(tf(
+                                    "rooffit.quality",
+                                    &[
+                                        &unit.format(fit.rmse),
+                                        &unit.format(fit.median),
+                                        &fit.points,
+                                        &format!("{:.0}", fit.coverage * 100.0),
+                                    ],
+                                ));
+                            }
+                        }
                         ui.label(tf("rooffit.read", &[&found.read, &found.total]));
                         if let Some(epsg) = found.assumed {
                             ui.label(tf("rooffit.assumed_crs", &[&epsg]));
@@ -391,6 +446,12 @@ impl App {
                 }
             });
         });
+        // Another choice drops the fit made with the old one.
+        if one != self.roof_one {
+            self.roof_one = one;
+            self.drop_roof_fit();
+            (apply, self.error) = (false, None);
+        }
         if from_cloud {
             self.fit_roof_from_clouds();
         }

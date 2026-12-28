@@ -1,12 +1,13 @@
 //! A roof fitted to measured points (a point cloud or a DSM). The fit itself is
 //! `wangungis_lod::fit_roof`; here are the solid it is for and what it becomes.
 
-use kernel::{NodeId, ObjectId};
+use kernel::{Document, NodeId, ObjectId};
+use wangungis_lod::semantics::ROOF_MIN_Z;
 use wangungis_lod::{
-    FitError, PiecesFit, Polyhedron, ROOF_PARTS, RoofFit, RoofKind, fit_roof, fit_roof_pieces,
-    roof_solid_polygon_turned,
+    FitError, PiecesFit, Polyhedron, RECT_TOL_M, ROOF_PARTS, RoofFit, RoofKind, fit_roof,
+    fit_roof_pieces, has_sliver, newell_normal, roof_median, roof_solid_polygon_turned,
 };
-use wangungis_scene::project::TileKey;
+use wangungis_scene::project::{Project, TileKey};
 
 use crate::{EditError, PrismRings, Scene, roof_builds};
 
@@ -18,6 +19,28 @@ pub struct RoofPrism {
     object: ObjectId,
     /// Tile-local.
     prism: PrismRings,
+}
+
+/// Least height (m) over the base of every roof point of a roof of several
+/// parts.
+pub const LEAST_EAVE_M: f64 = 1.0;
+
+/// Why [`RoofPrism::fit_best`] took one roof over several parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotParts {
+    /// No roof of several parts could be built that stays [`LEAST_EAVE_M`]
+    /// over the base and passes the checks.
+    NoParts,
+    /// Its median distance to the points is above that of the one roof.
+    Farther,
+}
+
+/// The roof to use over a prism.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BestRoof {
+    Parts(Box<PiecesFit>),
+    /// With the reason, or `None` when parts were not asked for.
+    One(RoofFit, Option<NotParts>),
 }
 
 fn refused(e: FitError) -> EditError {
@@ -77,7 +100,8 @@ impl RoofPrism {
 
     /// [`RoofPrism::fit`] with a roof of several parts
     /// ([`wangungis_lod::fit_roof_pieces`]). Every solid given to `accept`, and
-    /// so the one returned, is one Hew builds.
+    /// so the one returned, is one Hew builds, with no sliver on a roof face
+    /// ([`wangungis_lod::has_sliver`]).
     pub fn fit_parts(
         &self,
         points: &[[f64; 3]],
@@ -85,7 +109,11 @@ impl RoofPrism {
         mut accept: impl FnMut(&Polyhedron) -> bool,
     ) -> Result<PiecesFit, EditError> {
         let (rings, z_bottom, _) = &self.prism;
-        let mut accept = |solid: &Polyhedron| roof_builds(self.tile, solid) && accept(solid);
+        let mut accept = |solid: &Polyhedron| {
+            !self.slivered(solid)
+                && roof_builds(&mut Document::new(), self.tile, solid)
+                && accept(solid)
+        };
         match fit_roof_pieces(rings, *z_bottom, building, &mut accept) {
             Err(FitError::TooFewPoints | FitError::LowCoverage) => {
                 fit_roof_pieces(rings, *z_bottom, points, &mut accept)
@@ -95,11 +123,87 @@ impl RoofPrism {
         .map_err(refused)
     }
 
-    /// The edges of the solid `fit` would make, project-local, to draw before
-    /// it is applied.
-    pub fn outline(&self, fit: &RoofFit) -> Vec<([f64; 3], [f64; 3])> {
+    /// Whether a roof face of `solid` (tile-local) has a sliver, looked at in
+    /// project coordinates, where the export rounds.
+    fn slivered(&self, solid: &Polyhedron) -> bool {
+        let c = self.tile.center();
+        solid
+            .faces
+            .iter()
+            .zip(&solid.face_holes)
+            .any(|(face, holes)| {
+                let rings: Vec<Vec<[f64; 3]>> = std::iter::once(face)
+                    .chain(holes)
+                    .map(|ring| {
+                        ring.iter()
+                            .map(|&i| std::array::from_fn(|k| solid.positions[i][k] + c[k]))
+                            .collect()
+                    })
+                    .collect();
+                let n = newell_normal(&rings[0]);
+                let len = n[0].hypot(n[1]).hypot(n[2]);
+                let n = n.map(|v| v / len);
+                n[2] >= ROOF_MIN_Z && has_sliver(&rings, n)
+            })
+    }
+
+    /// A project holding only `solid` (a candidate of [`RoofPrism::fit_parts`])
+    /// in the prism's tile, for a caller's own check. It has no origin: set the
+    /// real project's on it, since the export grid starts there.
+    pub fn trial(&self, solid: &Polyhedron) -> Option<Project> {
+        let mut project = Project::new(None).ok()?;
+        let doc = project.tile_mut(self.tile).ok()?;
+        roof_builds(doc, self.tile, solid).then_some(project)
+    }
+
+    /// Fits a roof of several parts and one roof ([`RoofPrism::fit`]) to the
+    /// same points, and returns the one to use. The parts are kept when they can
+    /// be built ([`RoofPrism::fit_parts`], with `accept` as the caller's own
+    /// check), no roof point is lower than [`LEAST_EAVE_M`] over the base, and
+    /// their median distance is not above that of the one roof; or when the one
+    /// roof fails. When both fail the error is that of the one roof.
+    pub fn fit_best(
+        &self,
+        points: &[[f64; 3]],
+        building: &[[f64; 3]],
+        mut accept: impl FnMut(&Polyhedron) -> bool,
+    ) -> Result<BestRoof, EditError> {
         let (rings, z_bottom, _) = &self.prism;
-        let Ok(solid) = roof_solid_polygon_turned(
+        let z_bottom = *z_bottom;
+        let (used, one) = match fit_roof(rings, z_bottom, building) {
+            Err(FitError::TooFewPoints | FitError::LowCoverage) => {
+                (points, fit_roof(rings, z_bottom, points))
+            }
+            done => (building, done),
+        };
+        let parts = self.fit_parts(used, used, |solid| {
+            !solid.positions.iter().any(|p| {
+                let up = p[2] - z_bottom;
+                up > RECT_TOL_M && up < LEAST_EAVE_M
+            }) && accept(solid)
+        });
+        match (one, parts) {
+            (Ok(one), Ok(parts)) => {
+                let farther = self
+                    .solid_of(&one)
+                    .and_then(|solid| roof_median(rings, z_bottom, &solid, used))
+                    .is_some_and(|median| parts.median > median);
+                Ok(if farther {
+                    BestRoof::One(one, Some(NotParts::Farther))
+                } else {
+                    BestRoof::Parts(Box::new(parts))
+                })
+            }
+            (Ok(one), Err(_)) => Ok(BestRoof::One(one, Some(NotParts::NoParts))),
+            (Err(_), Ok(parts)) => Ok(BestRoof::Parts(Box::new(parts))),
+            (Err(e), Err(_)) => Err(refused(e)),
+        }
+    }
+
+    /// The solid `fit` would make, tile-local.
+    fn solid_of(&self, fit: &RoofFit) -> Option<Polyhedron> {
+        let (rings, z_bottom, _) = &self.prism;
+        roof_solid_polygon_turned(
             rings,
             *z_bottom,
             fit.eave_z,
@@ -107,9 +211,19 @@ impl RoofPrism {
             fit.ridge_h,
             0.0,
             fit.turn,
-        ) else {
-            return Vec::new();
-        };
+        )
+        .ok()
+    }
+
+    /// The edges of the solid `fit` would make, project-local, to draw before
+    /// it is applied.
+    pub fn outline(&self, fit: &RoofFit) -> Vec<([f64; 3], [f64; 3])> {
+        self.solid_of(fit)
+            .map_or_else(Vec::new, |solid| self.outline_solid(&solid))
+    }
+
+    /// The edges of `solid` (tile-local, closed), project-local, each once.
+    pub fn outline_solid(&self, solid: &Polyhedron) -> Vec<([f64; 3], [f64; 3])> {
         let c = self.tile.center();
         let at = |i: usize| -> [f64; 3] { std::array::from_fn(|k| solid.positions[i][k] + c[k]) };
         solid
