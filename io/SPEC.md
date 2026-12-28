@@ -1,7 +1,7 @@
 # SPEC — `io` (wangungis-io)
 
 ## Tujuan
-Menulis proyek ke format mesh yang dibaca aplikasi lain, membaca footprint bangunan dari GeoJSON, Shapefile, dan DXF (modul `footprint`), dan membaca DEM GeoTIFF menjadi mesh medan (modul `dem`).
+Menulis proyek ke format mesh yang dibaca aplikasi lain, membaca footprint bangunan dari GeoJSON, Shapefile, dan DXF (modul `footprint`), membaca CityJSON (modul `cityjson_in`), dan membaca DEM GeoTIFF menjadi mesh medan (modul `dem`).
 
 ## API publik
 - `export(&Project, format) -> Result<Vec<u8>, ExportError>`. `format`, tanpa membedakan huruf besar: `obj`, `stl`, `glb`, `3mf`, `cityjson`, `gml` (`FORMATS`; berkas CityJSON berakhiran `.city.json`, CityGML `.gml`).
@@ -189,6 +189,45 @@ Pemeriksaan cepat satu shell solid, dipakai jendela Periksa model di UI. Kodenya
 - `solid_count(&Project)` menghitung solid yang akan diperiksa tanpa membangun geometri. `Warning::NoRoofSurface`: LOD 2 menurut atribut (`wangungis.roof` dikenal atau `lod` = 2), tetapi tidak ada face yang berarah Roof. Tutup datar yang menghadap ke atas sudah Roof, jadi kotak biasa dengan atribut atap tidak diberi peringatan.
 - Biaya: kuadratik pada jumlah simpul satu ring (uji 104). UI hanya memeriksa ulang otomatis sampai 2000 solid; di atas itu manual.
 
+## Impor CityJSON (`cityjson_in`)
+Pembaca CityJSON 1.1 dan 2.0, tanpa UI dan tanpa proyek. Memasukkan hasilnya ke proyek, nama LOD, dan ekspor kembali menyusul (`tools`, `ui`). Dua tahap seperti footprint.
+
+API (modul publik `wangungis_io::cityjson_in`):
+- `read_cityjson(&[u8], cancelled) -> Result<CityModel, CityJsonError>`: isi berkas dalam koordinat berkas (`transform` sudah diterapkan).
+- `CityModel { crs, crs_error, buildings, report, bounds }`. `bounds` adalah kotak batas solid yang digambar. `CityModel::project_crs()`: CRS yang bisa dipakai proyek (lihat CRS).
+- `CityModel::to_local(&Crs, &ProjectOrigin, cancelled) -> Result<LocalCity { buildings, report }, CityJsonError>`: meter lokal proyek.
+- `CityBuilding { id, attrs, solids, raw, parts }`. `parts` adalah semua `BuildingPart` di bawah sebuah `Building`, pada kedalaman berapa pun; bagian tidak punya `parts`. Bagian tanpa `solids` adalah data milik bangunannya.
+- `CitySolid { lod, positions, faces, surfaces }`: tiap titik berbeda sekali; `faces` sesuai urutan berkas; `surfaces` adalah objek semantik berkas, termasuk `parent` dan `children` sebagai data.
+- `CityFace { rings, surface, triangles }`: `rings` (ring luar lalu lubang) selalu ring asli berkas; `surface` indeks ke `surfaces`. `triangles` kosong untuk face datar. Bila terisi (hanya setelah `to_local`), gambar segitiganya sebagai satu kelompok (nomor kelompok = indeks face); ring aslinya tetap ada untuk ditulis kembali.
+- `RawGeometry { geometry, vertices }`: objek geometri (`type`, `lod`, `boundaries`, `semantics`) dengan titiknya sendiri. `CitySolid::into_raw()` membuat bentuk ini untuk solid yang kelak ditolak kernel.
+- `ReadReport { skipped_buildings, skipped_objects, skipped_geometries, raw_solids, orphans, mismatched, flattened }`; alasan bertipe (`Skip`, `RawWhy`) dan galat `CityJsonError` berpesan bahasa Inggris biasa.
+
+Berkas:
+- Akar harus `type` `CityJSON`, `version` `1.1` atau `2.0`, dan punya `transform` (tiga angka, skala tidak nol). Versi lain, `CityJSONFeature`, CityJSONSeq (nilai JSON kedua sesudah nilai pertama), dan tanpa `transform` ditolak dengan pesan yang menyebut apa yang ditemukan.
+- Ditolak utuh (`Broken`/`Json`): indeks titik di luar daftar atau bukan bilangan bulat, kedalaman `boundaries` salah, koordinat bulat di luar ±2^53, koordinat tidak finite setelah transform, indeks semantik di luar daftar, `values` yang jumlahnya tidak cocok dengan face, `attributes` bukan objek, dua CityObject ber-id sama, dan `parents` melingkar.
+- Batas (`Limits`): 1 GB, 10 juta titik, 200.000 CityObject, kedalaman JSON 128 (batas bawaan `serde_json`). Jumlah titik dan objek diperiksa saat dibaca, sebelum daftarnya tumbuh melewati batas. Plafon: geometri dan atribut disimpan sebagai `serde_json::Value`, jadi memori untuk berkas yang dibuat-buat bisa berkali lipat ukurannya.
+- `cancelled` ditanya tiap 65.536 titik, 1.000 objek atau geometri, 256 bangunan, dan tiap solid di `to_local`. Satu geometri besar tidak bisa dipotong di tengah.
+
+CRS:
+- `metadata.referenceSystem` berbentuk `.../def/crs/EPSG/0/n`, `urn:ogc:def:crs:EPSG::n`, atau CRS84. Kode atau nama yang tidak dikenal: `crs` kosong dan `crs_error` terisi, bangunan tetap dibaca. Tanpa kunci: keduanya kosong. Pemanggil mengisi `crs` sendiri sebelum `to_local`.
+- Kode majemuk (mis. 7415) dipakai apa adanya untuk x, y. `project_crs()` memberi bagian horizontalnya (28992), diambil dari `PROJCS` di WKT tabel yang menyatakan kodenya sendiri; bila tidak bisa, atau CRS tidak terproyeksi dalam meter, hasilnya `None` dan pengguna memilih.
+- EPSG:4326 dibaca bujur/lintang, sama dengan impor footprint.
+
+Isi:
+- `Building` dan `BuildingPart`, menurut `parents` pertama sampai `Building` teratas. Bagian dari bagian dinaikkan ke bangunannya (`flattened`). Bagian tanpa `Building` di atasnya menjadi bangunan sendiri (`orphans`). `parents` dan `children` yang tidak cocok dilaporkan (`mismatched`), `parents` yang dipakai.
+- Urutan: bangunan dan bagiannya mengikuti urutan di berkas. Kunci atribut diurutkan menurut abjad (`serde_json` tanpa `preserve_order`); jenis JSON atribut tetap.
+- `Solid` satu shell ber-LOD `1`, `2`, `3` (juga `x.y`, juga ditulis sebagai angka) menjadi `CitySolid`. Disimpan mentah: LOD 0 atau lain, `MultiSurface`, `CompositeSurface`, solid ber-shell dalam, dan solid yang tidak sah (`raw_solids`): ring di bawah 3 titik, atau kode pertama `val3d::check` (mis. 102, 104, 302, 307). Pemeriksaan itu memakai bilangan bulat berkas, dengan tanda skala supaya transform yang mencerminkan terbaca benar, dan tanpa galat 203 (kedataran). Apa yang hanya diketahui kernel adalah tugas pemasukan ke proyek.
+- Solid dengan face di atas 4.000 sudut, atau jumlah kuadrat sudut face di atas 2^28, atau lebih lebar dari batas `val3d`, disimpan mentah (pemeriksaannya kuadratik).
+- Dilewati dan dihitung: jenis objek lain termasuk ekstensi `+...`, `MultiSolid`, `CompositeSolid`, `GeometryInstance`, `material`, `texture`, dan `address`. Anggota lain (`geographicalExtent`, anggota tambahan) tidak dibawa.
+- `Building` tanpa satu pun solid yang digambar, termasuk di bagiannya, dilewati (`skipped_buildings`).
+
+Penempatan (`to_local`):
+- CRS proyek harus terproyeksi dalam meter. x, y lewat satu `Transformer`, tanpa transformasi bila kode horizontalnya sama. Lalu origin dikurangkan. z hanya dikurangi z origin; tidak ada konversi datum vertikal.
+- Bangunan dengan satu titik saja di luar ±`PROJECT_BOUND_M` (atau gagal ditransformasi) dilewati utuh, juga data mentahnya; bangunan lain tetap.
+- Face yang punya titik lebih dari `kernel::tol::IMPORT_PLANE_DIST` (1 mm) dari `kernel::Plane` ring luarnya dipecah dengan `kernel::triangulate::triangulate_face` (ear clipping, mendukung lubang). Titik tidak digeser. Bila hasilnya bukan segitiga yang sehat dengan tepi luar persis ring face, ada segitiga atau face tanpa bidang, atau sebuah tepi berarah terpakai dua kali, solid itu disimpan mentah (`Unsplittable`).
+
+Uji: `tests/cityjson_in.rs` (fixture buatan sendiri dengan susunan 3D BAG, pulang-pergi lewat penulis kita, fuzz; `PROPTEST_CASES` menaikkan jumlah kasus). Test `real_file` (`--ignored`, `CITYJSON_FILE=<berkas>`) menghitung isi berkas nyata.
+
 ## Toleransi
 Dipusatkan di `footprint.rs`, `pub const`:
 - `MIN_VERTEX_SPACING_M` = 1e-3 m. Hew menggabungkan titik dalam 1e-9 m. 1 mm jauh di bawah ketelitian ukur tepi bangunan, dan mencegah Hew menerima dua titik yang hanya kadang digabung.
@@ -198,7 +237,7 @@ Dipusatkan di `footprint.rs`, `pub const`:
 Pengukuran terhadap PROJ (`tests/fixtures/crs`, 499 titik, kecuali 28992): galat terbesar 0,071 mm setelah origin dikurangkan.
 
 ## Non-goals (menyusul)
-- Impor glTF/GLB, CityJSON, CityGML, 3D Tiles (v0.2 dan seterusnya). Ekspor LOD4, detail LOD3 selain jendela dan pintu, dan pemilih CRS tujuan di UI.
+- Impor glTF/GLB, CityGML, 3D Tiles (v0.2 dan seterusnya); impor CityJSONSeq; memasukkan CityJSON ke proyek (menyusul). Ekspor LOD4, detail LOD3 selain jendela dan pintu, dan pemilih CRS tujuan di UI.
 - Pengodean dbf lewat `.cpg`.
 - Z (tinggi) dari berkas sebagai tinggi bangunan atau elevasi dasar. Dasar selalu z = 0.
 - DEM: datum vertikal (geoid), banyak band, tile GeoTIFF yang diuji, meletakkan bangunan di atas medan.

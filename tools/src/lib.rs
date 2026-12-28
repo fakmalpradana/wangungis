@@ -54,7 +54,7 @@ use wangungis_scene::project::{
     Project, ProjectError, TileKey, def_placements_shown, horizontal_reach, node_points,
     node_visible,
 };
-use wangungis_scene::{KERNEL_FRAME_BOUND_M, PROJECT_BOUND_M, check_local};
+use wangungis_scene::{KERNEL_FRAME_BOUND_M, PROJECT_BOUND_M, ProjectOrigin, check_local};
 
 /// Edge of an inference cell (m). An edit rebuilds only the cells a ray then
 /// touches: ±110 objects each on a dense city, against ±2,800 in a whole tile.
@@ -1727,6 +1727,12 @@ impl Scene {
             })
             .max_by_key(|(on, _)| *on)
             .map(|(_, n)| n)
+    }
+
+    /// Sets, changes or removes the project's CRS and origin
+    /// ([`Project::set_origin`]): geometry stays, no undo step.
+    pub fn set_origin(&mut self, origin: Option<ProjectOrigin>) -> Result<(), EditError> {
+        self.project.set_origin(origin).map_err(EditError::from)
     }
 
     /// Places, moves or removes the section plane. View state: no undo step.

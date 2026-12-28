@@ -3610,6 +3610,7 @@ dependencies = [
  "mesh-export",
  "proptest",
  "quick-xml",
+ "serde",
  "serde_json",
  "shapefile",
  "tessellate",

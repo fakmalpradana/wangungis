@@ -33,6 +33,8 @@ pub struct Found {
     pub(crate) total: u64,
     /// The EPSG taken for a DSM that names no CRS.
     assumed: Option<u32>,
+    /// Read from a DSM, whose heights were placed with the project's CRS.
+    dsm: bool,
 }
 
 pub enum Failure {
@@ -144,6 +146,7 @@ pub(crate) fn dsm_points(
 /// The whole job of the thread.
 fn fit(prism: &RoofPrism, source: Source) -> Result<Found, Failure> {
     let (min, max) = prism.bounds();
+    let dsm = matches!(source, Source::Dsm(..));
     let (mut all, mut building) = (Vec::new(), Vec::new());
     let (read, total, assumed) = match source {
         Source::Cloud(area) => {
@@ -171,6 +174,7 @@ fn fit(prism: &RoofPrism, source: Source) -> Result<Found, Failure> {
         read,
         total,
         assumed,
+        dsm,
     })
 }
 
@@ -311,6 +315,7 @@ impl App {
         };
         let (tile, object) = prism.target();
         let selected = self.tool.roof_target() == Some((tile, kernel::NodeId::Object(object)));
+        let dsm = found.dsm;
         let applied = if selected {
             self.scene.apply_fitted_roof(prism, &found.fit)
         } else {
@@ -319,6 +324,7 @@ impl App {
         self.drop_roof_fit();
         match applied {
             Ok(made) => {
+                self.crs_editable &= !dsm;
                 self.tool
                     .set_roof_target((tile, kernel::NodeId::Object(made)));
                 self.error = None;
