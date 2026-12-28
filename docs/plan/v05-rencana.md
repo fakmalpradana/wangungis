@@ -82,6 +82,8 @@ Selesai bila: setiap perubahan model bisa di-undo dan di-redo; test acak 10.000 
 
 ## Tahap 3: Atap dan data kota
 
+Spec: [`v05-city-spec.md`](v05-city-spec.md) (usulan, menunggu persetujuan pemilik).
+
 | Fitur | Yang didapat pengguna |
 |---|---|
 | **Atap banyak bagian** (baru, dari uji Bontang) | Satu tapak dipecah menjadi beberapa bagian atap, dari titik, di aplikasi dan `wangungis-automodel` |
