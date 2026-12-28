@@ -20,7 +20,9 @@ use kernel::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{KERNEL_FRAME_BOUND_M, NS, OriginError, ProjectOrigin, check_local};
+use crate::{
+    KERNEL_FRAME_BOUND_M, KEY_CRS, KEY_ORIGIN, NS, OriginError, ProjectOrigin, check_local,
+};
 
 /// Edge length (m) of a kernel tile.
 pub const TILE_SIZE_M: f64 = 1_000.0;
@@ -148,10 +150,26 @@ fn stamp(doc: &mut Document, key: TileKey, section: Option<Section>) -> Result<(
     }
 }
 
+/// Puts `origin` in `doc`, or takes it out.
+fn stamp_origin(doc: &mut Document, origin: Option<ProjectOrigin>) -> Result<(), ProjectError> {
+    match origin {
+        Some(o) => o.write(doc)?,
+        None => {
+            for key in [KEY_CRS, KEY_ORIGIN] {
+                doc.attr_delete(AttrTarget::Document, NS, Some(key))
+                    .map_err(kernel)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A city as kernel tiles. Tile documents hold geometry relative to their
 /// own center; [`TileKey::center`] places them in the project.
 #[derive(Debug)]
 pub struct Project {
+    /// Change it through [`Project::set_origin`], which checks it. The tile
+    /// documents may hold an older one until [`Project::save`] writes this.
     pub origin: Option<ProjectOrigin>,
     pub tiles: BTreeMap<TileKey, Document>,
     section: Option<Section>,
@@ -487,6 +505,22 @@ impl Project {
         })
     }
 
+    /// Gives the project a CRS and origin, changes it, or takes it away. Geometry
+    /// stays where it is in local metres. No document is written, so this is no
+    /// undo step and leaves undo and redo as they were; [`Project::save`] stores
+    /// it in every tile. Refuses, changing nothing, an origin a tile cannot hold.
+    pub fn set_origin(&mut self, origin: Option<ProjectOrigin>) -> Result<(), ProjectError> {
+        if let Some(o) = origin {
+            let mut scratch = Document::new();
+            o.write(&mut scratch)?;
+            for key in self.tiles.keys() {
+                tile_origin(o, *key).write(&mut scratch)?;
+            }
+        }
+        self.origin = origin;
+        Ok(())
+    }
+
     pub fn section(&self) -> Option<Section> {
         self.section
     }
@@ -581,12 +615,19 @@ impl Project {
     /// Byte-stable: the same project saves to the same bytes. A group or
     /// component open for editing saves as if closed.
     pub fn save(&self) -> Vec<u8> {
-        // A tile made after the plane was set gets it here.
+        // A tile made after the plane was set gets it here, and the origin is
+        // written here alone. On a copy: the documents hold the undo history.
+        // ponytail: a tile that differs is copied at every save until the project
+        // is opened again. Ceiling: a large city, autosaved.
         let stored = |key: TileKey, doc: &Document| {
             let want = self.section.map(|s| s.in_tile(key));
             let mut doc = Cow::Borrowed(doc);
             if doc.section_plane() != want {
                 stamp(doc.to_mut(), key, self.section).expect("checked by set_section");
+            }
+            let origin = self.origin.map(|o| tile_origin(o, key));
+            if !matches!(ProjectOrigin::read(&doc), Ok(held) if held == origin) {
+                stamp_origin(doc.to_mut(), origin).expect("checked by set_origin");
             }
             doc.save_for_persistence()
         };
