@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- **Roofs of several parts** in `wangungis-automodel`: LOD 2 now splits a building where one roof does not fit, such as wings at different heights, and keeps that roof when its median distance to the points is no larger than that of a single roof (`--parts one` keeps the single roof). Reports show the number of parts and the 90th percentile distance, LOD 3 takes its floor height from the typical wall instead of the lowest eave, and CityJSON and CityGML export these roofs with `roofType` 1130.
 - **Tag colours**: each tag in the Tags panel has a colour, and **View menu > Color by tag** shows the model in them; groups and components pass their colour to what is inside. Materials and exports do not change.
 - While you Push/Pull, the result is drawn as a solid, pushed-in recesses and cut-through holes included; before, only its outline showed. On very large models a slow drag falls back to the outline.
 - **Help > Shortcuts**: change the key of any tool or menu command (a letter, Space or F1 to F12, alone or with Shift, Cmd/Ctrl or both). A taken key is offered for replacement, a row can be cleared or set back, and only the differences from the defaults are kept in `~/.wangungis/shortcuts.json`. Menus and toolbar buttons show the key in use.

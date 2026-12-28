@@ -31,7 +31,9 @@ pub mod tool;
 pub mod vcb;
 
 pub use kernel::BooleanOp;
-pub use wangungis_lod::{Leaf, Panes, Part, RoofFit, RoofKind, Section};
+pub use wangungis_lod::{
+    Leaf, Panes, Part, PiecesFit, Polyhedron, ROOF_PARTS, RoofFit, RoofKind, Section,
+};
 pub use wangungis_scene::project::Section as SectionPlane;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -874,18 +876,18 @@ fn prism_of(doc: &Document, object: ObjectId) -> Option<PrismRings> {
 }
 
 /// Hew's import recipe for one roofed solid: `poly` as one mesh object, with
-/// the old object's attributes (plus `wangungis.roof`, and
+/// the old object's attributes (plus `wangungis.roof` = `roof`, and
 /// `wangungis.roof_overhang` when `overhang` is above 0), tags and name.
 fn roof_scene(
     poly: &wangungis_lod::Polyhedron,
-    kind: RoofKind,
+    roof: &str,
     overhang: f64,
     attrs: kernel::AttrDict,
     tags: Vec<Vec<String>>,
 ) -> ImportScene {
     let mut attrs = attrs;
     let ns = attrs.entry(wangungis_scene::NS.to_string()).or_default();
-    ns.insert("roof".into(), AttrValue::Text(kind.as_str().into()));
+    ns.insert("roof".into(), AttrValue::Text(roof.into()));
     ns.insert("lod".into(), AttrValue::Int(2));
     ns.remove("roof_overhang");
     if overhang > 0.0 {
@@ -935,6 +937,22 @@ fn poly_scene(
     };
     scene.extra.attrs.push((ImportAttrTarget::Node(0), attrs));
     scene
+}
+
+fn check_roof_reach(key: TileKey, poly: &wangungis_lod::Polyhedron) -> Result<(), EditError> {
+    let points: Vec<Point3> = poly
+        .positions
+        .iter()
+        .map(|p| Point3::new(p[0], p[1], p[2]))
+        .collect();
+    check_reach_3d(key, &points)
+}
+
+/// Whether `poly` can be put in tile `key`: in reach, and built by Hew as one
+/// closed solid with those faces.
+fn roof_builds(key: TileKey, poly: &wangungis_lod::Polyhedron) -> bool {
+    let scene = poly_scene(poly, "Roof", Default::default(), Vec::new());
+    check_roof_reach(key, poly).is_ok() && add_solid(&mut Document::new(), None, scene).is_ok()
 }
 
 /// Puts the one mesh of `scene` into `doc` as a top-level solid named `name`
@@ -4223,7 +4241,6 @@ impl Scene {
         ridge_h: f64,
         overhang: f64,
     ) -> Result<ObjectId, EditError> {
-        let node = NodeId::Object(object);
         let poly = wangungis_lod::roof_solid_polygon_turned(
             &rings, z_bottom, z_top, kind, ridge_h, overhang, turn,
         )
@@ -4236,12 +4253,21 @@ impl Scene {
                 _ => "error.roof_footprint",
             })
         })?;
-        let points: Vec<Point3> = poly
-            .positions
-            .iter()
-            .map(|p| Point3::new(p[0], p[1], p[2]))
-            .collect();
-        check_reach_3d(key, &points)?;
+        self.put_roof(key, object, &poly, kind.as_str(), overhang)
+    }
+
+    /// Puts the roofed solid `poly` (tile-local) in the place of `object`, with
+    /// `wangungis.roof` = `roof`: ONE undo step.
+    fn put_roof(
+        &mut self,
+        key: TileKey,
+        object: ObjectId,
+        poly: &wangungis_lod::Polyhedron,
+        roof: &str,
+        overhang: f64,
+    ) -> Result<ObjectId, EditError> {
+        let node = NodeId::Object(object);
+        check_roof_reach(key, poly)?;
         let doc = self.project.tiles.get(&key).ok_or(EditError::OutOfScope)?;
         let attrs = doc
             .attr_get(&kernel::AttrTarget::Entity(kernel::EntityRef::Object(
@@ -4251,7 +4277,7 @@ impl Scene {
             .flatten()
             .cloned()
             .unwrap_or_default();
-        let scene = roof_scene(&poly, kind, overhang, attrs, doc.node_tags(node).to_vec());
+        let scene = roof_scene(poly, roof, overhang, attrs, doc.node_tags(node).to_vec());
         self.replace_solid(key, object, scene, |_, _, _| Ok(()))
     }
 
@@ -4878,7 +4904,7 @@ mod replace_tests {
         let poly =
             wangungis_lod::roof_solid_polygon(&rings.0, rings.1, rings.2, RoofKind::Flat, 0.0, 0.0)
                 .unwrap();
-        let scene = roof_scene(&poly, RoofKind::Flat, 0.0, Default::default(), Vec::new());
+        let scene = roof_scene(&poly, "flat", 0.0, Default::default(), Vec::new());
         let failed = s.replace_solid(key, old, scene, |_, _, _| Err(EditError::OutOfProject));
         assert_eq!(failed, Err(EditError::OutOfProject));
         assert_eq!(s.project.save(), before);

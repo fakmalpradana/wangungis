@@ -150,6 +150,12 @@ pub struct LevelReport {
     pub rmse: Option<f64>,
     /// Median distance of the roof points to the model's roof.
     pub median: Option<f64>,
+    /// LOD 2 and 3: parts of the roof (1 for one roof over the outline), and the
+    /// 90th percentile of the same distances as `median`.
+    #[serde(default)]
+    pub roof_parts: usize,
+    #[serde(default)]
+    pub p90: Option<f64>,
     pub windows: usize,
     pub doors: usize,
     pub parts: usize,

@@ -23,6 +23,7 @@ const HELP: &str = "wangungis-automodel: buildings in LOD 1, 2 and 3 from a clas
   lod <1|2|3> <work> <ids> [options]   model them; ids: 12,15-40 or all
       --jobs N             threads (default 4)
       --roof flat|shed|gable|hip|mansard
+      --parts one          one roof over the whole outline, not several parts
       --floor-height M     LOD 3
       --style house|shophouse|office|hall
       --door-side I        outline side that gets the door
@@ -106,7 +107,7 @@ fn run(args: &[String]) -> Result<()> {
         ["assemble", work, out] => {
             let s = assemble(Path::new(work), Path::new(out))?;
             println!(
-                "{} buildings ({} dropped, {} unmodelled), {:.0} m2, {} windows, {} doors, roofs {:?}, roof median p50 {} p90 {}, flags {:?}, problems {:?}, cityjson skipped {}",
+                "{} buildings ({} dropped, {} unmodelled), {:.0} m2, {} windows, {} doors, roofs {:?}, parts {:?}, roof median p50 {} p90 {}, roof p90 over 1 m {}, flags {:?}, problems {:?}, cityjson skipped {}",
                 s.count,
                 s.dropped,
                 s.unmodelled.len(),
@@ -114,8 +115,10 @@ fn run(args: &[String]) -> Result<()> {
                 s.windows,
                 s.doors,
                 s.roofs,
+                s.roof_parts,
                 meters(s.roof_median_p50),
                 meters(s.roof_median_p90),
+                s.roof_p90_over_1m,
                 s.flags,
                 s.problems,
                 s.cityjson_skipped
@@ -143,6 +146,8 @@ fn options(args: &[&str]) -> Result<(Options, usize)> {
         match flag {
             "--jobs" => jobs = value.parse().ok().filter(|&j| j > 0).ok_or_else(bad)?,
             "--roof" => options.roof = Some(RoofKind::parse(value).ok_or_else(bad)?),
+            "--parts" if value == "one" => options.one_part = true,
+            "--parts" => return Err(bad().into()),
             "--floor-height" => options.floor_height = Some(value.parse().map_err(|_| bad())?),
             "--style" => options.style = Some(Style::parse(value).ok_or_else(bad)?),
             "--door-side" => options.door_side = Some(value.parse().map_err(|_| bad())?),
@@ -218,6 +223,12 @@ fn line(r: &LevelReport) -> String {
     let mut s = format!("{} lod{} {:.0}m2 h{:.1}", r.id, r.lod, r.area, r.height);
     if let Some(roof) = &r.roof {
         s += &format!(" {roof} med {}", meters(r.median));
+    }
+    if r.roof_parts > 1 {
+        s += &format!(" parts {}", r.roof_parts);
+    }
+    if r.p90.is_some() {
+        s += &format!(" p90 {}", meters(r.p90));
     }
     if r.windows + r.doors > 0 {
         s += &format!(" win {} door {}", r.windows, r.doors);

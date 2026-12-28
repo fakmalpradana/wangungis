@@ -709,3 +709,79 @@ fn a_turned_gable_has_its_ridge_where_the_fit_said() {
     assert_eq!(shape(&s), before);
     assert_eq!(s.project().tiles[&key].undo_depth(), depth);
 }
+
+/// Roof points over an L whose two arms have gable roofs at different heights,
+/// project-local.
+fn two_gables() -> Vec<[f64; 3]> {
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let mut points = roof_points(&rect(40.0, 50.0, 54.0, 56.0), 6.0, RoofKind::Gable, 2.0);
+    points.extend(roof_points(
+        &rect(40.0, 56.0, 46.0, 62.0),
+        9.0,
+        RoofKind::Gable,
+        1.5,
+    ));
+    points
+}
+
+fn text_attr(s: &Scene, key: &str) -> Option<kernel::AttrValue> {
+    let (tile, o) = solid(s);
+    let on = kernel::AttrTarget::Entity(kernel::EntityRef::Object(o));
+    let attrs = s.project().tiles[&tile].attr_get(&on).unwrap()?;
+    attrs.get("wangungis")?.get(key).cloned()
+}
+
+#[test]
+fn a_roof_of_several_parts_is_one_undo_step_and_keeps_attributes() {
+    let text = |v: &str| Some(kernel::AttrValue::Text(v.into()));
+    let mut s = scene();
+    s.add_footprints(&[Prism {
+        outer: l_shape(),
+        holes: vec![],
+        height: 4.0,
+        attrs: vec![("attr.ref".into(), kernel::AttrValue::Text("17".into()))],
+    }])
+    .unwrap();
+    let sel = solid(&s);
+    let prism = s.roof_prism(sel).unwrap();
+    let points = local(&s, sel, &two_gables());
+    // Nothing accepted is no fit, not a roof.
+    assert_eq!(
+        prism.fit_parts(&points, &[], |_| false).unwrap_err(),
+        EditError::Refused("error.roof_no_fit")
+    );
+    assert_eq!(
+        prism.fit_parts(&[], &[], |_| true).unwrap_err(),
+        EditError::Refused("error.roof_few_points")
+    );
+    let fit = prism.fit_parts(&points, &[], |_| true).unwrap();
+    assert!(fit.kind.is_none() && fit.pieces.len() > 1, "{fit:?}");
+    assert!(fit.median < FIT, "{}", fit.median);
+
+    let (before, depth) = (shape(&s), s.project().tiles[&sel.0].undo_depth());
+    s.apply_roof_solid(&prism, &fit.solid, fit.kind).unwrap();
+    assert_eq!(s.project().tiles[&sel.0].undo_depth(), depth + 1);
+    assert_eq!(text_attr(&s, "roof"), text("parts"));
+    assert_eq!(text_attr(&s, "attr.ref"), text("17"));
+    assert_eq!(text_attr(&s, "lod"), Some(kernel::AttrValue::Int(2)));
+    let after = shape(&s);
+
+    // The prism that was read is gone: refused, nothing changed.
+    assert_eq!(
+        s.apply_roof_solid(&prism, &fit.solid, fit.kind)
+            .unwrap_err(),
+        EditError::Refused("error.roof_fit_stale")
+    );
+    assert_eq!(shape(&s), after);
+
+    let saved = s.project().save();
+    let open = Scene::new(Project::open(&saved).unwrap());
+    assert_eq!(text_attr(&open, "roof"), text("parts"));
+    assert_eq!(shape(&open), after);
+
+    assert!(s.undo().unwrap().is_some());
+    assert_eq!(shape(&s), before);
+    assert_eq!(text_attr(&s, "roof"), None);
+    assert!(s.redo().unwrap().is_some());
+    assert_eq!(shape(&s), after);
+}

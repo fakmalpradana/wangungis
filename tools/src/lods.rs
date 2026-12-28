@@ -133,7 +133,7 @@ fn level(doc: &Document, group: Option<GroupId>, object: ObjectId) -> u8 {
         Some(AttrValue::Text(s)) => Some(s.as_str()),
         _ => None,
     };
-    let lod = wangungis_lod::lod_of(explicit, roof.filter(|r| RoofKind::parse(r).is_some()));
+    let lod = wangungis_lod::lod_of(explicit, roof);
     // A solid from anywhere, with nothing said about it: a top that is not one
     // level is a roof.
     if lod == 1 && unsaid(doc, object) && uneven_top(doc, object) {

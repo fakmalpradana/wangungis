@@ -15,12 +15,14 @@ use kernel::{
 use wangungis_io::cityjson::validate_project;
 use wangungis_lod::semantics::{ROOF_BUILD_MIN_Z, ROOF_MIN_Z};
 use wangungis_lod::{
-    Leaf, Panes, Part, RoofFit, RoofKind, Surface, near_rectangle, newell_normal, rectangle_of,
-    roof_solid_polygon_turned,
+    Leaf, MIN_SIDE_M, Panes, Part, RECT_TOL_M, RoofFit, RoofKind, Surface, near_rectangle,
+    newell_normal, rectangle_of, roof_solid_polygon_turned,
 };
 use wangungis_scene::project::{Project, TileKey};
 use wangungis_scene::{NS, ProjectOrigin};
-use wangungis_tools::{EditError, FacadeSpec, OpeningKind, OpeningRef, OpeningSpec, Prism, Scene};
+use wangungis_tools::{
+    EditError, FacadeSpec, OpeningKind, OpeningRef, OpeningSpec, Prism, ROOF_PARTS, Scene,
+};
 
 use crate::{
     Building, LevelReport, ProjectInfo, Pt, Result, building_dir, read_json, read_points,
@@ -59,6 +61,12 @@ const LEAF_COLOR: [u8; 3] = [96, 66, 44];
 /// Largest distance of a wall face from its outline side: the roof builder
 /// moves near rectangles by up to 1 cm, and LOD files round to less.
 const ON_WALL_M: f64 = 0.05;
+/// A wall corner higher than this over the ground is a top corner: base corners
+/// lie on the ground, and no roof builder makes a wall under [`MIN_SIDE_M`].
+const ABOVE_BASE_M: f64 = MIN_SIDE_M / 2.0;
+/// A roof of several parts may cover this share fewer points than one roof and
+/// still be compared with it by the median.
+const COVER_SLACK: f64 = 0.01;
 /// A side with at least this share open may get openings.
 const OPEN_SHARE: f32 = 0.6;
 /// The same for a footprint: neighbours touch exactly, so no part of the side
@@ -101,6 +109,8 @@ pub(crate) fn failed(e: impl std::fmt::Debug) -> crate::Error {
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub roof: Option<RoofKind>,
+    /// One roof over the whole outline, never several parts.
+    pub one_part: bool,
     pub floor_height: Option<f64>,
     pub style: Option<Style>,
     /// Outline side (from `outer[i]`) that gets the door.
@@ -170,7 +180,11 @@ pub fn level(work: &Path, id: u32, lod: u8, options: &Options) -> Result<LevelRe
         2 => level2(&info, &b, &points, options)?,
         3 => {
             let base = dir.join("lod2.json");
-            if options.roof.is_some() || !base.exists() || !dir.join("lod2.hew").exists() {
+            if options.roof.is_some()
+                || options.one_part
+                || !base.exists()
+                || !dir.join("lod2.hew").exists()
+            {
                 level(work, id, 2, options)?;
             }
             level3(
@@ -602,13 +616,125 @@ fn level1(info: &ProjectInfo, b: &Building, points: &[Pt]) -> Result<Made> {
     finish(s, b, points, LevelReport::default())
 }
 
+/// A block with a roof on it, and what the report says of how it was made.
+struct Roofed {
+    s: Scene,
+    /// `wangungis.roof`.
+    roof: &'static str,
+    parts: usize,
+    rmse: Option<f64>,
+    /// The flat roof that stands in for none.
+    fallback: bool,
+    /// Distance of the roof points to the finished solid, ascending.
+    off: Vec<f64>,
+}
+
+impl Roofed {
+    fn new(s: Scene, roof: &'static str, on_roof: &[[f64; 3]]) -> Result<Roofed> {
+        let (tile, object) = solid(&s)?;
+        let mut off = distances(&faces_of(&s, tile, object)?, on_roof);
+        off.sort_by(f64::total_cmp);
+        Ok(Roofed {
+            s,
+            roof,
+            parts: 1,
+            rmse: None,
+            fallback: false,
+            off,
+        })
+    }
+
+    fn median(&self) -> Option<f64> {
+        median(self.off.clone())
+    }
+
+    /// Whether this roof is kept over `one`: no farther from the points, and not
+    /// by leaving points under no roof face.
+    fn beats(&self, one: &Roofed) -> bool {
+        self.off.len() as f64 >= (1.0 - COVER_SLACK) * one.off.len() as f64
+            && self
+                .median()
+                .is_some_and(|m| one.median().is_none_or(|o| m <= o))
+    }
+}
+
 fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) -> Result<Made> {
-    let (mut s, tile, object) = block(info, b)?;
-    let c = tile.center();
     let on_roof = roof_points(b, points);
+    let mut kept = one_roof(info, b, &on_roof, options)?;
+    if options.roof.is_none()
+        && !options.one_part
+        && b.roof_mid - b.ground >= MIN_HEIGHT_M
+        && let Some(parts) = part_roofs(info, b, &on_roof)?
+        && parts.beats(&kept)
+    {
+        kept = parts;
+    }
+    let mut report = LevelReport {
+        roof: Some(kept.roof.to_string()),
+        roof_parts: kept.parts,
+        rmse: kept.rmse,
+        median: kept.median(),
+        p90: kept.off.len().checked_sub(1).map(|n| kept.off[n * 9 / 10]),
+        ..LevelReport::default()
+    };
+    if kept.fallback {
+        report.flags.push("roof_fallback".into());
+    }
+    if report.median.is_some_and(|m| m > ROOF_POOR_M) {
+        report.flags.push("roof_poor".into());
+    }
+    let mut s = kept.s;
+    let (tile, object) = solid(&s)?;
+    // LOD 1 from the roof, so that the building has both without LOD 3.
+    lower_lods(&mut s, b, tile, object)?;
+    finish(s, b, points, report)
+}
+
+/// A roof of several parts, if there is one that stays [`LEAST_EAVE_M`] over the
+/// ground and leaves a sound building.
+fn part_roofs(info: &ProjectInfo, b: &Building, on_roof: &[[f64; 3]]) -> Result<Option<Roofed>> {
+    let (s, tile, object) = block(info, b)?;
     let prism = s.roof_prism((tile, object)).map_err(failed)?;
     let local: Vec<[f64; 3]> = on_roof.iter().map(|p| prism.local(*p)).collect();
-    let mut report = LevelReport::default();
+    let base = b.ground - tile.center()[2];
+    // A fresh block with `solid` on it.
+    let roofed = |poly: &_, kind| -> Result<Scene> {
+        let (mut s, tile, object) = block(info, b)?;
+        let prism = s.roof_prism((tile, object)).map_err(failed)?;
+        s.apply_roof_solid(&prism, poly, kind).map_err(failed)?;
+        Ok(s)
+    };
+    let fit = prism.fit_parts(&local, &local, |poly| {
+        let low = |p: &[f64; 3]| p[2] - base > RECT_TOL_M && p[2] - base < LEAST_EAVE_M;
+        if poly.positions.iter().any(low) {
+            return false;
+        }
+        let Ok(mut s) = roofed(poly, None) else {
+            return false;
+        };
+        // What the old roof must not fail at either: LOD 1 from it.
+        sound(&s).unwrap_or(false)
+            && solid(&s).is_ok_and(|(tile, object)| lower_lods(&mut s, b, tile, object).is_ok())
+    });
+    let Ok(fit) = fit else { return Ok(None) };
+    let roof = fit.kind.map_or(ROOF_PARTS, RoofKind::as_str);
+    let mut made = Roofed::new(roofed(&fit.solid, fit.kind)?, roof, on_roof)?;
+    made.parts = fit.pieces.len();
+    Ok(Some(made))
+}
+
+/// One roof over the whole outline.
+fn one_roof(
+    info: &ProjectInfo,
+    b: &Building,
+    on_roof: &[[f64; 3]],
+    options: &Options,
+) -> Result<Roofed> {
+    let (mut s, tile, object) = block(info, b)?;
+    let c = tile.center();
+    let prism = s.roof_prism((tile, object)).map_err(failed)?;
+    let local: Vec<[f64; 3]> = on_roof.iter().map(|p| prism.local(*p)).collect();
+    let mut rmse = None;
     let rings: Vec<Vec<[f64; 2]>> = std::iter::once(&b.outer)
         .chain(&b.holes)
         .map(|r| r.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect())
@@ -683,14 +809,14 @@ fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) ->
             // A footprint takes no roof that leaves the solid invalid.
             if !b.footprint || sound(&s)? {
                 kind = Some(fit.kind);
-                report.rmse = Some(fit.rmse);
+                rmse = Some(fit.rmse);
                 break;
             }
             s = block(info, b)?.0;
         }
     }
-    if kind.is_none() {
-        report.flags.push("roof_fallback".into());
+    let fallback = kind.is_none();
+    if fallback {
         let flat = RoofFit {
             kind: RoofKind::Flat,
             eave_z: b.ground + (b.roof_mid - b.ground).max(MIN_HEIGHT_M) - c[2],
@@ -711,15 +837,10 @@ fn level2(info: &ProjectInfo, b: &Building, points: &[Pt], options: &Options) ->
         }
         kind = Some(RoofKind::Flat);
     }
-    report.roof = kind.map(|k| k.as_str().to_string());
-    let (tile, object) = solid(&s)?;
-    report.median = median(distances(&faces_of(&s, tile, object)?, &on_roof));
-    if report.median.is_some_and(|m| m > ROOF_POOR_M) {
-        report.flags.push("roof_poor".into());
-    }
-    // LOD 1 from the roof, so that the building has both without LOD 3.
-    lower_lods(&mut s, b, tile, object)?;
-    finish(s, b, points, report)
+    let roof = kind.map_or("flat", RoofKind::as_str);
+    let mut made = Roofed::new(s, roof, on_roof)?;
+    (made.rmse, made.fallback) = (rmse, fallback);
+    Ok(made)
 }
 
 /// LOD 1 (and 2 from a LOD 3) from the solid. The roof builder refuses some
@@ -870,8 +991,9 @@ fn side(b: &Building, i: usize) -> ([f64; 2], [f64; 2], f64) {
     )
 }
 
-/// The upright unlabelled face on each outline side, sides that share one face
-/// taken together.
+/// The upright unlabelled face on each outline side that reaches the ground (a
+/// step wall between roof parts does not), sides that share one face taken
+/// together.
 fn walls(b: &Building, faces: &[Face]) -> Vec<Wall> {
     let mut found: Vec<Wall> = Vec::new();
     let mut lengths: Vec<f64> = Vec::new();
@@ -899,6 +1021,7 @@ fn walls(b: &Building, faces: &[Face]) -> Vec<Wall> {
                     && ((mid[0] - a[0]) * out[0] + (mid[1] - a[1]) * out[1]).abs() < ON_WALL_M
                     && lo <= 0.0
                     && hi >= 0.0
+                    && (low(f) - b.ground).abs() < ON_WALL_M
             })
             // A gable end cut off from its wall lies higher.
             .min_by(|a, b| low(a).total_cmp(&low(b)));
@@ -950,6 +1073,32 @@ fn eave(faces: &[Face], ground: f64) -> f64 {
         .map(low)
         .fold(f64::INFINITY, f64::min)
         - ground
+}
+
+/// Height of the walls over the ground: of each wall its lowest top corner, and
+/// of those the median by width. Without walls, the [`eave`].
+fn wall_height(walls: &[Wall], faces: &[Face], ground: f64) -> f64 {
+    let mut tops: Vec<(f64, f64)> = walls
+        .iter()
+        .filter_map(|w| {
+            let f = faces.iter().find(|f| f.id == w.face)?;
+            let top = f
+                .points()
+                .map(|p| p[2] - ground)
+                .filter(|z| *z > ABOVE_BASE_M)
+                .fold(f64::INFINITY, f64::min);
+            top.is_finite().then_some((top, w.width))
+        })
+        .collect();
+    tops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = tops.iter().map(|t| t.1).sum::<f64>() / 2.0;
+    let mut width = 0.0;
+    tops.iter()
+        .find(|t| {
+            width += t.1;
+            width >= half
+        })
+        .map_or_else(|| eave(faces, ground), |t| t.0)
 }
 
 fn style(area: f64, eave: f64, front: f64, floor: Option<f64>) -> Style {
@@ -1007,8 +1156,8 @@ fn level3(
     let mut s = Scene::new(Project::open(&bytes).map_err(failed)?);
     let (tile, object) = solid(&s)?;
     let now = faces_of(&s, tile, object)?;
-    let eave = eave(&now, b.ground);
     let all = walls(b, &now);
+    let eave = wall_height(&all, &now, b.ground);
     let least = open_share(b);
     let front = all
         .iter()
@@ -1100,6 +1249,8 @@ fn level3(
         roof: lod2.roof,
         rmse: lod2.rmse,
         median: lod2.median,
+        roof_parts: lod2.roof_parts,
+        p90: lod2.p90,
         flags: lod2.flags,
         ..LevelReport::default()
     };
@@ -1531,5 +1682,87 @@ mod tests {
         ]];
         assert!(crosses(&wall, [3.0, 18.0], [30.0, 30.0]));
         assert!(!crosses(&wall, [3.0, 18.0], [0.0, 0.0]));
+    }
+
+    /// A 12 x 12 m L (or the 10 x 7 m rectangle) at 100, 100.
+    fn sample(outer: Vec<[f64; 2]>) -> (ProjectInfo, Building) {
+        let info = serde_json::from_value(serde_json::json!({
+            "las": "a.las", "epsg": 32748, "origin": [693000.0, 9319000.0, 0.0],
+            "buildings": [1], "points": 0, "covered": 0, "seconds": 0.0
+        }))
+        .unwrap();
+        let sides = vec![serde_json::json!({"open": 1.0, "street": 0.0}); outer.len()];
+        let b = serde_json::from_value(serde_json::json!({
+            "id": 1, "shape": "free", "outer": outer, "holes": [], "sides": sides,
+            "ground": 1.25, "roof_mid": 5.35, "roof_top": 7.0, "area": 70.0,
+            "iou": 1.0, "density": 16.0, "dropped": null
+        }))
+        .unwrap();
+        (info, b)
+    }
+
+    fn rect() -> Vec<[f64; 2]> {
+        vec![
+            [100.0, 100.0],
+            [110.0, 100.0],
+            [110.0, 107.0],
+            [100.0, 107.0],
+        ]
+    }
+
+    /// With one eave height the walls give the same number, bit for bit, as the
+    /// lowest roof edge, so LOD 3 of such a building did not change.
+    #[test]
+    fn walls_of_one_eave_height_give_the_eave() {
+        let l = vec![
+            [100.0, 100.0],
+            [112.0, 100.0],
+            [112.0, 106.0],
+            [106.0, 106.0],
+            [106.0, 112.0],
+            [100.0, 112.0],
+        ];
+        for (outer, kind) in [
+            (rect(), RoofKind::Flat),
+            (rect(), RoofKind::Shed),
+            (rect(), RoofKind::Gable),
+            (rect(), RoofKind::Hip),
+            (l.clone(), RoofKind::Flat),
+            (l.clone(), RoofKind::Gable),
+            (l, RoofKind::Hip),
+        ] {
+            let (info, b) = sample(outer);
+            let (mut s, tile, object) = block(&info, &b).unwrap();
+            s.apply_roof(tile, object, kind, 2.0, 0.0).unwrap();
+            let (tile, object) = solid(&s).unwrap();
+            let faces = faces_of(&s, tile, object).unwrap();
+            let found = wall_height(&walls(&b, &faces), &faces, b.ground);
+            assert_eq!(
+                found.to_bits(),
+                eave(&faces, b.ground).to_bits(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// A step wall between two parts is no outer wall, also right over an
+    /// outline side.
+    #[test]
+    fn a_wall_that_does_not_reach_the_ground_is_not_an_outer_wall() {
+        let (_, b) = sample(rect());
+        let upright = |y: f64, z0: f64, z1: f64| {
+            face(&[
+                [100.0, y, z0],
+                [110.0, y, z0],
+                [110.0, y, z1],
+                [100.0, y, z1],
+            ])
+        };
+        let step = upright(100.02, 5.0, 8.0);
+        assert!(walls(&b, std::slice::from_ref(&step)).is_empty());
+        let both = [step, upright(100.0, 1.25, 5.0)];
+        let found = walls(&b, &both);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].sides, [0]);
     }
 }
