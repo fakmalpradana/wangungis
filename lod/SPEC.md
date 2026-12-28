@@ -1,7 +1,7 @@
 # SPEC — `lod` (wangungis-lod)
 
 ## Tujuan
-Geometri murni atap LOD2: footprint di bidang XY (persegi panjang, atau poligon sederhana apa pun dengan courtyard) menjadi satu polihedron tertutup berisi dinding dan atap (flat, shed, gable, hip, mansard; mansard hanya persegi panjang). Selain atap, crate ini memuat bentuk komponen (kusen, daun pintu, balkon, dan lainnya) sebagai solid, dan pencocokan atap ke titik (point cloud atau DSM). Tanpa kernel dan tanpa UI. Satu-satunya dependensi luar adalah `geo-straight-skeleton` (ADR-016), untuk footprint bukan persegi panjang. `tools` yang memasukkan hasilnya ke dokumen Hew.
+Geometri murni atap LOD2: footprint di bidang XY (persegi panjang, atau poligon sederhana apa pun dengan courtyard) menjadi satu polihedron tertutup berisi dinding dan atap (flat, shed, gable, hip, mansard; mansard hanya persegi panjang). Atap juga bisa terdiri atas beberapa bagian (lihat Atap banyak bagian). Selain atap, crate ini memuat bentuk komponen (kusen, daun pintu, balkon, dan lainnya) sebagai solid, dan pencocokan atap ke titik (point cloud atau DSM). Tanpa kernel dan tanpa UI. Satu-satunya dependensi luar adalah `geo-straight-skeleton` (ADR-016), untuk footprint bukan persegi panjang. `tools` yang memasukkan hasilnya ke dokumen Hew.
 
 ## API publik
 - `RoofKind { Flat, Shed, Gable, Hip, Mansard }`, `as_str()` ("flat", "shed", "gable", "hip", "mansard"; dipakai sebagai atribut `wangungis.roof`).
@@ -60,6 +60,42 @@ Geometri murni atap LOD2: footprint di bidang XY (persegi panjang, atau poligon 
 - Pemilihan: jenis terbaik adalah yang rata-rata |residu|-nya (tiap residu dipotong di 1 m) terkecil. Lalu jenis paling sederhana (urutan Flat, Shed, Gable, Hip, Mansard) yang, pada titik tempat tinggi atapnya berbeda lebih dari `SIMPLER_WINS_M` (0,05 m) dari jenis terbaik, median residunya paling banyak `SIMPLER_WINS_M` lebih buruk. Median atas semua titik tidak dipakai untuk memilih karena hip dan gable hanya berbeda di ujung, sehingga mediannya hampir sama.
 - Deterministik. Diuji di `tests/fit.rs`.
 
+## Atap banyak bagian (`pieces`, `fit_pieces`)
+
+### API publik
+- `RoofPiece { quad: [[f64; 2]; 4], planes: Vec<[f64; 3]> }`: satu bagian atap. `quad` persegi panjang di denah, berlawanan jarum jam; tinggi atap di dalamnya adalah bidang terendah dari `planes`, `z = p[0] + p[1] x + p[2] y`, dalam kerangka yang sama dengan cincin.
+- `roof_solid_pieces(rings, base_z, pieces) -> Result<Polyhedron, RoofError>`: dinding, dasar, dan atap dari footprint di bawah beberapa bagian, sebagai satu solid tertutup. `rings` seperti `roof_solid_polygon`. Di setiap titik footprint berlaku bagian pertama yang memuat titik itu; bagian yang benar-benar memuatnya didahulukan atas bagian yang hanya berjarak tidak lebih dari `RECT_TOL_M`. Bagian tanpa luas (atau searah jarum jam) tidak memuat apa pun. Bagian boleh menjorok ke luar footprint; semuanya dipotong pada kotak footprint yang dilebarkan 1 m.
+  - `NotSimple`: footprint tidak sederhana (termasuk sisi yang menyilang, dan lubang di luar cincin luar atau di dalam lubang lain), ada sudut yang sedekat `RECT_TOL_M` (ditambah pembulatan grid) dari sisi yang tidak memakainya, atau melewati 16.384 m (2^14) dari sudut pertamanya.
+  - `BadHeight`: `base_z` tidak finite, atau atap di suatu titik lebih rendah dari `base_z + MIN_SIDE_M`.
+  - `Invalid`: bagian tidak finite, tanpa bidang, angkanya terlalu besar, atau tidak menutup seluruh footprint; atau solidnya ditolak validator. Contoh yang ditolak: dua blok lebih tinggi yang hanya bersentuhan pada satu garis tegak (bukan manifold), dan face segitiga yang luasnya di bawah `MIN_FACE_AREA_M2`; bagian lebih rendah yang menyentuh sisi footprint di satu sudut (garis tegaknya menempel di dalam dinding luar); dan dua tinggi di satu sambungan yang bertukar urutan terlalu dekat ujung untuk dipecah (dinding akan menyilang dirinya).
+  - `TooSteep`: seperti atap lain. Tidak pernah panic.
+- `fit_roof_pieces(rings, base_z, points, accept) -> Result<PiecesFit, FitError>`: membagi footprint menjadi bagian yang cocok dengan titik, lalu membuat solidnya. Syarat titik dan galat `TooFewPoints` serta `LowCoverage` sama dengan `fit_roof` (tanpa penjarangan `MAX_POINTS`). `accept` boleh menolak solid (misalnya pemeriksaan kernel); percobaan berikutnya lalu dijalankan. `NoFit` bila tidak ada percobaan yang berhasil, footprint tidak sederhana, atau jangkauannya lebih dari 1.000 m dari sudut pertama; dua syarat footprint ini diperiksa sebelum `LowCoverage`. Deterministik.
+- `PiecesFit { solid, pieces, kind, median, p90, points }`: `kind` hanya terisi bila bagiannya satu (`Flat`, `Shed`, `Gable`, atau `Hip`); `median` dan `p90` adalah |titik - atap| semua titik yang dipakai terhadap face atap `solid`, bukan terhadap bagian sebelum digabung.
+
+### Cara membuat solid
+1. Sisi footprint, sisi bagian, dan garis tempat dua bidang bertemu (hanya ruas tempat keduanya terendah) disusun menjadi susunan bidang datar di grid bilangan bulat: koordinat relatif terhadap sudut pertama footprint, dikali 2^30. Orientasi dan persilangan dihitung eksak dalam `i128`. Titik denah yang berjarak tidak lebih dari `RECT_TOL_M` dari simpul lain menjadi simpul itu; yang sedekat itu dari sisi footprint diletakkan pada sisi tersebut. Ruas dipecah di setiap simpul dan persilangan sampai tidak berubah lagi.
+2. Setiap sel mendapat satu bidang. Bidang yang sama di seluruh kotak footprint (dalam `RECT_TOL_M`) dianggap satu, sehingga tidak menimbulkan sambungan.
+3. Face atap (sel bersebelahan dengan bidang sama) yang luasnya di bawah 0,3 m² atau lebar rata-ratanya (dua kali luas dibagi keliling) di bawah 0,12 m diberikan ke bidang tetangga dengan batas terpanjang.
+4. Ruas antara bidang yang sama dibuang. Ruas yang berakhir di dalam sebuah sel dibuang. Ruas yang tinggi kedua sisinya bersilangan dipecah di titik silang. Simpul yang hanya dilewati garis lurus dibuang, selama semua simpul yang sudah dibuang pada ruas itu tetap berjarak tidak lebih dari `RECT_TOL_M` darinya.
+5. Di setiap simpul, tinggi yang berbeda tidak lebih dari `RECT_TOL_M` menjadi satu titik. Atap adalah satu face datar (boleh berlubang) per daerah. Antar bagian dengan tinggi berbeda dibuat dinding tegak yang memuat semua tinggi di simpul bersama (tanpa T-junction). Ada tepat satu face dinding luar per sisi footprint, dan dasar adalah footprint asli dengan courtyard sebagai lubang. Sudut footprint memakai `x` dan `y` aslinya.
+6. Hasil diperiksa validator sebelum dikembalikan, lalu ditolak (`Invalid`) bila ada titik yang menempel pada tepi atau berada di dalam face yang tidak memakainya (pemeriksaan kuadratik, `ponytail:`).
+
+### Cara mencocokkan
+Metode dan angkanya berasal dari percobaan pada dua kota (`docs/research/atap-banyak-bagian.md`). Nama konstanta ada di `fit_pieces.rs`.
+- Arah utama: arah sisi cincin luar modulo 90°, dibobot panjang kuadrat.
+- Titik: hanya yang paling jauh 0,7 m di bawah titik tertinggi selnya (0,5 m). Pencarian memakai satu titik bertinggi median per sel (0,5 m, lebih besar supaya paling banyak sekitar 1.200 sel).
+- Bentuk tiap bagian: flat, shed, gable, atau hip (1, 1, 2, atau 4 bidang), posisi bubungan dan kemiringan bebas. Kemiringan gable antara 0,03 dan 2,5, shed di bawah 2,5. Biaya: jumlah residu (dipotong 0,6 m) ditambah 0,005 x jumlah sel x peringkat (flat 0, shed 1, gable 2, hip 4).
+- Belahan lurus (guillotine) serakah, sedalam paling banyak 6. Belahan dibuat bila menghemat lebih dari denda 20, dengan sedikitnya 8 sel di tiap sisi, paling dekat 1,5 m dari sel terluar, dicoba tiap 0,5 m. Belahan yang paling jauh 0,4 m dari sudut footprint digeser ke sudut itu.
+- Tiap bagian mendapat bidang datar tambahan 0,3 m di atas sel tertingginya.
+- Bila solid gagal dibuat atau ditolak `accept`: sampai 8 geseran kecil (tinggi kelipatan 0,006 m, garis potong kelipatan 0,07 m), lalu denda dikali 4, sampai 3 putaran.
+
+### Invariant dan tes
+`src/pieces/tests.rs`: footprint L, T, U, plus, bintang, dan courtyard acak dengan potongan dan bidang acak; setiap solid tertutup, datar, dan tanpa penggabungan sel volumenya sama dengan integral tinggi atap yang dihitung terpisah (dalam 1e-4 m³ atau 1e-6 relatif); paling sedikit 95% kasus menghasilkan solid. Setiap solid juga diperiksa: tidak ada titik pada tepi atau di dalam face lain, tidak ada face yang menyilang dirinya, dan tinggi atap di titik acak sama dengan yang dikatakan bagian. Tes acak kedua memakai sambungan sulit (tinggi yang bersilangan dekat sudut, bagian yang menyentuh sisi footprint di satu sudut, sisi bagian yang berjarak beberapa toleransi); di sana penolakan boleh, tetapi solid yang dikembalikan harus benar. 64 kasus tiap run; `PROPTEST_CASES` menambah. `tests/pieces.rs`: kasus sambungan tertentu, masukan sampah, determinisme, dan pencocokan ke titik buatan.
+
+### Batas
+- Potongan hanya lurus sejajar dua arah utama. Bentuk atap lain (mansard, kubah) didekati dengan beberapa bagian atau tetap bergalat.
+- Pencarian simpul dan persilangan kuadratik; cukup untuk ukuran satu bangunan (`ponytail:`).
+
 ## Invariant atap (diuji di `tests/roof.rs` dan `tests/polygon.rs`, property test)
 - Setiap tepi tak berarah dipakai tepat dua face, berlawanan arah.
 - Setiap face planar dalam 1e-9 dari skala bentuk (normal Newell), luas tidak nol, minimal tiga titik berbeda; tidak ada titik kembar atau titik yang tidak dipakai.
@@ -82,11 +118,11 @@ Dipusatkan di `lib.rs`, tidak ada epsilon lain:
 - `MIN_SIDE_M` = 0,01 m: sisi terpendek yang diberi atap, tinggi atap terkecil, dan batas ruas bubungan hip yang runtuh menjadi titik.
 - `PLANE_TOL_M` = 1e-6 m: jarak titik face dari bidangnya yang masih dianggap planar (validator). Jauh di bawah gerbang impor Hew (1e-3 m) dan val3dity (1 cm).
 - `MIN_FACE_AREA_M2` = 1e-6 m²: luas face terkecil sebuah solid atap.
-Pencocokan atap menambah `SIMPLER_WINS_M`, `MIN_POINTS`, `MIN_COVERAGE`, dan `MAX_POINTS` di `fit.rs` (dijelaskan di atas); parts hanya memakai `MIN_SIDE_M`.
+Pencocokan atap menambah `SIMPLER_WINS_M`, `MIN_POINTS`, `MIN_COVERAGE`, dan `MAX_POINTS` di `fit.rs` (dijelaskan di atas); parts hanya memakai `MIN_SIDE_M`. Atap banyak bagian memakai konstanta di atas ditambah dua batas sel tipis (0,3 m² dan 0,12 m) di `pieces.rs`.
 Tidak ada perbandingan float dengan `==`.
 
 ## Non-goals
-- Deteksi bidang atap bebas: pencocokan hanya memilih di antara jenis yang dibuat crate ini, dengan bubungan dan miring sejajar sisi persegi panjang (pada footprint lain: satu arah). Shed atau gable yang arahnya lain akan bergalat besar, terlihat dari `median` dan `rmse`.
+- Deteksi bidang atap bebas: `fit_roof` hanya memilih di antara jenis yang dibuat crate ini, dengan bubungan dan miring sejajar sisi persegi panjang (pada footprint lain: satu arah). `fit_roof_pieces` membebaskan posisi bubungan dan kemiringan, tetapi arahnya tetap dua arah utama. Shed atau gable yang arahnya lain akan bergalat besar, terlihat dari `median` dan `rmse`.
 - Komponen dengan lengkung sungguhan, kaca sebagai solid terpisah, atau aset dari berkas.
 - Cincin yang bersentuhan di satu sudut (weakly simple) dan lubang di dalam lubang: ditolak (`NotSimple`).
 - Overhang pada footprint bukan persegi panjang: `RectangleOnly`. Mansard pada footprint bukan persegi panjang: `RoofError::RectangleOnly` (`roof_solid_polygon` menolaknya; `tools`: `error.roof_rect_only`).
